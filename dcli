@@ -432,7 +432,7 @@ if echo "$config" | yq -e '.enabled_modules[] | select(. == "'${module_name}'")'
         echo
         if [[ $REPLY =~ ^[Yy]$ ]]; then
           # Disable conflicting module
-config=$(echo "$config" | yq '.enabled_modules = (.enabled_modules | map(select(. != "'${conflict}'")))') 
+          yq -i ".enabled_modules = (.enabled_modules - [\"${conflict}\"])" "$CONFIG_FILE"
         else
           echo -e "${YELLOW}Cancelled${NC}"
           exit 0
@@ -442,8 +442,7 @@ config=$(echo "$config" | yq '.enabled_modules = (.enabled_modules | map(select(
   fi
 
   # Enable module
-config=$(echo "$config" | yq '.enabled_modules += ["'${module_name}'"]')
-  echo "$config" | yq -P > "$CONFIG_FILE"
+  yq -i ".enabled_modules += [\"${module_name}\"]" "$CONFIG_FILE"
 
   echo -e "${GREEN}Module '${module_name}' enabled${NC}"
   echo "Run 'dcli sync' to install packages"
@@ -465,8 +464,7 @@ if ! echo "$config" | yq -e '.enabled_modules[] | select(. == "'${module_name}'"
   fi
 
   # Disable module
-config=$(echo "$config" | yq '.enabled_modules = (.enabled_modules | map(select(. != "'${module_name}'")))') 
-  echo "$config" | yq -P > "$CONFIG_FILE"
+  yq -i ".enabled_modules = (.enabled_modules - [\"${module_name}\"])" "$CONFIG_FILE"
 
   echo -e "${GREEN}Module '${module_name}' disabled${NC}"
   echo "Run 'dcli sync --prune' to remove packages"
