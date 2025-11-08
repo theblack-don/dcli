@@ -1,0 +1,839 @@
+#!/usr/bin/env bash
+# dcli - Arch Linux CLI wrapper tool
+
+set -euo pipefail
+
+# Configuration paths
+ARCH_CONFIG_DIR="${ARCH_CONFIG_DIR:-${HOME}/.config/arch-config}"
+CONFIG_FILE="${ARCH_CONFIG_DIR}/config.json"
+PACKAGES_DIR="${ARCH_CONFIG_DIR}/packages"
+STATE_DIR="${ARCH_CONFIG_DIR}/state"
+STATE_FILE="${STATE_DIR}/installed.json"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
+
+# Helper function
+print_help() {
+  cat << EOF
+dcli - Arch Linux CLI wrapper tool
+
+Setup:
+  dcli init                      - Initialize arch-config directory structure
+
+Package Management:
+  dcli update                    - Update system with paru (paru -Syu --noconfirm)
+  dcli <package-name>            - Search for package with paru
+  dcli install <package>         - Install package with pacman (sudo pacman -S)
+  dcli remove <package>          - Remove package with pacman (sudo pacman -R)
+
+Declarative Package Management:
+  dcli sync                      - Install packages to match configuration
+  dcli sync -d, --dry-run        - Preview changes without applying
+  dcli sync --prune              - Remove packages not in configuration
+  dcli sync --force              - Skip confirmation prompts
+  dcli sync --no-backup          - Skip automatic Timeshift backup
+  dcli status                    - Show current configuration and sync status
+
+  dcli module list               - Show all available modules and their status
+  dcli module enable <name>      - Enable a module
+  dcli module disable <name>     - Disable a module
+
+Timeshift Commands:
+  dcli backup                    - Create snapshot (timeshift --create)
+  dcli backup list               - List snapshots (timeshift --list)
+  dcli restore                   - Restore snapshot interactively (timeshift --restore)
+  dcli restore <snapshot>        - Restore specific snapshot (timeshift --restore --snapshot)
+  dcli -d <snapshot>             - Delete snapshot (timeshift --delete --snapshot)
+  dcli -c backup                 - Check snapshot integrity (timeshift --check)
+
+  help                           - Show this help message
+EOF
+}
+
+# Check if jq is installed
+check_jq() {
+  if ! command -v jq &> /dev/null; then
+    echo -e "${RED}Error: jq is required but not installed${NC}" >&2
+    echo "Install with: sudo pacman -S jq" >&2
+    exit 1
+  fi
+}
+
+# Load config.json
+load_config() {
+  if [ ! -f "$CONFIG_FILE" ]; then
+    echo -e "${RED}Error: Configuration file not found: $CONFIG_FILE${NC}" >&2
+    exit 1
+  fi
+  cat "$CONFIG_FILE"
+}
+
+# Get all packages that should be installed
+get_declared_packages() {
+  check_jq
+
+  local config
+  config=$(load_config)
+
+  local hostname
+  hostname=$(echo "$config" | jq -r '.host')
+
+  local enabled_modules
+  enabled_modules=$(echo "$config" | jq -r '.enabled_modules[]' 2>/dev/null || true)
+
+  local all_packages=()
+  local excluded_packages=()
+
+  # 1. Load base packages
+  if [ -f "${PACKAGES_DIR}/base.json" ]; then
+    while IFS= read -r pkg; do
+      all_packages+=("$pkg")
+    done < <(jq -r '.packages[]' "${PACKAGES_DIR}/base.json")
+  fi
+
+  # 2. Load host-specific packages
+  local host_file="${PACKAGES_DIR}/hosts/${hostname}.json"
+  if [ -f "$host_file" ]; then
+    while IFS= read -r pkg; do
+      all_packages+=("$pkg")
+    done < <(jq -r '.packages[]' "$host_file")
+
+    # Get exclusions
+    while IFS= read -r pkg; do
+      excluded_packages+=("$pkg")
+    done < <(jq -r '.exclude[]?' "$host_file" 2>/dev/null || true)
+  fi
+
+  # 3. Load enabled module packages
+  if [ -n "$enabled_modules" ]; then
+    while IFS= read -r module; do
+      local module_file="${PACKAGES_DIR}/modules/${module}.json"
+      if [ -f "$module_file" ]; then
+        while IFS= read -r pkg; do
+          all_packages+=("$pkg")
+        done < <(jq -r '.packages[]' "$module_file")
+      fi
+    done <<< "$enabled_modules"
+  fi
+
+  # 4. Load additional packages from config
+  while IFS= read -r pkg; do
+    [ -n "$pkg" ] && all_packages+=("$pkg")
+  done < <(echo "$config" | jq -r '.additional_packages[]?' 2>/dev/null || true)
+
+  # Remove duplicates and excluded packages
+  local unique_packages
+  unique_packages=$(printf '%s\n' "${all_packages[@]}" | sort -u)
+
+  # Filter out excluded packages
+  if [ ${#excluded_packages[@]} -gt 0 ]; then
+    for excluded in "${excluded_packages[@]}"; do
+      unique_packages=$(echo "$unique_packages" | grep -v "^${excluded}$" || true)
+    done
+  fi
+
+  echo "$unique_packages"
+}
+
+# Get currently installed packages
+get_installed_packages() {
+  pacman -Qq
+}
+
+# Create Timeshift backup
+create_backup() {
+  echo -e "${BLUE}Creating Timeshift snapshot before sync...${NC}"
+  if ! sudo timeshift --create --comments "dcli sync autobackup" --scripted > /dev/null 2>&1; then
+    echo -e "${YELLOW}Warning: Failed to create Timeshift backup${NC}"
+    echo -e "${YELLOW}Continuing anyway...${NC}"
+  else
+    echo -e "${GREEN}Backup created successfully${NC}"
+  fi
+}
+
+# Sync packages
+cmd_sync() {
+  local dry_run=false
+  local prune=false
+  local force=false
+  local no_backup=false
+
+  # Parse flags
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      -d|--dry-run)
+        dry_run=true
+        shift
+        ;;
+      --prune)
+        prune=true
+        shift
+        ;;
+      --force)
+        force=true
+        shift
+        ;;
+      --no-backup)
+        no_backup=true
+        shift
+        ;;
+      *)
+        echo -e "${RED}Error: Unknown option: $1${NC}" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  echo -e "${BLUE}Loading package configuration...${NC}"
+
+  local config
+  config=$(load_config)
+
+  local enabled_modules
+  enabled_modules=$(echo "$config" | jq -r '.enabled_modules[]' 2>/dev/null || true)
+
+  local declared_packages
+  declared_packages=$(get_declared_packages)
+
+  local installed_packages
+  installed_packages=$(get_installed_packages)
+
+  # Find packages to install
+  local to_install=()
+  while IFS= read -r pkg; do
+    if ! echo "$installed_packages" | grep -q "^${pkg}$"; then
+      to_install+=("$pkg")
+    fi
+  done <<< "$declared_packages"
+
+  # Find packages to remove (only if pruning)
+  local to_remove=()
+  if [ "$prune" = true ]; then
+    # Load state file to see what we previously installed
+    if [ -f "$STATE_FILE" ]; then
+      local managed_packages
+      managed_packages=$(jq -r '.packages[]' "$STATE_FILE" 2>/dev/null || true)
+
+      while IFS= read -r pkg; do
+        if ! echo "$declared_packages" | grep -q "^${pkg}$"; then
+          # Package was managed but is no longer declared
+          if echo "$installed_packages" | grep -q "^${pkg}$"; then
+            to_remove+=("$pkg")
+          fi
+        fi
+      done <<< "$managed_packages"
+    fi
+  fi
+
+  # Display summary
+  echo ""
+  echo -e "${BLUE}=== Sync Summary ===${NC}"
+
+  if [ ${#to_install[@]} -gt 0 ]; then
+    echo -e "${GREEN}Packages to install (${#to_install[@]}):${NC}"
+    printf '  %s\n' "${to_install[@]}"
+  else
+    echo -e "${GREEN}No packages to install${NC}"
+  fi
+
+  echo ""
+
+  if [ ${#to_remove[@]} -gt 0 ]; then
+    echo -e "${YELLOW}Packages to remove (${#to_remove[@]}):${NC}"
+    printf '  %s\n' "${to_remove[@]}"
+  elif [ "$prune" = true ]; then
+    echo -e "${GREEN}No packages to remove${NC}"
+  fi
+
+  # Exit if dry run
+  if [ "$dry_run" = true ]; then
+    echo ""
+    echo -e "${BLUE}Dry run - no changes made${NC}"
+    exit 0
+  fi
+
+  # Check if we need to run post-install hooks even if no packages to install/remove
+  local need_hooks=false
+  if [ -n "$enabled_modules" ]; then
+    while IFS= read -r module; do
+      local module_file="${PACKAGES_DIR}/modules/${module}.json"
+      if [ -f "$module_file" ]; then
+        local post_hook
+        post_hook=$(jq -r '.post_install_hook?' "$module_file" 2>/dev/null || echo "")
+        if [ -n "$post_hook" ] && [ "$post_hook" != "null" ]; then
+          need_hooks=true
+          break
+        fi
+      fi
+    done <<< "$enabled_modules"
+  fi
+
+  # Exit if nothing to do and no hooks to run
+  if [ ${#to_install[@]} -eq 0 ] && [ ${#to_remove[@]} -eq 0 ] && [ "$need_hooks" = false ]; then
+    echo ""
+    echo -e "${GREEN}System is already in sync!${NC}"
+    exit 0
+  fi
+
+  # Confirm unless --force (only if there are changes to make)
+  if [ "$force" = false ] && { [ ${#to_install[@]} -gt 0 ] || [ ${#to_remove[@]} -gt 0 ]; }; then
+    echo ""
+    read -p "Apply these changes? [y/N] " -n 1 -r
+    echo
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+      echo -e "${YELLOW}Cancelled${NC}"
+      exit 0
+    fi
+  fi
+
+  # Create backup unless --no-backup
+  if [ "$no_backup" = false ]; then
+    create_backup
+  fi
+
+  # Install packages
+  if [ ${#to_install[@]} -gt 0 ]; then
+    echo ""
+    echo -e "${BLUE}Installing packages...${NC}"
+    if ! sudo pacman -S --needed --noconfirm "${to_install[@]}"; then
+      echo -e "${RED}Error: Failed to install packages${NC}" >&2
+      exit 1
+    fi
+    echo -e "${GREEN}Packages installed successfully${NC}"
+  fi
+
+  # Remove packages
+  if [ ${#to_remove[@]} -gt 0 ]; then
+    echo ""
+    echo -e "${BLUE}Removing packages...${NC}"
+    if ! sudo pacman -Rs --noconfirm "${to_remove[@]}"; then
+      echo -e "${RED}Error: Failed to remove packages${NC}" >&2
+      exit 1
+    fi
+    echo -e "${GREEN}Packages removed successfully${NC}"
+  fi
+
+  # Run post-install hooks for enabled modules
+  if [ -n "$enabled_modules" ]; then
+    while IFS= read -r module; do
+      local module_file="${PACKAGES_DIR}/modules/${module}.json"
+      if [ -f "$module_file" ]; then
+        local post_hook
+        post_hook=$(jq -r '.post_install_hook?' "$module_file" 2>/dev/null || echo "")
+
+        if [ -n "$post_hook" ] && [ "$post_hook" != "null" ]; then
+          local hook_script="${ARCH_CONFIG_DIR}/${post_hook}"
+          if [ -f "$hook_script" ]; then
+            echo ""
+            echo -e "${BLUE}Running post-install hook for '${module}'...${NC}"
+            if sudo bash "$hook_script"; then
+              echo -e "${GREEN}Post-install hook completed successfully${NC}"
+            else
+              echo -e "${YELLOW}Warning: Post-install hook failed for '${module}'${NC}"
+            fi
+          fi
+        fi
+      fi
+    done <<< "$enabled_modules"
+  fi
+
+  # Update state file
+  mkdir -p "$STATE_DIR"
+  echo "$declared_packages" | jq -R -s -c 'split("\n") | map(select(length > 0)) | {packages: .}' > "$STATE_FILE"
+
+  echo ""
+  echo -e "${GREEN}Sync complete!${NC}"
+}
+
+# Module list command
+cmd_module_list() {
+  check_jq
+
+  local config
+  config=$(load_config)
+
+  local enabled_modules
+  enabled_modules=$(echo "$config" | jq -r '.enabled_modules[]' 2>/dev/null || echo "")
+
+  echo -e "${BLUE}=== Available Modules ===${NC}"
+  echo ""
+
+  for module_file in "${PACKAGES_DIR}/modules"/*.json; do
+    if [ -f "$module_file" ]; then
+      local module_name
+      module_name=$(basename "$module_file" .json)
+
+      local description
+      description=$(jq -r '.description' "$module_file")
+
+      local conflicts
+      conflicts=$(jq -r '.conflicts[]?' "$module_file" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+
+      local pkg_count
+      pkg_count=$(jq '.packages | length' "$module_file")
+
+      local status="disabled"
+      if echo "$enabled_modules" | grep -q "^${module_name}$"; then
+        status="${GREEN}enabled${NC}"
+      else
+        status="${YELLOW}disabled${NC}"
+      fi
+
+      echo -e "  ${BLUE}${module_name}${NC} [${status}]"
+      echo -e "    ${description}"
+      echo -e "    Packages: ${pkg_count}"
+      if [ -n "$conflicts" ]; then
+        echo -e "    ${RED}Conflicts with: ${conflicts}${NC}"
+      fi
+      echo ""
+    fi
+  done
+}
+
+# Module enable command
+cmd_module_enable() {
+  check_jq
+
+  local module_name="$1"
+  local module_file="${PACKAGES_DIR}/modules/${module_name}.json"
+
+  if [ ! -f "$module_file" ]; then
+    echo -e "${RED}Error: Module '${module_name}' not found${NC}" >&2
+    echo "Run 'dcli module list' to see available modules" >&2
+    exit 1
+  fi
+
+  local config
+  config=$(load_config)
+
+  # Check if already enabled
+  if echo "$config" | jq -e ".enabled_modules | index(\"${module_name}\")" > /dev/null 2>&1; then
+    echo -e "${YELLOW}Module '${module_name}' is already enabled${NC}"
+    exit 0
+  fi
+
+  # Check for conflicts
+  local conflicts
+  conflicts=$(jq -r '.conflicts[]?' "$module_file" 2>/dev/null || true)
+
+  if [ -n "$conflicts" ]; then
+    local enabled_modules
+    enabled_modules=$(echo "$config" | jq -r '.enabled_modules[]' 2>/dev/null || true)
+
+    while IFS= read -r conflict; do
+      if echo "$enabled_modules" | grep -q "^${conflict}$"; then
+        echo -e "${RED}Warning: Module '${module_name}' conflicts with enabled module '${conflict}'${NC}"
+        read -p "Disable '${conflict}' and enable '${module_name}'? [y/N] " -n 1 -r
+        echo
+        if [[ $REPLY =~ ^[Yy]$ ]]; then
+          # Disable conflicting module
+          config=$(echo "$config" | jq ".enabled_modules |= map(select(. != \"${conflict}\"))")
+        else
+          echo -e "${YELLOW}Cancelled${NC}"
+          exit 0
+        fi
+      fi
+    done <<< "$conflicts"
+  fi
+
+  # Enable module
+  config=$(echo "$config" | jq ".enabled_modules += [\"${module_name}\"]")
+  echo "$config" | jq . > "$CONFIG_FILE"
+
+  echo -e "${GREEN}Module '${module_name}' enabled${NC}"
+  echo "Run 'dcli sync' to install packages"
+}
+
+# Module disable command
+cmd_module_disable() {
+  check_jq
+
+  local module_name="$1"
+
+  local config
+  config=$(load_config)
+
+  # Check if enabled
+  if ! echo "$config" | jq -e ".enabled_modules | index(\"${module_name}\")" > /dev/null 2>&1; then
+    echo -e "${YELLOW}Module '${module_name}' is not enabled${NC}"
+    exit 0
+  fi
+
+  # Disable module
+  config=$(echo "$config" | jq ".enabled_modules |= map(select(. != \"${module_name}\"))")
+  echo "$config" | jq . > "$CONFIG_FILE"
+
+  echo -e "${GREEN}Module '${module_name}' disabled${NC}"
+  echo "Run 'dcli sync --prune' to remove packages"
+}
+
+# Status command
+cmd_status() {
+  check_jq
+
+  local config
+  config=$(load_config)
+
+  local hostname
+  hostname=$(echo "$config" | jq -r '.host')
+
+  local enabled_modules
+  enabled_modules=$(echo "$config" | jq -r '.enabled_modules[]' 2>/dev/null || true)
+
+  local auto_prune
+  auto_prune=$(echo "$config" | jq -r '.auto_prune')
+
+  echo -e "${BLUE}=== Configuration Status ===${NC}"
+  echo ""
+  echo -e "  Hostname: ${GREEN}${hostname}${NC}"
+  echo -e "  Auto-prune: ${auto_prune}"
+  echo ""
+
+  echo -e "${BLUE}Enabled Modules:${NC}"
+  if [ -z "$enabled_modules" ]; then
+    echo "  (none)"
+  else
+    while IFS= read -r module; do
+      echo "  - $module"
+    done <<< "$enabled_modules"
+  fi
+  echo ""
+
+  # Check for conflicts
+  local has_conflicts=false
+  while IFS= read -r module1; do
+    local module_file1="${PACKAGES_DIR}/modules/${module1}.json"
+    if [ -f "$module_file1" ]; then
+      local conflicts1
+      conflicts1=$(jq -r '.conflicts[]?' "$module_file1" 2>/dev/null || true)
+
+      while IFS= read -r conflict; do
+        if echo "$enabled_modules" | grep -q "^${conflict}$"; then
+          if [ "$has_conflicts" = false ]; then
+            echo -e "${RED}Conflicts detected:${NC}"
+            has_conflicts=true
+          fi
+          echo -e "  ${RED}⚠${NC} Module '${module1}' conflicts with '${conflict}'"
+        fi
+      done <<< "$conflicts1"
+    fi
+  done <<< "$enabled_modules"
+
+  if [ "$has_conflicts" = true ]; then
+    echo ""
+  fi
+
+  # Package summary
+  local declared_packages
+  declared_packages=$(get_declared_packages)
+
+  local declared_count
+  declared_count=$(echo "$declared_packages" | wc -l)
+
+  local installed_packages
+  installed_packages=$(get_installed_packages)
+
+  local to_install=0
+  while IFS= read -r pkg; do
+    if ! echo "$installed_packages" | grep -q "^${pkg}$"; then
+      ((to_install++))
+    fi
+  done <<< "$declared_packages"
+
+  echo -e "${BLUE}Packages:${NC}"
+  echo "  Declared: ${declared_count}"
+  echo "  To install: ${to_install}"
+
+  if [ "$to_install" -gt 0 ]; then
+    echo ""
+    echo -e "${YELLOW}System is out of sync. Run 'dcli sync' to install packages.${NC}"
+  else
+    echo ""
+    echo -e "${GREEN}System is in sync!${NC}"
+  fi
+}
+
+# Initialize arch-config directory structure
+cmd_init() {
+  echo -e "${BLUE}Initializing arch-config directory structure...${NC}"
+  echo ""
+
+  # Check if arch-config already exists
+  if [ -d "$ARCH_CONFIG_DIR" ]; then
+    echo -e "${YELLOW}Warning: $ARCH_CONFIG_DIR already exists${NC}"
+    read -p "Do you want to reinitialize? This will backup existing files. [y/N] " -n 1 -r
+    echo
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+      echo -e "${YELLOW}Cancelled${NC}"
+      exit 0
+    fi
+
+    # Backup existing directory
+    local backup_dir="${ARCH_CONFIG_DIR}.backup.$(date +%s)"
+    echo -e "${BLUE}Backing up existing directory to: ${backup_dir}${NC}"
+    mv "$ARCH_CONFIG_DIR" "$backup_dir"
+  fi
+
+  # Create directory structure
+  mkdir -p "$ARCH_CONFIG_DIR"
+  mkdir -p "$PACKAGES_DIR/hosts"
+  mkdir -p "$PACKAGES_DIR/modules"
+  mkdir -p "$STATE_DIR"
+  mkdir -p "$ARCH_CONFIG_DIR/scripts"
+  mkdir -p "$ARCH_CONFIG_DIR/udev-rules"
+
+  # Get hostname
+  local hostname
+  hostname=$(hostname)
+
+  # Create config.json
+  cat > "$CONFIG_FILE" << EOF
+{
+  "host": "$hostname",
+  "enabled_modules": [],
+  "additional_packages": [],
+  "auto_prune": false
+}
+EOF
+
+  echo -e "${GREEN}✓${NC} Created config.json with hostname: $hostname"
+
+  # Create base.json
+  cat > "$PACKAGES_DIR/base.json" << EOF
+{
+  "description": "Base packages for all machines",
+  "packages": [
+    "base",
+    "linux",
+    "linux-firmware",
+    "networkmanager",
+    "vim",
+    "git",
+    "jq"
+  ]
+}
+EOF
+
+  echo -e "${GREEN}✓${NC} Created packages/base.json"
+
+  # Create host-specific package file
+  cat > "$PACKAGES_DIR/hosts/${hostname}.json" << EOF
+{
+  "description": "Packages specific to $hostname",
+  "packages": [],
+  "exclude": []
+}
+EOF
+
+  echo -e "${GREEN}✓${NC} Created packages/hosts/${hostname}.json"
+
+  # Create .gitignore in state directory
+  cat > "$STATE_DIR/.gitignore" << EOF
+# Auto-generated state files
+installed.json
+EOF
+
+  echo -e "${GREEN}✓${NC} Created state/.gitignore"
+
+  # Create example module
+  cat > "$PACKAGES_DIR/modules/example.json" << EOF
+{
+  "description": "Example module - customize or delete this",
+  "packages": [],
+  "conflicts": [],
+  "post_install_hook": ""
+}
+EOF
+
+  echo -e "${GREEN}✓${NC} Created example module"
+
+  # Create README.md
+  cat > "$ARCH_CONFIG_DIR/README.md" << EOF
+# arch-config
+
+Declarative package management configuration for Arch Linux.
+
+## Structure
+
+- \`config.json\` - Main configuration file
+- \`packages/base.json\` - Base packages for all machines
+- \`packages/hosts/\` - Host-specific package configurations
+- \`packages/modules/\` - Optional package modules
+- \`scripts/\` - Post-install hook scripts
+- \`udev-rules/\` - Custom udev rules
+- \`state/\` - Auto-generated state files (git-ignored)
+
+## Usage
+
+### Add base packages
+Edit \`packages/base.json\` to add packages that should be installed on all machines.
+
+### Add host-specific packages
+Edit \`packages/hosts/${hostname}.json\` to add packages specific to this machine.
+
+### Create and enable modules
+1. Create a new JSON file in \`packages/modules/\`
+2. Enable it with: \`dcli module enable <module-name>\`
+3. Sync packages: \`dcli sync\`
+
+### Sync packages
+\`\`\`bash
+dcli sync           # Preview and install missing packages
+dcli sync --prune   # Also remove packages not in configuration
+\`\`\`
+
+## Git Integration
+
+Initialize a git repository to track your configuration:
+
+\`\`\`bash
+cd $ARCH_CONFIG_DIR
+git init
+git add .
+git commit -m "Initial arch-config setup"
+\`\`\`
+
+The \`state/installed.json\` file is auto-generated and git-ignored.
+EOF
+
+  echo -e "${GREEN}✓${NC} Created README.md"
+
+  echo ""
+  echo -e "${GREEN}Initialization complete!${NC}"
+  echo ""
+  echo "Next steps:"
+  echo "  1. Edit $PACKAGES_DIR/base.json to add your base packages"
+  echo "  2. Edit $PACKAGES_DIR/hosts/${hostname}.json for host-specific packages"
+  echo "  3. Create modules in $PACKAGES_DIR/modules/"
+  echo "  4. Run 'dcli sync' to install packages"
+  echo ""
+  echo "Optional: Initialize git repository:"
+  echo "  cd $ARCH_CONFIG_DIR"
+  echo "  git init"
+  echo "  git add ."
+  echo "  git commit -m 'Initial arch-config setup'"
+}
+
+# Main command handling
+case "${1:-}" in
+  help|--help|-h)
+    print_help
+    exit 0
+    ;;
+  init)
+    cmd_init
+    exit 0
+    ;;
+  update)
+    paru -Syu --noconfirm
+    ;;
+
+  install)
+    if [ $# -lt 2 ]; then
+      echo "Error: Please specify a package to install" >&2
+      echo "Usage: dcli install <package-name>" >&2
+      exit 1
+    fi
+    shift
+    sudo pacman -S "$@"
+    ;;
+
+  remove)
+    if [ $# -lt 2 ]; then
+      echo "Error: Please specify a package to remove" >&2
+      echo "Usage: dcli remove <package-name>" >&2
+      exit 1
+    fi
+    shift
+    sudo pacman -R "$@"
+    ;;
+
+  sync)
+    shift
+    cmd_sync "$@"
+    ;;
+
+  module)
+    case "${2:-}" in
+      list)
+        cmd_module_list
+        ;;
+      enable)
+        if [ $# -lt 3 ]; then
+          echo "Error: Please specify a module to enable" >&2
+          echo "Usage: dcli module enable <module-name>" >&2
+          exit 1
+        fi
+        cmd_module_enable "$3"
+        ;;
+      disable)
+        if [ $# -lt 3 ]; then
+          echo "Error: Please specify a module to disable" >&2
+          echo "Usage: dcli module disable <module-name>" >&2
+          exit 1
+        fi
+        cmd_module_disable "$3"
+        ;;
+      *)
+        echo "Error: Unknown module command: ${2:-}" >&2
+        echo "Usage: dcli module {list|enable|disable}" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+
+  status)
+    cmd_status
+    ;;
+
+  backup)
+    if [ "${2:-}" = "list" ]; then
+      sudo timeshift --list
+    else
+      sudo timeshift --create --comments "dcli backup (manual)"
+    fi
+    ;;
+
+  restore)
+    if [ $# -ge 2 ]; then
+      sudo timeshift --restore --snapshot "$2"
+    else
+      sudo timeshift --restore
+    fi
+    ;;
+
+  -d)
+    if [ $# -lt 2 ]; then
+      echo "Error: Please specify a snapshot to delete" >&2
+      echo "Usage: dcli -d <snapshot-name>" >&2
+      exit 1
+    fi
+    sudo timeshift --delete --snapshot "$2"
+    ;;
+
+  -c)
+    if [ "${2:-}" = "backup" ]; then
+      sudo timeshift --check
+    else
+      echo "Error: Unknown option for -c flag" >&2
+      echo "Usage: dcli -c backup" >&2
+      exit 1
+    fi
+    ;;
+
+  "")
+    echo "Error: No command provided" >&2
+    echo "Usage: dcli [command] [options]" >&2
+    exit 1
+    ;;
+
+  *)
+    # Default: pass to paru as search
+    paru "$@"
+    ;;
+esac
