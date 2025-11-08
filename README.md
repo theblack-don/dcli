@@ -24,7 +24,7 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS.
 ### Install
 
 ```bash
-git clone https://gitlab.com/yourname/dcli.git
+git clone https://gitlab.com/theblackdon/dcli.git
 cd dcli
 ./install.sh
 ```
@@ -235,7 +235,7 @@ Or let `dcli init` create fresh configs and manually migrate your modules.
 
 ```bash
 # Install dcli
-git clone https://gitlab.com/yourname/dcli.git
+git clone https://gitlab.com/theblackdon/dcli.git
 cd dcli
 ./install.sh
 
@@ -326,4 +326,4 @@ MIT License - feel free to use and modify as needed.
 
 ## See Also
 
-- [Example arch-config repository](https://gitlab.com/yourname/arch-config) - Reference configuration with modules for gaming, development, etc.
+- [Example arch-config repository](https://gitlab.com/theblackdon/arch-config) - Reference configuration with modules for gaming, development, etc.
