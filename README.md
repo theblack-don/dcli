@@ -4,7 +4,7 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS.
 
 ## Features
 
-- **Declarative Package Management**: Define your packages in JSON files and sync your system to match
+- **Declarative Package Management**: Define your packages in YAML files and sync your system to match
 - **Module System**: Organize packages into reusable modules (gaming, development, etc.)
 - **Host-Specific Configurations**: Maintain different package sets per machine
 - **Automatic Backups**: Integrates with Timeshift for automatic snapshots before changes
@@ -17,7 +17,7 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS.
 ### Prerequisites
 
 - Arch Linux or Arch-based distribution
-- `jq` - Required for JSON parsing
+- `yq` - Required for YAML parsing
 - `paru` - AUR helper (optional, but recommended)
 - `timeshift` - For backup functionality (optional)
 
@@ -44,9 +44,9 @@ dcli init
 ```
 
 This creates `~/.config/arch-config/` with:
-- `config.json` - Main configuration (with your hostname auto-detected)
-- `packages/base.json` - Base packages for all machines
-- `packages/hosts/{hostname}.json` - Host-specific packages
+- `config.yaml` - Main configuration (with your hostname auto-detected)
+- `packages/base.yaml` - Base packages for all machines
+- `packages/hosts/{hostname}.yaml` - Host-specific packages
 - `packages/modules/` - Optional package modules
 - `scripts/` - Post-install hook scripts
 - `state/` - Auto-generated state files (git-ignored)
@@ -66,57 +66,56 @@ dcli remove <package>          # Remove package
 
 #### Define Base Packages
 
-Edit `~/.config/arch-config/packages/base.json`:
+Edit `~/.config/arch-config/packages/base.yaml`:
 
-```json
-{
-  "description": "Base packages for all machines",
-  "packages": [
-    "base",
-    "linux",
-    "linux-firmware",
-    "networkmanager",
-    "vim",
-    "git",
-    "jq",
-    "htop",
-    "tmux"
-  ]
-}
+```yaml
+# Base packages for all machines
+description: Base packages for all machines
+
+packages:
+  - base
+  - linux
+  - linux-firmware
+  - networkmanager
+  - vim
+  - git
+  - yq
+  - htop
+  - tmux
 ```
 
 #### Define Host-Specific Packages
 
-Edit `~/.config/arch-config/packages/hosts/{hostname}.json`:
+Edit `~/.config/arch-config/packages/hosts/{hostname}.yaml`:
 
-```json
-{
-  "description": "Packages specific to my-laptop",
-  "packages": [
-    "tlp",
-    "powertop",
-    "laptop-mode-tools"
-  ],
-  "exclude": []
-}
+```yaml
+# Packages specific to this machine
+description: Packages specific to my-laptop
+
+packages:
+  - tlp
+  - powertop
+  - laptop-mode-tools
+
+exclude: []
 ```
 
 #### Create Modules
 
-Create `~/.config/arch-config/packages/modules/gaming.json`:
+Create `~/.config/arch-config/packages/modules/gaming.yaml`:
 
-```json
-{
-  "description": "Gaming packages and tools",
-  "packages": [
-    "steam",
-    "lutris",
-    "wine",
-    "gamemode"
-  ],
-  "conflicts": [],
-  "post_install_hook": ""
-}
+```yaml
+# Gaming packages and tools
+description: Gaming packages and tools
+
+packages:
+  - steam
+  - lutris
+  - wine
+  - gamemode
+
+conflicts: []
+post_install_hook: ""
 ```
 
 #### Enable/Disable Modules
@@ -160,16 +159,21 @@ Modules allow you to organize packages by purpose and enable/disable them as nee
 
 ### Module Structure
 
-```json
-{
-  "description": "Module description",
-  "packages": [
-    "package1",
-    "package2"
-  ],
-  "conflicts": ["other-module"],
-  "post_install_hook": "scripts/my-setup.sh"
-}
+```yaml
+# Module description
+description: Module description
+
+# List of packages
+packages:
+  - package1
+  - package2
+
+# Conflicting modules
+conflicts:
+  - other-module
+
+# Optional post-install script
+post_install_hook: scripts/my-setup.sh
 ```
 
 ### Conflict Detection
@@ -183,12 +187,21 @@ If two modules conflict (e.g., different window managers), dcli will:
 
 Modules can specify scripts to run after package installation:
 
-```json
-{
-  "description": "Controller support",
-  "packages": ["xboxdrv", "steam-devices"],
-  "post_install_hook": "scripts/install-controller-udev-rules.sh"
-}
+```yaml
+# Module description
+description: Module description
+
+# List of packages
+packages:
+  - package1
+  - package2
+
+# Conflicting modules
+conflicts:
+  - other-module
+
+# Optional post-install script
+post_install_hook: scripts/my-setup.sh
 ```
 
 The hook script receives sudo privileges and runs from the arch-config directory.
@@ -216,15 +229,15 @@ git remote add origin <your-git-repo>
 git push -u origin main
 ```
 
-The `state/installed.json` file is auto-generated and already git-ignored.
+The `state/installed.yaml` file is auto-generated and already git-ignored.
 
 ### Multiple Machines
 
 Use the same arch-config repository across multiple machines:
 
 1. Clone your arch-config repo to `~/.config/arch-config`
-2. Update `config.json` to set the correct hostname
-3. Create a host-specific file in `packages/hosts/{hostname}.json`
+2. Update `config.yaml` to set the correct hostname
+3. Create a host-specific file in `packages/hosts/{hostname}.yaml`
 4. Run `dcli sync`
 
 Or let `dcli init` create fresh configs and manually migrate your modules.
@@ -248,7 +261,7 @@ dcli module enable controller-support
 
 # Add custom packages
 cd ~/.config/arch-config
-# Edit packages/base.json to add your preferred packages
+# Edit packages/base.yaml to add your preferred packages
 
 # Sync system
 dcli sync
@@ -270,8 +283,8 @@ dcli init  # Create initial structure
 cd ~/.config/arch-config
 rm -rf *  # Remove generated files
 git clone git@gitlab.com:yourname/arch-config.git .
-# Update config.json with this machine's hostname
-# Create packages/hosts/{new-hostname}.json
+# Update config.yaml with this machine's hostname
+# Create packages/hosts/{new-hostname}.yaml
 dcli sync
 ```
 
@@ -295,25 +308,25 @@ sudo pacman -S <conflicting-package>
 
 Then run `dcli sync` again.
 
-### Missing jq dependency
+### Missing yq dependency
 
 ```bash
-sudo pacman -S jq
+sudo pacman -S yq
 ```
 
 ## Architecture
 
-- **Base packages**: Installed on all machines (`packages/base.json`)
-- **Host-specific packages**: Unique to each machine (`packages/hosts/{hostname}.json`)
-- **Modules**: Optional package sets (`packages/modules/*.json`)
-- **Additional packages**: Ad-hoc packages in `config.json`
+- **Base packages**: Installed on all machines (`packages/base.yaml`)
+- **Host-specific packages**: Unique to each machine (`packages/hosts/{hostname}.yaml`)
+- **Modules**: Optional package sets (`packages/modules/*.yaml`)
+- **Additional packages**: Ad-hoc packages in `config.yaml`
 - **Exclusions**: Host-specific package exclusions
 
 Priority order:
 1. Load base packages
 2. Load host-specific packages (and exclusions)
 3. Load enabled module packages
-4. Load additional packages from config.json
+4. Load additional packages from config.yaml
 5. Apply exclusions
 
 ## Contributing

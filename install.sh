@@ -74,7 +74,7 @@ fi
 echo ""
 echo -e "${BLUE}Checking dependencies...${NC}"
 
-dependencies=("jq" "paru" "timeshift")
+dependencies=("yq" "paru" "timeshift")
 missing_deps=()
 
 for dep in "${dependencies[@]}"; do
@@ -93,7 +93,7 @@ if [ ${#missing_deps[@]} -gt 0 ]; then
     case $dep in
       jq)
         echo "  • jq - Required for JSON parsing"
-        echo "    Install with: sudo pacman -S jq"
+        echo "    Install with: sudo pacman -S yq"
         ;;
       paru)
         echo "  • paru - AUR helper (optional, but recommended)"

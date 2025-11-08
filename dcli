@@ -5,10 +5,10 @@ set -euo pipefail
 
 # Configuration paths
 ARCH_CONFIG_DIR="${ARCH_CONFIG_DIR:-${HOME}/.config/arch-config}"
-CONFIG_FILE="${ARCH_CONFIG_DIR}/config.json"
+CONFIG_FILE="${ARCH_CONFIG_DIR}/config.yaml"
 PACKAGES_DIR="${ARCH_CONFIG_DIR}/packages"
 STATE_DIR="${ARCH_CONFIG_DIR}/state"
-STATE_FILE="${STATE_DIR}/installed.json"
+STATE_FILE="${STATE_DIR}/installed.yaml"
 
 # Colors
 RED='\033[0;31m'
@@ -55,16 +55,16 @@ Timeshift Commands:
 EOF
 }
 
-# Check if jq is installed
-check_jq() {
-  if ! command -v jq &> /dev/null; then
-    echo -e "${RED}Error: jq is required but not installed${NC}" >&2
-    echo "Install with: sudo pacman -S jq" >&2
+# Check if yq is installed
+check_yq() {
+  if ! command -v yq &> /dev/null; then
+    echo -e "${RED}Error: yq is required but not installed${NC}" >&2
+    echo "Install with: sudo pacman -S yq" >&2
     exit 1
   fi
 }
 
-# Load config.json
+# Load config.yaml
 load_config() {
   if [ ! -f "$CONFIG_FILE" ]; then
     echo -e "${RED}Error: Configuration file not found: $CONFIG_FILE${NC}" >&2
@@ -75,48 +75,48 @@ load_config() {
 
 # Get all packages that should be installed
 get_declared_packages() {
-  check_jq
+  check_yq
 
   local config
   config=$(load_config)
 
   local hostname
-  hostname=$(echo "$config" | jq -r '.host')
+  hostname=$(echo "$config" | yq '.host')
 
   local enabled_modules
-  enabled_modules=$(echo "$config" | jq -r '.enabled_modules[]' 2>/dev/null || true)
+  enabled_modules=$(echo "$config" | yq '.enabled_modules[]' 2>/dev/null || true)
 
   local all_packages=()
   local excluded_packages=()
 
   # 1. Load base packages
-  if [ -f "${PACKAGES_DIR}/base.json" ]; then
+  if [ -f "${PACKAGES_DIR}/base.yaml" ]; then
     while IFS= read -r pkg; do
       all_packages+=("$pkg")
-    done < <(jq -r '.packages[]' "${PACKAGES_DIR}/base.json")
+    done < <(yq '.packages[]' "${PACKAGES_DIR}/base.yaml")
   fi
 
   # 2. Load host-specific packages
-  local host_file="${PACKAGES_DIR}/hosts/${hostname}.json"
+  local host_file="${PACKAGES_DIR}/hosts/${hostname}.yaml"
   if [ -f "$host_file" ]; then
     while IFS= read -r pkg; do
       all_packages+=("$pkg")
-    done < <(jq -r '.packages[]' "$host_file")
+    done < <(yq '.packages[]' "$host_file")
 
     # Get exclusions
     while IFS= read -r pkg; do
       excluded_packages+=("$pkg")
-    done < <(jq -r '.exclude[]?' "$host_file" 2>/dev/null || true)
+    done < <(yq '.exclude[]?' "$host_file" 2>/dev/null || true)
   fi
 
   # 3. Load enabled module packages
   if [ -n "$enabled_modules" ]; then
     while IFS= read -r module; do
-      local module_file="${PACKAGES_DIR}/modules/${module}.json"
+      local module_file="${PACKAGES_DIR}/modules/${module}.yaml"
       if [ -f "$module_file" ]; then
         while IFS= read -r pkg; do
           all_packages+=("$pkg")
-        done < <(jq -r '.packages[]' "$module_file")
+        done < <(yq '.packages[]' "$module_file")
       fi
     done <<< "$enabled_modules"
   fi
@@ -124,7 +124,7 @@ get_declared_packages() {
   # 4. Load additional packages from config
   while IFS= read -r pkg; do
     [ -n "$pkg" ] && all_packages+=("$pkg")
-  done < <(echo "$config" | jq -r '.additional_packages[]?' 2>/dev/null || true)
+  done < <(echo "$config" | yq '.additional_packages[]?' 2>/dev/null || true)
 
   # Remove duplicates and excluded packages
   local unique_packages
@@ -195,7 +195,7 @@ cmd_sync() {
   config=$(load_config)
 
   local enabled_modules
-  enabled_modules=$(echo "$config" | jq -r '.enabled_modules[]' 2>/dev/null || true)
+  enabled_modules=$(echo "$config" | yq '.enabled_modules[]' 2>/dev/null || true)
 
   local declared_packages
   declared_packages=$(get_declared_packages)
@@ -217,7 +217,7 @@ cmd_sync() {
     # Load state file to see what we previously installed
     if [ -f "$STATE_FILE" ]; then
       local managed_packages
-      managed_packages=$(jq -r '.packages[]' "$STATE_FILE" 2>/dev/null || true)
+      managed_packages=$(yq '.packages[]' "$STATE_FILE" 2>/dev/null || true)
 
       while IFS= read -r pkg; do
         if ! echo "$declared_packages" | grep -q "^${pkg}$"; then
@@ -261,10 +261,10 @@ cmd_sync() {
   local need_hooks=false
   if [ -n "$enabled_modules" ]; then
     while IFS= read -r module; do
-      local module_file="${PACKAGES_DIR}/modules/${module}.json"
+      local module_file="${PACKAGES_DIR}/modules/${module}.yaml"
       if [ -f "$module_file" ]; then
         local post_hook
-        post_hook=$(jq -r '.post_install_hook?' "$module_file" 2>/dev/null || echo "")
+        post_hook=$(yq '.post_install_hook?' "$module_file" 2>/dev/null || echo "")
         if [ -n "$post_hook" ] && [ "$post_hook" != "null" ]; then
           need_hooks=true
           break
@@ -321,10 +321,10 @@ cmd_sync() {
   # Run post-install hooks for enabled modules
   if [ -n "$enabled_modules" ]; then
     while IFS= read -r module; do
-      local module_file="${PACKAGES_DIR}/modules/${module}.json"
+      local module_file="${PACKAGES_DIR}/modules/${module}.yaml"
       if [ -f "$module_file" ]; then
         local post_hook
-        post_hook=$(jq -r '.post_install_hook?' "$module_file" 2>/dev/null || echo "")
+        post_hook=$(yq '.post_install_hook?' "$module_file" 2>/dev/null || echo "")
 
         if [ -n "$post_hook" ] && [ "$post_hook" != "null" ]; then
           local hook_script="${ARCH_CONFIG_DIR}/${post_hook}"
@@ -344,7 +344,7 @@ cmd_sync() {
 
   # Update state file
   mkdir -p "$STATE_DIR"
-  echo "$declared_packages" | jq -R -s -c 'split("\n") | map(select(length > 0)) | {packages: .}' > "$STATE_FILE"
+  { echo "packages:"; echo "$declared_packages" | sed 's/^/  - /'; } > "$STATE_FILE"
 
   echo ""
   echo -e "${GREEN}Sync complete!${NC}"
@@ -352,30 +352,30 @@ cmd_sync() {
 
 # Module list command
 cmd_module_list() {
-  check_jq
+  check_yq
 
   local config
   config=$(load_config)
 
   local enabled_modules
-  enabled_modules=$(echo "$config" | jq -r '.enabled_modules[]' 2>/dev/null || echo "")
+  enabled_modules=$(echo "$config" | yq '.enabled_modules[]' 2>/dev/null || echo "")
 
   echo -e "${BLUE}=== Available Modules ===${NC}"
   echo ""
 
-  for module_file in "${PACKAGES_DIR}/modules"/*.json; do
+  for module_file in "${PACKAGES_DIR}/modules"/*.yaml; do
     if [ -f "$module_file" ]; then
       local module_name
       module_name=$(basename "$module_file" .json)
 
       local description
-      description=$(jq -r '.description' "$module_file")
+      description=$(yq '.description' "$module_file")
 
       local conflicts
-      conflicts=$(jq -r '.conflicts[]?' "$module_file" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+      conflicts=$(yq '.conflicts[]?' "$module_file" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
 
       local pkg_count
-      pkg_count=$(jq '.packages | length' "$module_file")
+      pkg_count=$(yq '.packages | length' "$module_file")
 
       local status="disabled"
       if echo "$enabled_modules" | grep -q "^${module_name}$"; then
@@ -397,10 +397,10 @@ cmd_module_list() {
 
 # Module enable command
 cmd_module_enable() {
-  check_jq
+  check_yq
 
   local module_name="$1"
-  local module_file="${PACKAGES_DIR}/modules/${module_name}.json"
+  local module_file="${PACKAGES_DIR}/modules/${module_name}.yaml"
 
   if [ ! -f "$module_file" ]; then
     echo -e "${RED}Error: Module '${module_name}' not found${NC}" >&2
@@ -412,18 +412,18 @@ cmd_module_enable() {
   config=$(load_config)
 
   # Check if already enabled
-  if echo "$config" | jq -e ".enabled_modules | index(\"${module_name}\")" > /dev/null 2>&1; then
+if echo "$config" | yq -e '.enabled_modules[] | select(. == "'${module_name}'")' | grep -q . > /dev/null 2>&1; then
     echo -e "${YELLOW}Module '${module_name}' is already enabled${NC}"
     exit 0
   fi
 
   # Check for conflicts
   local conflicts
-  conflicts=$(jq -r '.conflicts[]?' "$module_file" 2>/dev/null || true)
+  conflicts=$(yq '.conflicts[]?' "$module_file" 2>/dev/null || true)
 
   if [ -n "$conflicts" ]; then
     local enabled_modules
-    enabled_modules=$(echo "$config" | jq -r '.enabled_modules[]' 2>/dev/null || true)
+    enabled_modules=$(echo "$config" | yq '.enabled_modules[]' 2>/dev/null || true)
 
     while IFS= read -r conflict; do
       if echo "$enabled_modules" | grep -q "^${conflict}$"; then
@@ -432,7 +432,7 @@ cmd_module_enable() {
         echo
         if [[ $REPLY =~ ^[Yy]$ ]]; then
           # Disable conflicting module
-          config=$(echo "$config" | jq ".enabled_modules |= map(select(. != \"${conflict}\"))")
+config=$(echo "$config" | yq '.enabled_modules = (.enabled_modules | map(select(. != "'${conflict}'")))') 
         else
           echo -e "${YELLOW}Cancelled${NC}"
           exit 0
@@ -442,8 +442,8 @@ cmd_module_enable() {
   fi
 
   # Enable module
-  config=$(echo "$config" | jq ".enabled_modules += [\"${module_name}\"]")
-  echo "$config" | jq . > "$CONFIG_FILE"
+config=$(echo "$config" | yq '.enabled_modules += ["'${module_name}'"]')
+  echo "$config" | yq -P > "$CONFIG_FILE"
 
   echo -e "${GREEN}Module '${module_name}' enabled${NC}"
   echo "Run 'dcli sync' to install packages"
@@ -451,7 +451,7 @@ cmd_module_enable() {
 
 # Module disable command
 cmd_module_disable() {
-  check_jq
+  check_yq
 
   local module_name="$1"
 
@@ -459,14 +459,14 @@ cmd_module_disable() {
   config=$(load_config)
 
   # Check if enabled
-  if ! echo "$config" | jq -e ".enabled_modules | index(\"${module_name}\")" > /dev/null 2>&1; then
+if ! echo "$config" | yq -e '.enabled_modules[] | select(. == "'${module_name}'")' | grep -q . > /dev/null 2>&1; then
     echo -e "${YELLOW}Module '${module_name}' is not enabled${NC}"
     exit 0
   fi
 
   # Disable module
-  config=$(echo "$config" | jq ".enabled_modules |= map(select(. != \"${module_name}\"))")
-  echo "$config" | jq . > "$CONFIG_FILE"
+config=$(echo "$config" | yq '.enabled_modules = (.enabled_modules | map(select(. != "'${module_name}'")))') 
+  echo "$config" | yq -P > "$CONFIG_FILE"
 
   echo -e "${GREEN}Module '${module_name}' disabled${NC}"
   echo "Run 'dcli sync --prune' to remove packages"
@@ -474,19 +474,19 @@ cmd_module_disable() {
 
 # Status command
 cmd_status() {
-  check_jq
+  check_yq
 
   local config
   config=$(load_config)
 
   local hostname
-  hostname=$(echo "$config" | jq -r '.host')
+  hostname=$(echo "$config" | yq '.host')
 
   local enabled_modules
-  enabled_modules=$(echo "$config" | jq -r '.enabled_modules[]' 2>/dev/null || true)
+  enabled_modules=$(echo "$config" | yq '.enabled_modules[]' 2>/dev/null || true)
 
   local auto_prune
-  auto_prune=$(echo "$config" | jq -r '.auto_prune')
+  auto_prune=$(echo "$config" | yq '.auto_prune')
 
   echo -e "${BLUE}=== Configuration Status ===${NC}"
   echo ""
@@ -507,10 +507,10 @@ cmd_status() {
   # Check for conflicts
   local has_conflicts=false
   while IFS= read -r module1; do
-    local module_file1="${PACKAGES_DIR}/modules/${module1}.json"
+    local module_file1="${PACKAGES_DIR}/modules/${module1}.yaml"
     if [ -f "$module_file1" ]; then
       local conflicts1
-      conflicts1=$(jq -r '.conflicts[]?' "$module_file1" 2>/dev/null || true)
+      conflicts1=$(yq '.conflicts[]?' "$module_file1" 2>/dev/null || true)
 
       while IFS= read -r conflict; do
         if echo "$enabled_modules" | grep -q "^${conflict}$"; then
@@ -591,63 +591,84 @@ cmd_init() {
   local hostname
   hostname=$(hostname)
 
-  # Create config.json
+  # Create config.yaml
   cat > "$CONFIG_FILE" << EOF
-{
-  "host": "$hostname",
-  "enabled_modules": [],
-  "additional_packages": [],
-  "auto_prune": false
-}
+# Main configuration for dcli declarative package management
+# Edit this file to customize your system configuration
+
+# Hostname of this machine
+host: $hostname 
+
+# List of enabled modules
+# Enable modules with: dcli module enable <module-name>
+enabled_modules: []
+
+# Additional packages not in any module
+additional_packages: []
+
+# Automatically remove unmanaged packages during sync
+auto_prune: false
 EOF
 
-  echo -e "${GREEN}✓${NC} Created config.json with hostname: $hostname"
+  echo -e "${GREEN}✓${NC} Created config.yaml with hostname: $hostname"
 
-  # Create base.json
-  cat > "$PACKAGES_DIR/base.json" << EOF
-{
-  "description": "Base packages for all machines",
-  "packages": [
-    "base",
-    "linux",
-    "linux-firmware",
-    "networkmanager",
-    "vim",
-    "git",
-    "jq"
-  ]
-}
+  # Create base.yaml
+  cat > "$PACKAGES_DIR/base.yaml" << 'EOF'
+# Base packages installed on all machines
+# These packages form the foundation of your system
+
+description: Base packages for all machines
+
+packages:
+  - base
+  - linux
+  - linux-firmware
+  - networkmanager
+  - vim
+  - git
+  - yq  # YAML processor for dcli
 EOF
 
-  echo -e "${GREEN}✓${NC} Created packages/base.json"
+  echo -e "${GREEN}✓${NC} Created packages/base.yaml"
 
   # Create host-specific package file
-  cat > "$PACKAGES_DIR/hosts/${hostname}.json" << EOF
-{
-  "description": "Packages specific to $hostname",
-  "packages": [],
-  "exclude": []
-}
+  cat > "$PACKAGES_DIR/hosts/${hostname}.yaml" << EOF
+# Host-specific packages for $hostname
+# Add packages unique to this machine (drivers, hardware-specific tools, etc.)
+description: Packages specific to $hostname
+
+# Packages to install on this host
+packages: []
+
+# Packages to exclude from base or modules on this host
+exclude: []
 EOF
 
-  echo -e "${GREEN}✓${NC} Created packages/hosts/${hostname}.json"
+  echo -e "${GREEN}✓${NC} Created packages/hosts/${hostname}.yaml"
 
   # Create .gitignore in state directory
   cat > "$STATE_DIR/.gitignore" << EOF
 # Auto-generated state files
-installed.json
+installed.yaml
 EOF
 
   echo -e "${GREEN}✓${NC} Created state/.gitignore"
 
   # Create example module
-  cat > "$PACKAGES_DIR/modules/example.json" << EOF
-{
-  "description": "Example module - customize or delete this",
-  "packages": [],
-  "conflicts": [],
-  "post_install_hook": ""
-}
+  cat > "$PACKAGES_DIR/modules/example.yaml" << 'EOF'
+# Example module template
+# Copy this to create new modules, or delete it
+
+description: Example module - customize or delete this
+
+# List of packages in this module
+packages: []
+
+# Modules that conflict with this one
+conflicts: []
+
+# Script to run after installing packages (optional)
+post_install_hook: ""
 EOF
 
   echo -e "${GREEN}✓${NC} Created example module"
@@ -660,8 +681,8 @@ Declarative package management configuration for Arch Linux.
 
 ## Structure
 
-- \`config.json\` - Main configuration file
-- \`packages/base.json\` - Base packages for all machines
+- \`config.yaml\` - Main configuration file
+- \`packages/base.yaml\` - Base packages for all machines
 - \`packages/hosts/\` - Host-specific package configurations
 - \`packages/modules/\` - Optional package modules
 - \`scripts/\` - Post-install hook scripts
@@ -671,7 +692,7 @@ Declarative package management configuration for Arch Linux.
 ## Usage
 
 ### Add base packages
-Edit \`packages/base.json\` to add packages that should be installed on all machines.
+Edit \`packages/base.yaml\` to add packages that should be installed on all machines.
 
 ### Add host-specific packages
 Edit \`packages/hosts/${hostname}.json\` to add packages specific to this machine.
@@ -698,7 +719,7 @@ git add .
 git commit -m "Initial arch-config setup"
 \`\`\`
 
-The \`state/installed.json\` file is auto-generated and git-ignored.
+The \`state/installed.yaml\` file is auto-generated and git-ignored.
 EOF
 
   echo -e "${GREEN}✓${NC} Created README.md"
@@ -707,7 +728,7 @@ EOF
   echo -e "${GREEN}Initialization complete!${NC}"
   echo ""
   echo "Next steps:"
-  echo "  1. Edit $PACKAGES_DIR/base.json to add your base packages"
+  echo "  1. Edit $PACKAGES_DIR/base.yaml to add your base packages"
   echo "  2. Edit $PACKAGES_DIR/hosts/${hostname}.json for host-specific packages"
   echo "  3. Create modules in $PACKAGES_DIR/modules/"
   echo "  4. Run 'dcli sync' to install packages"
