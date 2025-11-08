@@ -37,7 +37,7 @@ Setup:
   dcli init                      - Initialize arch-config directory structure
 
 Package Management:
-  dcli update                    - Update system with AUR helper (paru/yay -Syu --noconfirm)
+  dcli update                    - Update system with AUR helper (paru/yay -Syu)
   dcli <package-name>            - Search for package with AUR helper (paru/yay)
   dcli install <package>         - Install package with pacman (sudo pacman -S)
   dcli remove <package>          - Remove package with pacman (sudo pacman -R)
@@ -333,7 +333,7 @@ cmd_sync() {
       exit 1
     fi
 
-    if ! $aur_helper -S --needed --noconfirm "${to_install[@]}"; then
+    if ! $aur_helper -S --needed "${to_install[@]}"; then
       echo -e "${RED}Error: Failed to install packages${NC}" >&2
       exit 1
     fi
@@ -1331,7 +1331,7 @@ case "${1:-}" in
       echo -e "${RED}Error: No AUR helper found (paru or yay required)${NC}" >&2
       exit 1
     fi
-    $aur_helper -Syu --noconfirm
+    $aur_helper -Syu
     ;;
 
   install)
