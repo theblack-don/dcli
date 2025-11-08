@@ -93,7 +93,7 @@ if [ ${#missing_deps[@]} -gt 0 ]; then
     case $dep in
       jq)
         echo "  • jq - Required for JSON parsing"
-        echo "    Install with: sudo pacman -S yq"
+        echo "    Install with: sudo pacman -S go-yq"
         ;;
       paru)
         echo "  • paru - AUR helper (optional, but recommended)"

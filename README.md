@@ -311,7 +311,7 @@ Then run `dcli sync` again.
 ### Missing yq dependency
 
 ```bash
-sudo pacman -S yq
+sudo pacman -S go-yq
 ```
 
 ## Architecture

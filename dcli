@@ -59,7 +59,7 @@ EOF
 check_yq() {
   if ! command -v yq &> /dev/null; then
     echo -e "${RED}Error: yq is required but not installed${NC}" >&2
-    echo "Install with: sudo pacman -S yq" >&2
+    echo "Install with: sudo pacman -S go-yq (not the python yq package)" >&2
     exit 1
   fi
 }
