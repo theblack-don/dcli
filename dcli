@@ -45,6 +45,13 @@ Declarative Package Management:
 
 Timeshift Commands:
   dcli backup                    - Create snapshot (timeshift --create)
+
+Repository Management:
+  dcli repo init                 - Set up git for arch-config (first computer)
+  dcli repo clone                - Clone existing arch-config (new computer)
+  dcli repo push                 - Commit and push changes
+  dcli repo pull                 - Pull updates from other machines
+  dcli repo status               - Show git status
   dcli backup list               - List snapshots (timeshift --list)
   dcli restore                   - Restore snapshot interactively (timeshift --restore)
   dcli restore <snapshot>        - Restore specific snapshot (timeshift --restore --snapshot)
@@ -727,16 +734,433 @@ EOF
   echo ""
   echo "Next steps:"
   echo "  1. Edit $PACKAGES_DIR/base.yaml to add your base packages"
-  echo "  2. Edit $PACKAGES_DIR/hosts/${hostname}.json for host-specific packages"
+  echo "  2. Edit $PACKAGES_DIR/hosts/${hostname}.yaml for host-specific packages"
   echo "  3. Create modules in $PACKAGES_DIR/modules/"
-  echo "  4. Run 'dcli sync' to install packages"
-  echo ""
-  echo "Optional: Initialize git repository:"
-  echo "  cd $ARCH_CONFIG_DIR"
-  echo "  git init"
-  echo "  git add ."
+  echo "  4. Run 'dcli repo init' to version control your config (recommended)"
+  echo "  5. Run 'dcli sync' to install packages"
   echo "  git commit -m 'Initial arch-config setup'"
 }
+
+# ============================================================================
+# Git Repository Management Functions
+# ============================================================================
+
+# Check if current directory is a git repository
+check_git_repo() {
+  if [ ! -d "$ARCH_CONFIG_DIR/.git" ]; then
+    return 1
+  fi
+  return 0
+}
+
+# Validate git URL format
+validate_git_url() {
+  local url="$1"
+  if [[ "$url" =~ ^(https://|git@).+\.git$ ]] || [[ "$url" =~ ^(https://|git@).+$ ]]; then
+    return 0
+  fi
+  return 1
+}
+
+# Handle common git errors
+handle_git_error() {
+  local exit_code=$1
+  local operation=$2
+  
+  if [ $exit_code -ne 0 ]; then
+    echo -e "${RED}Error during: $operation${NC}"
+    
+    case $operation in
+      "push"|"clone")
+        echo -e "${YELLOW}Authentication may have failed.${NC}"
+        echo ""
+        echo "For HTTPS URLs:"
+        echo "  • You may need a Personal Access Token instead of password"
+        echo "  • GitHub: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/creating-a-personal-access-token"
+        echo "  • GitLab: https://docs.gitlab.com/ee/user/profile/personal_access_tokens.html"
+        echo ""
+        echo "For SSH URLs:"
+        echo "  • Ensure your SSH key is added to your account"
+        echo "  • Test with: ssh -T git@github.com (or git@gitlab.com)"
+        ;;
+      "pull")
+        echo -e "${YELLOW}There may be merge conflicts.${NC}"
+        echo "  • Run: cd $ARCH_CONFIG_DIR && git status"
+        echo "  • Resolve conflicts manually, then: git add . && git commit"
+        ;;
+    esac
+    return 1
+  fi
+  return 0
+}
+
+# ============================================================================
+# Repository Commands
+# ============================================================================
+
+# Initialize git repository
+cmd_repo_init() {
+  cd "$ARCH_CONFIG_DIR" || exit 1
+  
+  # Check if already a git repo
+  if check_git_repo; then
+    echo -e "${YELLOW}This directory is already a git repository.${NC}"
+    echo "Remote: $(git remote get-url origin 2>/dev/null || echo 'No remote configured')"
+    read -p "Reinitialize? [y/N] " -n 1 -r
+    echo
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+      echo -e "${YELLOW}Cancelled${NC}"
+      exit 0
+    fi
+  fi
+  
+  echo -e "${BLUE}╔════════════════════════════════════════╗${NC}"
+  echo -e "${BLUE}║  Git Repository Setup                 ║${NC}"
+  echo -e "${BLUE}╚════════════════════════════════════════╝${NC}"
+  echo ""
+  
+  # Ask if user wants to set up git
+  read -p "Version control your arch-config with git? [Y/n] " -n 1 -r
+  echo
+  if [[ $REPLY =~ ^[Nn]$ ]]; then
+    echo -e "${YELLOW}Skipped git setup${NC}"
+    exit 0
+  fi
+  
+  # Ask for platform
+  echo ""
+  echo "Which platform are you using?"
+  echo "  1) GitHub"
+  echo "  2) GitLab"
+  echo "  3) Other"
+  read -p "Choice [1-3]: " platform_choice
+  
+  case $platform_choice in
+    1) platform="GitHub" ;;
+    2) platform="GitLab" ;;
+    3) platform="Other" ;;
+    *) platform="GitHub" ;;
+  esac
+  
+  # Ask if repo is created
+  echo ""
+  read -p "Have you already created a repository on $platform? [y/N] " -n 1 -r
+  echo
+  if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+    echo ""
+    echo -e "${BLUE}Please create a repository:${NC}"
+    case $platform in
+      "GitHub")
+        echo "  → https://github.com/new"
+        echo "  • Name it something like 'arch-config' or 'my-arch-config'"
+        echo "  • Make it Private (recommended) or Public"
+        echo "  • Don't initialize with README"
+        ;;
+      "GitLab")
+        echo "  → https://gitlab.com/projects/new"
+        echo "  • Name it something like 'arch-config' or 'my-arch-config'"
+        echo "  • Set visibility as desired"
+        echo "  • Don't initialize with README"
+        ;;
+      *)
+        echo "  • Create an empty repository on your git platform"
+        ;;
+    esac
+    echo ""
+    read -p "Press Enter when done..."
+  fi
+  
+  # Get repository URL
+  echo ""
+  echo -e "${BLUE}Enter your repository URL${NC}"
+  echo "Examples:"
+  echo "  HTTPS: https://github.com/username/arch-config.git"
+  echo "  SSH:   git@github.com:username/arch-config.git"
+  read -p "URL: " repo_url
+  
+  if ! validate_git_url "$repo_url"; then
+    echo -e "${RED}Invalid URL format${NC}"
+    exit 1
+  fi
+  
+  # Get git user info
+  echo ""
+  read -p "Git username: " git_user
+  read -p "Git email: " git_email
+  
+  echo ""
+  echo -e "${BLUE}Setting up repository...${NC}"
+  echo ""
+  
+  # Initialize git if not already
+  if [ ! -d ".git" ]; then
+    echo -e "${BLUE}→${NC} Initializing git repository..."
+    git init || exit 1
+  fi
+  
+  # Add config.yaml to .gitignore
+  echo -e "${BLUE}→${NC} Adding config.yaml to .gitignore..."
+  if ! grep -q "^config.yaml$" .gitignore 2>/dev/null; then
+    echo "config.yaml" >> .gitignore
+  fi
+  
+  # Configure git user
+  echo -e "${BLUE}→${NC} Configuring git user..."
+  git config user.name "$git_user"
+  git config user.email "$git_email"
+  
+  # Add files
+  echo -e "${BLUE}→${NC} Staging files..."
+  git add .
+  
+  # Create initial commit
+  echo -e "${BLUE}→${NC} Creating initial commit..."
+  git commit -m "Initial arch-config setup from $(hostname)" || true
+  
+  # Add remote
+  echo -e "${BLUE}→${NC} Adding remote origin..."
+  if git remote get-url origin > /dev/null 2>&1; then
+    git remote set-url origin "$repo_url"
+  else
+    git remote add origin "$repo_url"
+  fi
+  
+  # Push to remote
+  echo -e "${BLUE}→${NC} Pushing to remote..."
+  if git push -u origin main 2>&1; then
+    echo ""
+    echo -e "${GREEN}✓ Repository set up successfully!${NC}"
+    echo ""
+    echo "Your arch-config is now version controlled at:"
+    echo "  $repo_url"
+  else
+    handle_git_error $? "push"
+    echo ""
+    echo -e "${YELLOW}Repository configured locally, but push failed.${NC}"
+    echo "Fix authentication, then run: cd $ARCH_CONFIG_DIR && git push -u origin main"
+  fi
+}
+
+# Clone existing repository
+cmd_repo_clone() {
+  echo -e "${BLUE}╔════════════════════════════════════════╗${NC}"
+  echo -e "${BLUE}║  Clone arch-config Repository         ║${NC}"
+  echo -e "${BLUE}╚════════════════════════════════════════╝${NC}"
+  echo ""
+  
+  # Check if arch-config exists
+  if [ -d "$ARCH_CONFIG_DIR" ]; then
+    echo -e "${YELLOW}arch-config directory already exists${NC}"
+    read -p "Backup and replace? [y/N] " -n 1 -r
+    echo
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+      echo -e "${YELLOW}Cancelled${NC}"
+      exit 0
+    fi
+  fi
+  
+  # Get repository URL
+  echo "Enter your arch-config repository URL:"
+  echo "Examples:"
+  echo "  HTTPS: https://github.com/username/arch-config.git"
+  echo "  SSH:   git@github.com:username/arch-config.git"
+  read -p "URL: " repo_url
+  
+  if ! validate_git_url "$repo_url"; then
+    echo -e "${RED}Invalid URL format${NC}"
+    exit 1
+  fi
+  
+  echo ""
+  echo -e "${BLUE}Cloning repository...${NC}"
+  echo ""
+  
+  # Backup existing if present
+  if [ -d "$ARCH_CONFIG_DIR" ]; then
+    backup_dir="${ARCH_CONFIG_DIR}.backup.$(date +%s)"
+    echo -e "${BLUE}→${NC} Backing up existing arch-config to:"
+    echo "  $backup_dir"
+    mv "$ARCH_CONFIG_DIR" "$backup_dir"
+  fi
+  
+  # Clone repository
+  echo -e "${BLUE}→${NC} Cloning from $repo_url..."
+  if ! git clone "$repo_url" "$ARCH_CONFIG_DIR"; then
+    handle_git_error $? "clone"
+    # Restore backup if clone failed
+    if [ -d "$backup_dir" ]; then
+      mv "$backup_dir" "$ARCH_CONFIG_DIR"
+    fi
+    exit 1
+  fi
+  
+  cd "$ARCH_CONFIG_DIR" || exit 1
+  
+  # Auto-detect hostname
+  local current_hostname
+  current_hostname=$(hostname)
+  
+  echo ""
+  echo -e "${BLUE}→${NC} Configuring for host: ${GREEN}$current_hostname${NC}"
+  
+  # Update config.yaml
+  yq -i ".host = \"$current_hostname\"" config.yaml
+  
+  # Check if host file exists
+  local host_file="packages/hosts/${current_hostname}.yaml"
+  if [ -f "$host_file" ]; then
+    echo -e "${YELLOW}Host configuration already exists: $host_file${NC}"
+  else
+    # Ask for description
+    echo ""
+    read -p "Describe this machine (optional, e.g., 'Gaming Desktop'): " machine_desc
+    [ -z "$machine_desc" ] && machine_desc="$current_hostname"
+    
+    echo -e "${BLUE}→${NC} Creating host-specific configuration..."
+    cat > "$host_file" << EOF
+# Host-specific packages for $current_hostname
+# $machine_desc
+
+description: Packages specific to $current_hostname
+
+# Packages to install only on this host
+packages: []
+
+# Packages to exclude from base or modules on this host
+exclude: []
+EOF
+  fi
+  
+  # Commit changes
+  echo -e "${BLUE}→${NC} Committing host configuration..."
+  git add .
+  git commit -m "Add $current_hostname host configuration" || true
+  
+  # Push changes
+  echo -e "${BLUE}→${NC} Pushing changes..."
+  if git push; then
+    echo ""
+    echo -e "${GREEN}✓ arch-config cloned and configured successfully!${NC}"
+    echo ""
+    echo "Next steps:"
+    echo "  1. Review: $host_file"
+    echo "  2. Run: dcli module list"
+    echo "  3. Run: dcli sync"
+  else
+    handle_git_error $? "push"
+    echo ""
+    echo -e "${YELLOW}Cloned successfully, but push failed.${NC}"
+    echo "Fix authentication, then run: dcli repo push"
+  fi
+}
+
+# Push changes to remote
+cmd_repo_push() {
+  cd "$ARCH_CONFIG_DIR" || exit 1
+  
+  if ! check_git_repo; then
+    echo -e "${RED}Not a git repository${NC}"
+    echo "Run 'dcli repo init' first"
+    exit 1
+  fi
+  
+  echo -e "${BLUE}Pushing arch-config changes...${NC}"
+  echo ""
+  
+  # Check for changes
+  if ! git diff-index --quiet HEAD -- 2>/dev/null; then
+    echo -e "${BLUE}→${NC} Changes detected"
+    git status --short
+    echo ""
+  else
+    if ! git diff --quiet 2>/dev/null; then
+      echo -e "${BLUE}→${NC} Unstaged changes detected"
+    else
+      echo -e "${GREEN}No changes to commit${NC}"
+      exit 0
+    fi
+  fi
+  
+  # Get commit message
+  echo ""
+  echo "Commit message (or press Enter for default):"
+  read -p "> " commit_msg
+  
+  if [ -z "$commit_msg" ]; then
+    commit_msg="Update arch-config from $(hostname) - $(date '+%Y-%m-%d %H:%M')"
+  fi
+  
+  echo ""
+  echo -e "${BLUE}→${NC} Staging changes..."
+  git add .
+  
+  echo -e "${BLUE}→${NC} Committing..."
+  git commit -m "$commit_msg"
+  
+  echo -e "${BLUE}→${NC} Pushing to remote..."
+  if git push; then
+    echo ""
+    echo -e "${GREEN}✓ Changes pushed successfully!${NC}"
+  else
+    handle_git_error $? "push"
+  fi
+}
+
+# Pull changes from remote
+cmd_repo_pull() {
+  cd "$ARCH_CONFIG_DIR" || exit 1
+  
+  if ! check_git_repo; then
+    echo -e "${RED}Not a git repository${NC}"
+    echo "Run 'dcli repo init' or 'dcli repo clone' first"
+    exit 1
+  fi
+  
+  echo -e "${BLUE}Pulling updates from remote...${NC}"
+  echo ""
+  
+  echo -e "${BLUE}→${NC} Fetching changes..."
+  if git pull; then
+    echo ""
+    echo -e "${GREEN}✓ Updates pulled successfully!${NC}"
+    echo ""
+    echo "Run 'dcli sync' to install any new packages"
+  else
+    handle_git_error $? "pull"
+  fi
+}
+
+# Show repository status
+cmd_repo_status() {
+  cd "$ARCH_CONFIG_DIR" || exit 1
+  
+  if ! check_git_repo; then
+    echo -e "${RED}Not a git repository${NC}"
+    echo "Run 'dcli repo init' or 'dcli repo clone' first"
+    exit 1
+  fi
+  
+  echo -e "${BLUE}Repository Status:${NC}"
+  echo ""
+  
+  # Show remote
+  local remote_url
+  remote_url=$(git remote get-url origin 2>/dev/null || echo "No remote configured")
+  echo "Remote: $remote_url"
+  
+  # Show current branch
+  local branch
+  branch=$(git branch --show-current 2>/dev/null || echo "unknown")
+  echo "Branch: $branch"
+  echo ""
+  
+  # Show git status
+  git status
+  
+  echo ""
+  echo -e "${BLUE}Tip:${NC} Use 'dcli repo push' to save your changes"
+}
+
 
 # Main command handling
 case "${1:-}" in
@@ -808,6 +1232,31 @@ case "${1:-}" in
 
   status)
     cmd_status
+    ;;
+
+  repo)
+    case "${2:-}" in
+      init)
+        cmd_repo_init
+        ;;
+      clone)
+        cmd_repo_clone
+        ;;
+      push)
+        cmd_repo_push
+        ;;
+      pull)
+        cmd_repo_pull
+        ;;
+      status)
+        cmd_repo_status
+        ;;
+      *)
+        echo "Error: Unknown repo command: ${2:-}" >&2
+        echo "Usage: dcli repo {init|clone|push|pull|status}" >&2
+        exit 1
+        ;;
+    esac
     ;;
 
   backup)

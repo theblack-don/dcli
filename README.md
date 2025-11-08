@@ -206,6 +206,161 @@ post_install_hook: scripts/my-setup.sh
 
 The hook script receives sudo privileges and runs from the arch-config directory.
 
+## Repository Management
+
+dcli includes built-in git commands to make managing your configuration across multiple computers easy - no git knowledge required!
+
+### First Computer Setup
+
+After running `dcli init`, set up version control:
+
+```bash
+dcli repo init
+```
+
+This will:
+- Walk you through creating a GitHub/GitLab repository
+- Configure git with your credentials
+- Push your config to the remote repository
+- All with helpful prompts and error handling!
+
+**Example flow:**
+```
+$ dcli repo init
+Version control your arch-config? [Y/n] y
+Platform? [1] GitHub [2] GitLab: 1
+Repository URL: https://github.com/username/my-arch-config.git
+Git username: username
+Git email: user@example.com
+
+→ Initializing git repository...
+→ Configuring git user...
+→ Pushing to remote...
+✓ Repository set up successfully!
+```
+
+### Additional Computer Setup
+
+On your second (or third, fourth...) computer:
+
+```bash
+# After installing dcli
+dcli repo clone
+```
+
+This will:
+- Clone your arch-config repository  
+- Auto-detect the current hostname
+- Create a host-specific configuration file
+- Commit and push the new host config
+
+**Example:**
+```
+$ dcli repo clone
+Repository URL: https://github.com/username/my-arch-config.git
+
+→ Cloning repository...
+→ Configuring for: laptop
+→ Creating host-specific config...
+✓ arch-config cloned successfully!
+
+Run 'dcli sync' to install packages
+```
+
+### Syncing Changes
+
+**Push your changes:**
+```bash
+dcli repo push
+```
+
+Commits and pushes your local changes to the remote repository.
+
+**Pull updates from other machines:**
+```bash
+dcli repo pull
+```
+
+Pulls changes made on other computers.
+
+**Check status:**
+```bash
+dcli repo status
+```
+
+Shows git status and remote information.
+
+### Multi-Machine Workflow
+
+**Scenario: Add a new module on your desktop, use it on your laptop**
+
+On desktop:
+```bash
+# Create and enable a new module
+vim ~/.config/arch-config/packages/modules/development.yaml
+dcli module enable development
+dcli sync
+
+# Push changes
+dcli repo push
+```
+
+On laptop:
+```bash
+# Pull the changes
+dcli repo pull
+
+# Enable the module and install
+dcli module enable development
+dcli sync
+```
+
+### Repository Structure
+
+Your repository will look like this:
+
+```
+my-arch-config/
+├── .gitignore              # config.yaml is auto-ignored
+├── packages/
+│   ├── base.yaml          # Shared across all machines
+│   ├── modules/           # Shared modules
+│   │   ├── gaming.yaml
+│   │   ├── development.yaml
+│   │   └── ...
+│   └── hosts/             # Machine-specific configs
+│       ├── desktop.yaml   # Your desktop config
+│       └── laptop.yaml    # Your laptop config  
+├── scripts/               # Shared scripts
+└── udev-rules/           # Shared udev rules
+```
+
+Each machine maintains its own `config.yaml` (git-ignored) with the correct hostname and enabled modules.
+
+### Troubleshooting
+
+**Authentication fails during push/pull:**
+
+For HTTPS:
+- Use a Personal Access Token instead of password
+- GitHub: https://docs.github.com/en/authentication
+- GitLab: https://docs.gitlab.com/ee/user/profile/personal_access_tokens.html
+
+For SSH:
+- Ensure your SSH key is added to GitHub/GitLab
+- Test: `ssh -T git@github.com`
+
+**Merge conflicts:**
+```bash
+cd ~/.config/arch-config
+git status  # See conflicted files
+# Edit files to resolve conflicts
+git add .
+git commit
+dcli repo push
+```
+
+
 ## Advanced Usage
 
 ### Environment Variables
