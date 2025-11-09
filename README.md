@@ -495,3 +495,12 @@ MIT License - feel free to use and modify as needed.
 ## See Also
 
 - [Example arch-config repository](https://gitlab.com/theblackdon/arch-config) - Reference configuration with modules for gaming, development, etc.
+
+## Special Recognitions
+
+Thank you for all your assistance:
+
+- Ddubs: https://gitlab.com/dwilliam62
+- Tyler Kelly: https://gitlab.com/Zaney
+
+Hope you enjoy!

@@ -35,6 +35,7 @@ dcli - Arch Linux CLI wrapper tool
 
 Setup:
   dcli init                      - Initialize arch-config directory structure
+  dcli init -bd                  - Bootstrap from BlackDon's config
 
 Package Management:
   dcli update                    - Update system with AUR helper (paru/yay -Syu)
@@ -589,8 +590,170 @@ cmd_status() {
   fi
 }
 
+# Bootstrap from BlackDon's dotfiles
+bootstrap_blackdon_config() {
+  echo -e "${BLUE}╔════════════════════════════════════════╗${NC}"
+  echo -e "${BLUE}║  Bootstrap from BlackDon's Dotfiles   ║${NC}"
+  echo -e "${BLUE}╚════════════════════════════════════════╝${NC}"
+  echo ""
+
+  # Check if arch-config already exists
+  if [ -d "$ARCH_CONFIG_DIR" ]; then
+    echo -e "${YELLOW}Warning: $ARCH_CONFIG_DIR already exists${NC}"
+    read -p "Do you want to backup and replace it? [y/N] " -n 1 -r
+    echo
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+      echo -e "${YELLOW}Cancelled${NC}"
+      exit 0
+    fi
+
+    # Backup existing directory
+    local backup_dir="${ARCH_CONFIG_DIR}.backup.$(date +%s)"
+    echo -e "${BLUE}Backing up existing directory to: ${backup_dir}${NC}"
+    mv "$ARCH_CONFIG_DIR" "$backup_dir"
+  fi
+
+  # Create temporary directory for cloning
+  local temp_dir
+  temp_dir=$(mktemp -d)
+
+  echo -e "${BLUE}→${NC} Cloning BlackDon's arch-config from GitLab..."
+
+  # Clone the repository
+  if ! git clone https://gitlab.com/theblackdon/arch-config "$temp_dir" 2>&1; then
+    echo -e "${RED}Error: Failed to clone repository${NC}" >&2
+    echo "Please check your internet connection and try again" >&2
+    rm -rf "$temp_dir"
+    exit 1
+  fi
+
+  echo -e "${GREEN}✓${NC} Repository cloned successfully"
+
+  # Create arch-config directory
+  mkdir -p "$ARCH_CONFIG_DIR"
+
+  # Copy all contents except .git and packages/hosts/
+  echo -e "${BLUE}→${NC} Copying configuration files..."
+
+  # Copy packages directory structure but exclude hosts
+  cp -r "$temp_dir/packages" "$ARCH_CONFIG_DIR/"
+  rm -rf "$ARCH_CONFIG_DIR/packages/hosts"
+  mkdir -p "$ARCH_CONFIG_DIR/packages/hosts"
+
+  # Copy other directories
+  [ -d "$temp_dir/state" ] && cp -r "$temp_dir/state" "$ARCH_CONFIG_DIR/"
+  [ -d "$temp_dir/scripts" ] && cp -r "$temp_dir/scripts" "$ARCH_CONFIG_DIR/"
+  [ -d "$temp_dir/udev-rules" ] && cp -r "$temp_dir/udev-rules" "$ARCH_CONFIG_DIR/"
+
+  # Copy README if it exists
+  [ -f "$temp_dir/README.md" ] && cp "$temp_dir/README.md" "$ARCH_CONFIG_DIR/"
+
+  echo -e "${GREEN}✓${NC} Configuration files copied"
+
+  # Clean up temp directory
+  rm -rf "$temp_dir"
+
+  # Get current hostname
+  local hostname
+  hostname=$(hostname)
+
+  echo -e "${BLUE}→${NC} Creating config.yaml for host: ${GREEN}$hostname${NC}"
+
+  # Create new config.yaml for this machine
+  cat > "$CONFIG_FILE" << EOF
+# Main configuration for dcli declarative package management
+# Bootstrapped from BlackDon's configuration
+# Edit this file to customize your system configuration
+
+# Hostname of this machine
+host: $hostname
+
+# List of enabled modules
+# Enable modules with: dcli module enable <module-name>
+enabled_modules: []
+
+# Additional packages not in any module
+additional_packages: []
+
+# Automatically remove unmanaged packages during sync
+auto_prune: false
+EOF
+
+  echo -e "${GREEN}✓${NC} Created config.yaml"
+
+  # Create host-specific package file
+  echo -e "${BLUE}→${NC} Creating host-specific package file..."
+
+  cat > "$PACKAGES_DIR/hosts/${hostname}.yaml" << EOF
+# Host-specific packages for $hostname
+# Add packages unique to this machine (drivers, hardware-specific tools, etc.)
+description: Packages specific to $hostname
+
+# Packages to install on this host
+packages: []
+
+# Packages to exclude from base or modules on this host
+exclude: []
+EOF
+
+  echo -e "${GREEN}✓${NC} Created packages/hosts/${hostname}.yaml"
+
+  echo ""
+  echo -e "${GREEN}╔════════════════════════════════════════╗${NC}"
+  echo -e "${GREEN}║  Bootstrap Complete!                   ║${NC}"
+  echo -e "${GREEN}╚════════════════════════════════════════╝${NC}"
+  echo ""
+  echo -e "${GREEN}✓${NC} Successfully bootstrapped from BlackDon's dotfiles"
+  echo ""
+  echo -e "${YELLOW}⚠️  IMPORTANT: Repository Ownership${NC}"
+  echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo "• This configuration is now DISCONNECTED from BlackDon's repository"
+  echo "• You CANNOT push changes back to BlackDon's repo (main branch is protected)"
+  echo "• This is YOUR configuration now - customize it freely!"
+  echo ""
+  echo -e "${BLUE}📝 To version control YOUR changes:${NC}"
+  echo "  1. Run: dcli repo init"
+  echo "  2. Create YOUR OWN repository on GitHub/GitLab"
+  echo "  3. This will let you backup and sync your customizations"
+  echo ""
+  echo -e "${BLUE}🖥️  Host Configuration:${NC}"
+  echo "  • New host created: ${GREEN}$hostname${NC}"
+  echo "  • Config location: $CONFIG_FILE"
+  echo "  • Host packages: $PACKAGES_DIR/hosts/${hostname}.yaml"
+  echo ""
+  echo -e "${BLUE}📦 Next Steps:${NC}"
+  echo "  1. Review modules: dcli module list"
+  echo "  2. Enable modules: dcli module enable <name>"
+  echo "  3. Edit packages: $PACKAGES_DIR/base.yaml"
+  echo "  4. Install packages: dcli sync"
+  echo ""
+}
+
 # Initialize arch-config directory structure
 cmd_init() {
+  local bootstrap_blackdon=false
+
+  # Parse arguments
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      -bd)
+        bootstrap_blackdon=true
+        shift
+        ;;
+      *)
+        echo -e "${RED}Error: Unknown option: $1${NC}" >&2
+        echo "Usage: dcli init [-bd]" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  # If -bd flag is set, bootstrap from BlackDon's config
+  if [ "$bootstrap_blackdon" = true ]; then
+    bootstrap_blackdon_config
+    return 0
+  fi
+
   echo -e "${BLUE}Initializing arch-config directory structure...${NC}"
   echo ""
 
@@ -1318,7 +1481,8 @@ case "${1:-}" in
     exit 0
     ;;
   init)
-    cmd_init
+    shift
+    cmd_init "$@"
     exit 0
     ;;
   self-update)
