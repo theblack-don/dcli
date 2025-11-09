@@ -37,7 +37,9 @@ The installer will:
 
 ### Initialize Configuration
 
-After installation, initialize your arch-config directory:
+After installation, you have two options to initialize your arch-config:
+
+#### Option 1: Create Your Own Configuration
 
 ```bash
 dcli init
@@ -47,9 +49,31 @@ This creates `~/.config/arch-config/` with:
 - `config.yaml` - Main configuration (with your hostname auto-detected)
 - `packages/base.yaml` - Base packages for all machines
 - `packages/hosts/{hostname}.yaml` - Host-specific packages
-- `packages/modules/` - Optional package modules
+- `packages/modules/` - Optional package modules (with examples)
 - `scripts/` - Post-install hook scripts
 - `state/` - Auto-generated state files (git-ignored)
+
+#### Option 2: Bootstrap from BlackDon's Configuration
+
+Want to start with a pre-configured setup? Use the bootstrap option:
+
+```bash
+dcli init -bd
+```
+
+This will:
+- Clone BlackDon's arch-config from GitLab
+- Copy all packages, modules, and scripts
+- Create a fresh `config.yaml` with your hostname
+- Create a new host-specific configuration file
+- **Disconnect from BlackDon's repository** (you start fresh!)
+
+**Important:** After bootstrapping, the configuration is completely yours. You cannot push changes back to BlackDon's repository. To version control your customizations, run `dcli repo init` and create your own repository.
+
+Perfect for users who want to:
+- Get started quickly with a battle-tested configuration
+- Use BlackDon's curated package modules
+- Have a solid foundation to customize from
 
 ## Usage
 
@@ -151,6 +175,32 @@ dcli restore                    # Restore snapshot (interactive)
 dcli restore <snapshot>         # Restore specific snapshot
 dcli -d <snapshot>              # Delete snapshot
 dcli -c backup                  # Check snapshot integrity
+```
+
+### Self-Update
+
+Keep dcli up to date with the latest features and bug fixes:
+
+```bash
+dcli self-update
+```
+
+This will:
+- Auto-detect your dcli git repository location (or prompt you)
+- Pull the latest changes from git
+- Install the updated version to `/usr/local/bin/dcli`
+- Show you what changed between versions
+
+**Example:**
+```
+$ dcli self-update
+→ Found dcli repository at: /home/user/dcli
+Current version: a1b2c3d
+→ Pulling latest changes...
+→ Installing updated dcli...
+✓ Update Complete!
+
+Changes: a1b2c3d → e4f5g6h
 ```
 
 ## Module System
@@ -399,7 +449,7 @@ Or let `dcli init` create fresh configs and manually migrate your modules.
 
 ## Example Workflows
 
-### Setting up a new gaming machine
+### Setting up a new gaming machine (with BlackDon's config)
 
 ```bash
 # Install dcli
@@ -407,16 +457,38 @@ git clone https://gitlab.com/theblackdon/dcli.git
 cd dcli
 ./install.sh
 
-# Initialize configuration
-dcli init
+# Bootstrap from BlackDon's pre-configured setup
+dcli init -bd
 
-# Enable gaming modules
+# Enable gaming modules (already created in BlackDon's config!)
+dcli module list                # See all available modules
 dcli module enable gaming
 dcli module enable controller-support
+
+# Sync system
+dcli sync
+
+# Optional: Version control your customizations
+dcli repo init
+```
+
+### Setting up a new machine (from scratch)
+
+```bash
+# Install dcli
+git clone https://gitlab.com/theblackdon/dcli.git
+cd dcli
+./install.sh
+
+# Initialize configuration from scratch
+dcli init
 
 # Add custom packages
 cd ~/.config/arch-config
 # Edit packages/base.yaml to add your preferred packages
+
+# Create and enable modules
+dcli module enable <your-module>
 
 # Sync system
 dcli sync
@@ -425,7 +497,7 @@ dcli sync
 ### Maintaining multiple machines
 
 ```bash
-# Create a git repo for your arch-config
+# First machine: Create a git repo for your arch-config
 cd ~/.config/arch-config
 git init
 git add .
@@ -433,7 +505,14 @@ git commit -m "Initial config"
 git remote add origin git@gitlab.com:yourname/arch-config.git
 git push -u origin main
 
-# On second machine
+# Or use the built-in command:
+dcli repo init
+
+# On second machine: Use dcli's built-in clone command
+dcli repo clone
+# This automatically handles hostname detection and host file creation!
+
+# Or manually:
 dcli init  # Create initial structure
 cd ~/.config/arch-config
 rm -rf *  # Remove generated files
