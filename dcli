@@ -446,7 +446,7 @@ cmd_module_enable() {
   config=$(load_config)
 
   # Check if already enabled
-if echo "$config" | yq -e '.enabled_modules[] | select(. == "'${module_name}'")' | grep -q . > /dev/null 2>&1; then
+if echo "$config" | yq -e ".enabled_modules[] | select(. == \"${module_name}\")" 2>/dev/null | grep -q .; then
     echo -e "${YELLOW}Module '${module_name}' is already enabled${NC}"
     exit 0
   fi
@@ -492,7 +492,7 @@ cmd_module_disable() {
   config=$(load_config)
 
   # Check if enabled
-if ! echo "$config" | yq -e '.enabled_modules[] | select(. == "'${module_name}'")' | grep -q . > /dev/null 2>&1; then
+if ! echo "$config" | yq -e ".enabled_modules[] | select(. == \"${module_name}\")" 2>/dev/null | grep -q .; then
     echo -e "${YELLOW}Module '${module_name}' is not enabled${NC}"
     exit 0
   fi
