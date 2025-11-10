@@ -74,15 +74,23 @@ fi
 echo ""
 echo -e "${BLUE}Checking dependencies...${NC}"
 
-dependencies=("yq" "paru" "timeshift")
+dependencies=("go-yq" "paru" "timeshift")
 missing_deps=()
+installable_deps=()
 
 for dep in "${dependencies[@]}"; do
   if command -v "$dep" &> /dev/null; then
     echo -e "${GREEN}✓${NC} $dep installed"
   else
-    echo -e "${YELLOW}⚠${NC} $dep not installed (required for some features)"
+    echo -e "${YELLOW}⚠${NC} $dep not installed"
     missing_deps+=("$dep")
+
+    # Track which dependencies can be auto-installed
+    case $dep in
+      go-yq|timeshift)
+        installable_deps+=("$dep")
+        ;;
+    esac
   fi
 done
 
@@ -91,9 +99,8 @@ if [ ${#missing_deps[@]} -gt 0 ]; then
   echo -e "${YELLOW}Missing dependencies:${NC}"
   for dep in "${missing_deps[@]}"; do
     case $dep in
-      jq)
-        echo "  • jq - Required for JSON parsing"
-        echo "    Install with: sudo pacman -S go-yq"
+      go-yq)
+        echo "  • go-yq - Required for YAML parsing (REQUIRED)"
         ;;
       paru)
         echo "  • paru - AUR helper (optional, but recommended)"
@@ -101,10 +108,43 @@ if [ ${#missing_deps[@]} -gt 0 ]; then
         ;;
       timeshift)
         echo "  • timeshift - System backup (optional, for dcli backup commands)"
-        echo "    Install with: sudo pacman -S timeshift"
         ;;
     esac
   done
+
+  # Offer to install go-yq and timeshift
+  if [ ${#installable_deps[@]} -gt 0 ]; then
+    echo ""
+    read -p "Would you like to install missing dependencies now? [Y/n] " -n 1 -r
+    echo
+    if [[ ! $REPLY =~ ^[Nn]$ ]]; then
+      echo ""
+      echo -e "${BLUE}Installing dependencies...${NC}"
+
+      # Install each missing dependency
+      for dep in "${installable_deps[@]}"; do
+        echo -e "${BLUE}→${NC} Installing $dep..."
+        if sudo pacman -S --noconfirm "$dep"; then
+          echo -e "${GREEN}✓${NC} $dep installed successfully"
+          # Remove from missing_deps array
+          missing_deps=("${missing_deps[@]/$dep}")
+        else
+          echo -e "${RED}✗${NC} Failed to install $dep"
+        fi
+      done
+
+      # Clean up empty elements from array
+      missing_deps=("${missing_deps[@]}")
+    fi
+  fi
+
+  # Check if go-yq is still missing (it's required)
+  if printf '%s\n' "${missing_deps[@]}" | grep -q "^go-yq$"; then
+    echo ""
+    echo -e "${RED}Error: go-yq is required for dcli to function${NC}" >&2
+    echo "Please install it manually: sudo pacman -S go-yq" >&2
+    exit 1
+  fi
 fi
 
 echo ""

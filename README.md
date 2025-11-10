@@ -17,7 +17,7 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS.
 ### Prerequisites
 
 - Arch Linux or Arch-based distribution
-- `yq` - Required for YAML parsing
+- `go-yq` - Required for YAML parsing
 - `paru` - AUR helper (optional, but recommended)
 - `timeshift` - For backup functionality (optional)
 
@@ -103,7 +103,7 @@ packages:
   - networkmanager
   - vim
   - git
-  - yq
+  - go-yq
   - htop
   - tmux
 ```
@@ -542,7 +542,7 @@ sudo pacman -S <conflicting-package>
 
 Then run `dcli sync` again.
 
-### Missing yq dependency
+### Missing go-yq dependency
 
 ```bash
 sudo pacman -S go-yq

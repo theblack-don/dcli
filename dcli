@@ -77,11 +77,11 @@ Repository Management:
 EOF
 }
 
-# Check if yq is installed
+# Check if go-yq is installed
 check_yq() {
   if ! command -v yq &> /dev/null; then
-    echo -e "${RED}Error: yq is required but not installed${NC}" >&2
-    echo "Install with: sudo pacman -S go-yq (not the python yq package)" >&2
+    echo -e "${RED}Error: go-yq is required but not installed${NC}" >&2
+    echo "Install with: sudo pacman -S go-yq" >&2
     exit 1
   fi
 }
@@ -593,7 +593,7 @@ cmd_status() {
 # Bootstrap from BlackDon's dotfiles
 bootstrap_blackdon_config() {
   echo -e "${BLUE}╔════════════════════════════════════════╗${NC}"
-  echo -e "${BLUE}║  Bootstrap from BlackDon's Dotfiles   ║${NC}"
+  echo -e "${BLUE}║  Installing from BlackDon's Dotfiles   ║${NC}"
   echo -e "${BLUE}╚════════════════════════════════════════╝${NC}"
   echo ""
 
@@ -700,10 +700,10 @@ EOF
 
   echo ""
   echo -e "${GREEN}╔════════════════════════════════════════╗${NC}"
-  echo -e "${GREEN}║  Bootstrap Complete!                   ║${NC}"
+  echo -e "${GREEN}║  Installation Complete!                   ║${NC}"
   echo -e "${GREEN}╚════════════════════════════════════════╝${NC}"
   echo ""
-  echo -e "${GREEN}✓${NC} Successfully bootstrapped from BlackDon's dotfiles"
+  echo -e "${GREEN}✓${NC} Successfully installed from BlackDon's dotfiles"
   echo ""
   echo -e "${YELLOW}⚠️  IMPORTANT: Repository Ownership${NC}"
   echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
@@ -820,7 +820,7 @@ packages:
   - networkmanager
   - vim
   - git
-  - yq  # YAML processor for dcli
+  - go-yq  # YAML processor for dcli
 EOF
 
   echo -e "${GREEN}✓${NC} Created packages/base.yaml"
