@@ -644,6 +644,9 @@ bootstrap_blackdon_config() {
   [ -d "$temp_dir/state" ] && cp -r "$temp_dir/state" "$ARCH_CONFIG_DIR/"
   [ -d "$temp_dir/scripts" ] && cp -r "$temp_dir/scripts" "$ARCH_CONFIG_DIR/"
   [ -d "$temp_dir/udev-rules" ] && cp -r "$temp_dir/udev-rules" "$ARCH_CONFIG_DIR/"
+  [ -d "$temp_dir/dotfiles" ] && cp -r "$temp_dir/dotfiles" "$ARCH_CONFIG_DIR/"
+  [ -d "$temp_dir/logos" ] && cp -r "$temp_dir/logos" "$ARCH_CONFIG_DIR/"
+  [ -d "$temp_dir/wallpapers" ] && cp -r "$temp_dir/wallpapers" "$ARCH_CONFIG_DIR/"
 
   # Copy README if it exists
   [ -f "$temp_dir/README.md" ] && cp "$temp_dir/README.md" "$ARCH_CONFIG_DIR/"
