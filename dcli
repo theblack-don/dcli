@@ -2589,6 +2589,10 @@ case "${1:-}" in
     esac
     ;;
 
+  self-update)
+    cmd_self_update
+    ;;
+
   backup)
     if [ "${2:-}" = "list" ]; then
       sudo timeshift --list
