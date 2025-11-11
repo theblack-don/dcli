@@ -111,6 +111,274 @@ compare_versions() {
   return $?
 }
 
+# ============================================================================
+# Fancy UI Functions for dcli
+# ============================================================================
+
+# Unicode characters for fancy output
+CHECK_MARK="✓"
+CROSS_MARK="✗"
+ARROW="→"
+PACKAGE_ICON="📦"
+HOURGLASS="⏳"
+ROCKET="🚀"
+SPARKLE="✨"
+CLOCK="⏱️"
+
+# Spinner animation frames
+SPINNER_CHARS="⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+SPINNER_POS=0
+
+spinner_next() {
+  local char="${SPINNER_CHARS:$SPINNER_POS:1}"
+  SPINNER_POS=$(( (SPINNER_POS + 1) % ${#SPINNER_CHARS} ))
+  echo -n "$char"
+}
+
+# Progress bar function
+# Usage: draw_progress_bar current total width
+draw_progress_bar() {
+  local current=$1
+  local total=$2
+  local width=${3:-36}
+  
+  if [ "$total" -eq 0 ]; then
+    printf "[%${width}s] 100%% (0/0)" ""
+    return
+  fi
+  
+  local percentage=$((current * 100 / total))
+  local filled=$((current * width / total))
+  local empty=$((width - filled))
+  
+  printf "["
+  printf "%${filled}s" | tr ' ' '█'
+  printf "%${empty}s" | tr ' ' '░'
+  printf "] %3d%% (%d/%d)" "$percentage" "$current" "$total"
+}
+
+# Fancy sync summary header
+show_sync_summary() {
+  local install_count=$1
+  local upgrade_count=$2
+  local downgrade_count=$3
+  
+  echo ""
+  echo -e "${BLUE}╔════════════════════════════════════════════════════════════╗${NC}"
+  echo -e "${BLUE}║${NC}  ${SPARKLE} Sync Summary                                        ${BLUE}║${NC}"
+  echo -e "${BLUE}╠════════════════════════════════════════════════════════════╣${NC}"
+  
+  if [ "$install_count" -gt 0 ]; then
+    printf "${BLUE}║${NC}  ${ARROW} Packages to install:  %-32d ${BLUE}║${NC}\n" "$install_count"
+  fi
+  
+  if [ "$upgrade_count" -gt 0 ]; then
+    printf "${BLUE}║${NC}  ${ARROW} Packages to upgrade:  %-32d ${BLUE}║${NC}\n" "$upgrade_count"
+  fi
+  
+  if [ "$downgrade_count" -gt 0 ]; then
+    printf "${BLUE}║${NC}  ${ARROW} Packages to downgrade: %-31d ${BLUE}║${NC}\n" "$downgrade_count"
+  fi
+  
+  echo -e "${BLUE}╚════════════════════════════════════════════════════════════╝${NC}"
+}
+
+# Show installation progress box
+show_install_progress() {
+  local current=$1
+  local total=$2
+  local current_package=$3
+  local spinner=$4
+  
+  # Clear previous progress (move cursor up 5 lines and clear)
+  if [ "$current" -gt 1 ]; then
+    printf "\033[5A\033[J"
+  fi
+  
+  echo ""
+  echo -e "${BLUE}╔════════════════════════════════════════════════════════════╗${NC}"
+  echo -e "${BLUE}║${NC}  ${PACKAGE_ICON} Installing Packages                                  ${BLUE}║${NC}"
+  echo -e "${BLUE}╠════════════════════════════════════════════════════════════╣${NC}"
+  printf "${BLUE}║${NC}  Progress: "
+  draw_progress_bar "$current" "$total" 36
+  printf " ${BLUE}║${NC}\n"
+  
+  if [ -n "$current_package" ]; then
+    # Truncate package name if too long
+    local pkg_display="$current_package"
+    if [ ${#pkg_display} -gt 45 ]; then
+      pkg_display="${pkg_display:0:42}..."
+    fi
+    printf "${BLUE}║${NC}  Current:  %-47s ${BLUE}║${NC}\n" "$pkg_display"
+  else
+    printf "${BLUE}║${NC}  Current:  %-47s ${BLUE}║${NC}\n" "Preparing..."
+  fi
+  
+  printf "${BLUE}║${NC}  Status:   ${spinner} %-44s ${BLUE}║${NC}\n" "Working..."
+  echo -e "${BLUE}╚════════════════════════════════════════════════════════════╝${NC}"
+}
+
+# Show completion summary
+show_completion_summary() {
+  local installed=$1
+  local failed=$2
+  local total=$3
+  local duration=$4
+  
+  echo ""
+  echo -e "${GREEN}╔════════════════════════════════════════════════════════════╗${NC}"
+  echo -e "${GREEN}║${NC}  ${ROCKET} Installation Complete!                              ${GREEN}║${NC}"
+  echo -e "${GREEN}╠════════════════════════════════════════════════════════════╣${NC}"
+  printf "${GREEN}║${NC}  ${GREEN}${CHECK_MARK}${NC} Installed:  %-44d ${GREEN}║${NC}\n" "$installed"
+  
+  if [ "$failed" -gt 0 ]; then
+    printf "${GREEN}║${NC}  ${RED}${CROSS_MARK}${NC} Failed:     %-44d ${GREEN}║${NC}\n" "$failed"
+  fi
+  
+  if [ -n "$duration" ]; then
+    printf "${GREEN}║${NC}  ${CLOCK} Duration:  %-45s ${GREEN}║${NC}\n" "$duration"
+  fi
+  
+  echo -e "${GREEN}╚════════════════════════════════════════════════════════════╝${NC}"
+}
+
+# Show fancy package list with truncation
+show_fancy_package_list() {
+  local title=$1
+  local color=$2
+  local max_show=$3
+  shift 3
+  local packages=("$@")
+  
+  if [ ${#packages[@]} -eq 0 ]; then
+    return
+  fi
+  
+  echo ""
+  echo -e "${color}${title} (${#packages[@]}):${NC}"
+  
+  local count=0
+  for pkg in "${packages[@]}"; do
+    if [ "$count" -ge "$max_show" ]; then
+      local remaining=$((${#packages[@]} - max_show))
+      echo -e "  ${ARROW} ... and ${remaining} more"
+      break
+    fi
+    echo -e "  ${ARROW} $pkg"
+    ((count++))
+  done
+}
+
+# Monitor paru/yay output and extract progress
+# This will be called during package installation
+parse_package_progress() {
+  local line="$1"
+  
+  # Extract package name from lines like:
+  # (5/25) installing firefox-131.0-1...
+  # (5/25) downloading firefox-131.0-1...
+  if [[ "$line" =~ \(([0-9]+)/([0-9]+)\)\ (installing|downloading)\ ([a-zA-Z0-9._+-]+) ]]; then
+    local current="${BASH_REMATCH[1]}"
+    local total="${BASH_REMATCH[2]}"
+    local action="${BASH_REMATCH[3]}"
+    local package="${BASH_REMATCH[4]}"
+    
+    echo "$current|$total|$package|$action"
+    return 0
+  fi
+  
+  return 1
+}
+
+# Fancy wrapper for installing packages with progress tracking
+# Usage: fancy_install_packages aur_helper package1 package2 ...
+fancy_install_packages() {
+  local aur_helper="$1"
+  shift
+  local packages=("$@")
+  
+  if [ ${#packages[@]} -eq 0 ]; then
+    return 0
+  fi
+  
+  local total=${#packages[@]}
+  local start_time=$(date +%s)
+  
+  echo ""
+  echo -e "${BLUE}${SPARKLE} Preparing to install ${total} packages...${NC}"
+  
+  # Show initial progress
+  show_install_progress 0 "$total" "Initializing..." "$(spinner_next)"
+  
+  # Run paru/yay with output monitoring
+  # We'll use a named pipe to capture output while still displaying it
+  local temp_fifo="/tmp/dcli_install_$$"
+  mkfifo "$temp_fifo" 2>/dev/null || true
+  
+  # Start the installation in background, redirecting output to fifo
+  ($aur_helper -S --needed "${packages[@]}" 2>&1 | tee "$temp_fifo") &
+  local install_pid=$!
+  
+  # Monitor the output
+  local current_count=0
+  local current_pkg=""
+  local line_count=0
+  
+  while IFS= read -r line; do
+    # Try to parse progress from the line
+    local progress_info
+    if progress_info=$(parse_package_progress "$line"); then
+      IFS='|' read -r current total_parsed pkg action <<< "$progress_info"
+      current_count=$current
+      current_pkg="$pkg"
+      
+      # Update progress display
+      show_install_progress "$current_count" "$total" "$current_pkg" "$(spinner_next)"
+    fi
+    
+    # Still show the actual output below the progress box
+    echo "$line"
+    
+    ((line_count++))
+    # Update spinner every few lines even if no progress detected
+    if [ $((line_count % 5)) -eq 0 ] && [ "$current_count" -eq 0 ]; then
+      show_install_progress 1 "$total" "Working..." "$(spinner_next)"
+    fi
+  done < "$temp_fifo"
+  
+  # Wait for installation to complete
+  wait $install_pid
+  local exit_code=$?
+  
+  # Clean up
+  rm -f "$temp_fifo"
+  
+  # Calculate duration
+  local end_time=$(date +%s)
+  local duration=$((end_time - start_time))
+  local duration_str
+  if [ "$duration" -ge 60 ]; then
+    duration_str="$((duration / 60))m $((duration % 60))s"
+  else
+    duration_str="${duration}s"
+  fi
+  
+  # Show completion summary
+  if [ $exit_code -eq 0 ]; then
+    show_completion_summary "$total" 0 "$total" "$duration_str"
+    echo ""
+    echo -e "${GREEN}${SPARKLE} Sync complete!${NC}"
+  else
+    # Some packages may have failed
+    show_completion_summary "$((total - 1))" 1 "$total" "$duration_str"
+    echo ""
+    echo -e "${YELLOW}Installation completed with some errors${NC}"
+  fi
+  
+  return $exit_code
+}
+
+
 # Get installed version of a package
 get_package_version() {
   local pkg="$1"
@@ -490,47 +758,27 @@ cmd_sync() {
     fi
   fi
 
-  # Display summary
-  echo ""
-  echo -e "${BLUE}=== Sync Summary ===${NC}"
+  # Display fancy summary
+  show_sync_summary ${#to_install[@]} ${#to_upgrade[@]} ${#to_downgrade[@]}
 
-  if [ ${#to_install[@]} -gt 0 ]; then
-    echo -e "${GREEN}Packages to install (${#to_install[@]}):${NC}"
-    for pkg in "${to_install[@]}"; do
-      echo "  • $pkg"
-    done
-  else
-    echo -e "${GREEN}No new packages to install${NC}"
-  fi
-
-  if [ ${#to_upgrade[@]} -gt 0 ]; then
-    echo ""
-    echo -e "${BLUE}Packages to upgrade (${#to_upgrade[@]}):${NC}"
-    for pkg in "${to_upgrade[@]}"; do
-      echo "  • $pkg"
-    done
-  fi
+  # Show package lists with truncation (max 10 items)
+  show_fancy_package_list "Packages to install" "$GREEN" 10 "${to_install[@]}"
+  show_fancy_package_list "Packages to upgrade" "$BLUE" 10 "${to_upgrade[@]}"
 
   if [ ${#to_downgrade[@]} -gt 0 ]; then
     echo ""
     echo -e "${YELLOW}Packages requiring downgrade (${#to_downgrade[@]}):${NC}"
     for entry in "${to_downgrade[@]}"; do
       IFS='|' read -r pkg_name current_ver target_ver <<< "$entry"
-      echo "  • $pkg_name: $current_ver → $target_ver"
+      echo -e "  ${ARROW} $pkg_name: $current_ver → $target_ver"
     done
   fi
 
-  if [ ${#to_remove[@]} -gt 0 ]; then
-    echo ""
-    echo -e "${YELLOW}Packages to remove (${#to_remove[@]}):${NC}"
-    for pkg in "${to_remove[@]}"; do
-      echo "  • $pkg"
-    done
-  elif [ "$prune" = true ]; then
-    echo ""
+  show_fancy_package_list "Packages to remove" "$YELLOW" 10 "${to_remove[@]}"
+
+  if [ ${#to_remove[@]} -eq 0 ] && [ "$prune" = true ]; then
     echo -e "${GREEN}No packages to remove${NC}"
   fi
-
   # Exit if dry run
   if [ "$dry_run" = true ]; then
     echo ""
@@ -665,8 +913,6 @@ cmd_sync() {
   local all_installs=("${to_install[@]}" "${to_upgrade[@]}")
   if [ ${#all_installs[@]} -gt 0 ]; then
     echo ""
-    echo -e "${BLUE}Installing packages...${NC}"
-
     local aur_helper
     aur_helper=$(get_aur_helper)
 
@@ -675,11 +921,10 @@ cmd_sync() {
       exit 1
     fi
 
-    if ! $aur_helper -S --needed "${all_installs[@]}"; then
+    if ! fancy_install_packages "$aur_helper" "${all_installs[@]}"; then
       echo -e "${RED}Error: Failed to install packages${NC}" >&2
       exit 1
     fi
-    echo -e "${GREEN}Packages installed successfully${NC}"
   fi
 
   # Remove packages
@@ -1846,6 +2091,11 @@ cmd_update() {
     exit 1
   fi
   
+  echo ""
+  echo -e "${BLUE}╔════════════════════════════════════════════════════════════╗${NC}"
+  echo -e "${BLUE}║${NC}   System Update                                        ${BLUE}║${NC}"
+  echo -e "${BLUE}╚════════════════════════════════════════════════════════════╝${NC}"
+  echo ""
   echo -e "${BLUE}Checking for version constraints...${NC}"
   
   # Collect packages with exact version pins or maximum constraints
@@ -1867,7 +2117,7 @@ cmd_update() {
     for pkg in "${ignore_packages[@]}"; do
       local installed_ver
       installed_ver=$(get_package_version "$pkg")
-      echo "  • $pkg ($installed_ver)"
+      echo "   $pkg ($installed_ver)"
     done
     echo ""
     echo -e "${BLUE}These packages are pinned. Use 'dcli unpin <package>' to allow updates.${NC}"
