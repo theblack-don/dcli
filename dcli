@@ -302,6 +302,22 @@ cmd_sync() {
     exit 0
   fi
 
+  # If packages are in sync but hooks need to run, ask user
+  local skip_hooks=false
+  if [ ${#to_install[@]} -eq 0 ] && [ ${#to_remove[@]} -eq 0 ] && [ "$need_hooks" = true ]; then
+    echo ""
+    echo -e "${YELLOW}All packages are already installed.${NC}"
+    if [ "$force" = false ]; then
+      read -p "Do you want to run post-install scripts? [y/N] " -n 1 -r
+      echo
+      if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+        skip_hooks=true
+        echo -e "${GREEN}System is already in sync!${NC}"
+        exit 0
+      fi
+    fi
+  fi
+
   # Confirm unless --force (only if there are changes to make)
   if [ "$force" = false ] && { [ ${#to_install[@]} -gt 0 ] || [ ${#to_remove[@]} -gt 0 ]; }; then
     echo ""
@@ -352,8 +368,8 @@ cmd_sync() {
     echo -e "${GREEN}Packages removed successfully${NC}"
   fi
 
-  # Run post-install hooks for enabled modules
-  if [ -n "$enabled_modules" ]; then
+  # Run post-install hooks for enabled modules (unless skipped)
+  if [ "$skip_hooks" = false ] && [ -n "$enabled_modules" ]; then
     while IFS= read -r module; do
       local module_file="${PACKAGES_DIR}/modules/${module}.yaml"
       if [ -f "$module_file" ]; then
