@@ -102,11 +102,11 @@ LOCKFILE="${STATE_DIR}/locked-versions.yaml"
 compare_versions() {
   local v1="$1"
   local v2="$2"
-  
+
   if [ -z "$v1" ] || [ -z "$v2" ]; then
     return 0
   fi
-  
+
   vercmp "$v1" "$v2"
   return $?
 }
@@ -141,16 +141,16 @@ draw_progress_bar() {
   local current=$1
   local total=$2
   local width=${3:-36}
-  
+
   if [ "$total" -eq 0 ]; then
     printf "[%${width}s] 100%% (0/0)" ""
     return
   fi
-  
+
   local percentage=$((current * 100 / total))
   local filled=$((current * width / total))
   local empty=$((width - filled))
-  
+
   printf "["
   printf "%${filled}s" | tr ' ' '█'
   printf "%${empty}s" | tr ' ' '░'
@@ -162,24 +162,24 @@ show_sync_summary() {
   local install_count=$1
   local upgrade_count=$2
   local downgrade_count=$3
-  
+
   echo ""
   echo -e "${BLUE}╔════════════════════════════════════════════════════════════╗${NC}"
   echo -e "${BLUE}║${NC}  ${SPARKLE} Sync Summary                                        ${BLUE}║${NC}"
   echo -e "${BLUE}╠════════════════════════════════════════════════════════════╣${NC}"
-  
+
   if [ "$install_count" -gt 0 ]; then
     printf "${BLUE}║${NC}  ${ARROW} Packages to install:  %-32d ${BLUE}║${NC}\n" "$install_count"
   fi
-  
+
   if [ "$upgrade_count" -gt 0 ]; then
     printf "${BLUE}║${NC}  ${ARROW} Packages to upgrade:  %-32d ${BLUE}║${NC}\n" "$upgrade_count"
   fi
-  
+
   if [ "$downgrade_count" -gt 0 ]; then
     printf "${BLUE}║${NC}  ${ARROW} Packages to downgrade: %-31d ${BLUE}║${NC}\n" "$downgrade_count"
   fi
-  
+
   echo -e "${BLUE}╚════════════════════════════════════════════════════════════╝${NC}"
 }
 
@@ -189,12 +189,12 @@ show_install_progress() {
   local total=$2
   local current_package=$3
   local spinner=$4
-  
+
   # Clear previous progress (move cursor up 5 lines and clear)
   if [ "$current" -gt 1 ]; then
     printf "\033[5A\033[J"
   fi
-  
+
   echo ""
   echo -e "${BLUE}╔════════════════════════════════════════════════════════════╗${NC}"
   echo -e "${BLUE}║${NC}  ${PACKAGE_ICON} Installing Packages                                  ${BLUE}║${NC}"
@@ -202,7 +202,7 @@ show_install_progress() {
   printf "${BLUE}║${NC}  Progress: "
   draw_progress_bar "$current" "$total" 36
   printf " ${BLUE}║${NC}\n"
-  
+
   if [ -n "$current_package" ]; then
     # Truncate package name if too long
     local pkg_display="$current_package"
@@ -213,7 +213,7 @@ show_install_progress() {
   else
     printf "${BLUE}║${NC}  Current:  %-47s ${BLUE}║${NC}\n" "Preparing..."
   fi
-  
+
   printf "${BLUE}║${NC}  Status:   ${spinner} %-44s ${BLUE}║${NC}\n" "Working..."
   echo -e "${BLUE}╚════════════════════════════════════════════════════════════╝${NC}"
 }
@@ -224,21 +224,21 @@ show_completion_summary() {
   local failed=$2
   local total=$3
   local duration=$4
-  
+
   echo ""
   echo -e "${GREEN}╔════════════════════════════════════════════════════════════╗${NC}"
   echo -e "${GREEN}║${NC}  ${ROCKET} Installation Complete!                              ${GREEN}║${NC}"
   echo -e "${GREEN}╠════════════════════════════════════════════════════════════╣${NC}"
   printf "${GREEN}║${NC}  ${GREEN}${CHECK_MARK}${NC} Installed:  %-44d ${GREEN}║${NC}\n" "$installed"
-  
+
   if [ "$failed" -gt 0 ]; then
     printf "${GREEN}║${NC}  ${RED}${CROSS_MARK}${NC} Failed:     %-44d ${GREEN}║${NC}\n" "$failed"
   fi
-  
+
   if [ -n "$duration" ]; then
     printf "${GREEN}║${NC}  ${CLOCK} Duration:  %-45s ${GREEN}║${NC}\n" "$duration"
   fi
-  
+
   echo -e "${GREEN}╚════════════════════════════════════════════════════════════╝${NC}"
 }
 
@@ -249,14 +249,14 @@ show_fancy_package_list() {
   local max_show=$3
   shift 3
   local packages=("$@")
-  
+
   if [ ${#packages[@]} -eq 0 ]; then
     return
   fi
-  
+
   echo ""
   echo -e "${color}${title} (${#packages[@]}):${NC}"
-  
+
   local count=0
   for pkg in "${packages[@]}"; do
     if [ "$count" -ge "$max_show" ]; then
@@ -273,7 +273,7 @@ show_fancy_package_list() {
 # This will be called during package installation
 parse_package_progress() {
   local line="$1"
-  
+
   # Extract package name from lines like:
   # (5/25) installing firefox-131.0-1...
   # (5/25) downloading firefox-131.0-1...
@@ -282,11 +282,11 @@ parse_package_progress() {
     local total="${BASH_REMATCH[2]}"
     local action="${BASH_REMATCH[3]}"
     local package="${BASH_REMATCH[4]}"
-    
+
     echo "$current|$total|$package|$action"
     return 0
   fi
-  
+
   return 1
 }
 
@@ -296,34 +296,34 @@ fancy_install_packages() {
   local aur_helper="$1"
   shift
   local packages=("$@")
-  
+
   if [ ${#packages[@]} -eq 0 ]; then
     return 0
   fi
-  
+
   local total=${#packages[@]}
   local start_time=$(date +%s)
-  
+
   echo ""
   echo -e "${BLUE}${SPARKLE} Preparing to install ${total} packages...${NC}"
-  
+
   # Show initial progress
   show_install_progress 0 "$total" "Initializing..." "$(spinner_next)"
-  
+
   # Run paru/yay with output monitoring
   # We'll use a named pipe to capture output while still displaying it
   local temp_fifo="/tmp/dcli_install_$$"
   mkfifo "$temp_fifo" 2>/dev/null || true
-  
+
   # Start the installation in background, redirecting output to fifo
   ($aur_helper -S --needed "${packages[@]}" 2>&1 | tee "$temp_fifo") &
   local install_pid=$!
-  
+
   # Monitor the output
   local current_count=0
   local current_pkg=""
   local line_count=0
-  
+
   while IFS= read -r line; do
     # Try to parse progress from the line
     local progress_info
@@ -331,28 +331,28 @@ fancy_install_packages() {
       IFS='|' read -r current total_parsed pkg action <<< "$progress_info"
       current_count=$current
       current_pkg="$pkg"
-      
+
       # Update progress display
       show_install_progress "$current_count" "$total" "$current_pkg" "$(spinner_next)"
     fi
-    
+
     # Still show the actual output below the progress box
     echo "$line"
-    
+
     ((line_count++))
     # Update spinner every few lines even if no progress detected
     if [ $((line_count % 5)) -eq 0 ] && [ "$current_count" -eq 0 ]; then
       show_install_progress 1 "$total" "Working..." "$(spinner_next)"
     fi
   done < "$temp_fifo"
-  
+
   # Wait for installation to complete
   wait $install_pid
   local exit_code=$?
-  
+
   # Clean up
   rm -f "$temp_fifo"
-  
+
   # Calculate duration
   local end_time=$(date +%s)
   local duration=$((end_time - start_time))
@@ -362,7 +362,7 @@ fancy_install_packages() {
   else
     duration_str="${duration}s"
   fi
-  
+
   # Show completion summary
   if [ $exit_code -eq 0 ]; then
     show_completion_summary "$total" 0 "$total" "$duration_str"
@@ -374,7 +374,7 @@ fancy_install_packages() {
     echo ""
     echo -e "${YELLOW}Installation completed with some errors${NC}"
   fi
-  
+
   return $exit_code
 }
 
@@ -403,10 +403,10 @@ build_archive_url() {
   local version="$2"
   local arch
   arch=$(uname -m)
-  
+
   local first_letter="${pkg:0:1}"
   local filename="${pkg}-${version}-${arch}.pkg.tar.zst"
-  
+
   echo "https://archive.archlinux.org/packages/${first_letter}/${pkg}/${filename}"
 }
 
@@ -416,9 +416,9 @@ check_local_cache() {
   local version="$2"
   local arch
   arch=$(uname -m)
-  
+
   local cache_file="/var/cache/pacman/pkg/${pkg}-${version}-${arch}.pkg.tar.zst"
-  
+
   if [ -f "$cache_file" ]; then
     echo "$cache_file"
     return 0
@@ -430,10 +430,10 @@ check_local_cache() {
 check_archive() {
   local pkg="$1"
   local version="$2"
-  
+
   local url
   url=$(build_archive_url "$pkg" "$version")
-  
+
   if curl -sf -I "$url" > /dev/null 2>&1; then
     echo "$url"
     return 0
@@ -473,16 +473,16 @@ get_declared_packages_with_versions() {
   # Helper function to process package entries from a file
   process_package_file() {
     local file="$1"
-    
+
     # Check if packages is an array of strings or objects
     local pkg_count
     pkg_count=$(yq '.packages | length' "$file" 2>/dev/null || echo "0")
-    
+
     for ((i=0; i<pkg_count; i++)); do
       # Check if this is a string or object
       local pkg_type
       pkg_type=$(yq ".packages[$i] | type" "$file")
-      
+
       if [ "$pkg_type" = "!!str" ]; then
         # Simple string format
         local pkg_name
@@ -493,10 +493,10 @@ get_declared_packages_with_versions() {
         local pkg_name
         local pkg_version
         local constraint_type
-        
+
         pkg_name=$(yq ".packages[$i].name" "$file" 2>/dev/null || echo "")
         pkg_version=$(yq ".packages[$i].version" "$file" 2>/dev/null || echo "")
-        
+
         # Determine constraint type from version string
         if [ -z "$pkg_version" ] || [ "$pkg_version" = "null" ]; then
           constraint_type="latest"
@@ -510,7 +510,7 @@ get_declared_packages_with_versions() {
         else
           constraint_type="exact"
         fi
-        
+
         echo "${pkg_name}|${pkg_version}|${constraint_type}"
       fi
     done
@@ -551,11 +551,11 @@ get_declared_packages_with_versions() {
   # 4. Load additional packages from config
   local add_pkg_count
   add_pkg_count=$(echo "$config" | yq '.additional_packages | length' 2>/dev/null || echo "0")
-  
+
   for ((i=0; i<add_pkg_count; i++)); do
     local pkg_type
     pkg_type=$(echo "$config" | yq ".additional_packages[$i] | type")
-    
+
     if [ "$pkg_type" = "!!str" ]; then
       local pkg_name
       pkg_name=$(echo "$config" | yq ".additional_packages[$i]")
@@ -564,10 +564,10 @@ get_declared_packages_with_versions() {
       local pkg_name
       local pkg_version
       local constraint_type
-      
+
       pkg_name=$(echo "$config" | yq ".additional_packages[$i].name" 2>/dev/null || echo "")
       pkg_version=$(echo "$config" | yq ".additional_packages[$i].version" 2>/dev/null || echo "")
-      
+
       if [ -z "$pkg_version" ] || [ "$pkg_version" = "null" ]; then
         constraint_type="latest"
         pkg_version=""
@@ -580,7 +580,7 @@ get_declared_packages_with_versions() {
       else
         constraint_type="exact"
       fi
-      
+
       all_packages+=("${pkg_name}|${pkg_version}|${constraint_type}")
     fi
   done
@@ -591,7 +591,7 @@ get_declared_packages_with_versions() {
   for pkg_line in "${all_packages[@]}"; do
     local pkg_name
     pkg_name=$(echo "$pkg_line" | cut -d'|' -f1)
-    
+
     # Skip if excluded
     local is_excluded=false
     for excluded in "${excluded_packages[@]}"; do
@@ -600,7 +600,7 @@ get_declared_packages_with_versions() {
         break
       fi
     done
-    
+
     if [ "$is_excluded" = false ] && [ -z "${seen_packages[$pkg_name]:-}" ]; then
       seen_packages[$pkg_name]="$pkg_line"
       echo "$pkg_line"
@@ -816,12 +816,12 @@ cmd_sync() {
     echo -e "${YELLOW}⚠ Downgrade Confirmation${NC}"
     echo "The following packages need to be downgraded to meet version constraints:"
     echo ""
-    
+
     for i in "${!to_downgrade[@]}"; do
       IFS='|' read -r pkg_name current_ver target_ver <<< "${to_downgrade[$i]}"
       echo "  [$((i+1))] $pkg_name: $current_ver → $target_ver"
     done
-    
+
     echo ""
     if [ "$force" = false ]; then
       echo "Select packages to downgrade:"
@@ -829,7 +829,7 @@ cmd_sync() {
       echo "  [n] None (skip downgrades)"
       echo "  [1,2,3] Specific packages (comma-separated)"
       read -p "Choice: " downgrade_choice
-      
+
       case "$downgrade_choice" in
         a|A)
           selected_downgrades=("${to_downgrade[@]}")
@@ -874,11 +874,11 @@ cmd_sync() {
   if [ ${#selected_downgrades[@]} -gt 0 ]; then
     echo ""
     echo -e "${BLUE}Processing downgrades...${NC}"
-    
+
     for entry in "${selected_downgrades[@]}"; do
       IFS='|' read -r pkg_name current_ver target_ver <<< "$entry"
       echo -e "${BLUE}→${NC} Downgrading $pkg_name to $target_ver..."
-      
+
       # Try local cache first
       local cache_file
       if cache_file=$(check_local_cache "$pkg_name" "$target_ver"); then
@@ -893,7 +893,7 @@ cmd_sync() {
         echo "  Checking Arch Archive..."
         local archive_url
         archive_url=$(build_archive_url "$pkg_name" "$target_ver")
-        
+
         if curl -sf -I "$archive_url" > /dev/null 2>&1; then
           echo "  Downloading from: $archive_url"
           if sudo pacman -U --noconfirm "$archive_url"; then
@@ -2085,22 +2085,22 @@ cmd_self_update() {
 cmd_update() {
   local aur_helper
   aur_helper=$(get_aur_helper)
-  
+
   if [ -z "$aur_helper" ]; then
     echo -e "${RED}Error: No AUR helper found (paru or yay required)${NC}" >&2
     exit 1
   fi
-  
+
   echo ""
   echo -e "${BLUE}╔════════════════════════════════════════════════════════════╗${NC}"
   echo -e "${BLUE}║${NC}   System Update                                        ${BLUE}║${NC}"
   echo -e "${BLUE}╚════════════════════════════════════════════════════════════╝${NC}"
   echo ""
   echo -e "${BLUE}Checking for version constraints...${NC}"
-  
+
   # Collect packages with exact version pins or maximum constraints
   local -a ignore_packages=()
-  
+
   while IFS='|' read -r pkg_name pkg_version constraint_type; do
     # Ignore packages with exact pins or maximum constraints during update
     if [ "$constraint_type" = "exact" ] || [ "$constraint_type" = "maximum" ]; then
@@ -2109,7 +2109,7 @@ cmd_update() {
       fi
     fi
   done < <(get_declared_packages_with_versions)
-  
+
   # Display what will be ignored
   if [ ${#ignore_packages[@]} -gt 0 ]; then
     echo ""
@@ -2126,39 +2126,79 @@ cmd_update() {
     echo -e "${GREEN}No version constraints found. All packages will be updated.${NC}"
     echo ""
   fi
-  
+
   # Build ignore list for paru/yay
+  echo ""
+  echo -e "${BLUE}╔════════════════════════════════════════════════════════════╗${NC}"
+  echo -e "${BLUE}║${NC}  ${ROCKET} Starting System Update                              ${BLUE}║${NC}"
+  echo -e "${BLUE}╚════════════════════════════════════════════════════════════╝${NC}"
+  echo ""
+
+  local start_time=$(date +%s)
+
   if [ ${#ignore_packages[@]} -gt 0 ]; then
     local ignore_args=""
     for pkg in "${ignore_packages[@]}"; do
       ignore_args="${ignore_args} --ignore=${pkg}"
     done
-    
-    echo -e "${BLUE}Running system update (respecting version constraints)...${NC}"
+
+    echo -e "${BLUE}${HOURGLASS} Running system update (respecting version constraints)...${NC}"
+    echo ""
     $aur_helper -Syu $ignore_args
+    local exit_code=$?
   else
-    echo -e "${BLUE}Running system update...${NC}"
+    echo -e "${BLUE}${HOURGLASS} Running system update...${NC}"
+    echo ""
     $aur_helper -Syu
+    local exit_code=$?
   fi
+
+  # Calculate duration
+  local end_time=$(date +%s)
+  local duration=$((end_time - start_time))
+  local duration_str
+  if [ "$duration" -ge 60 ]; then
+    duration_str="$((duration / 60))m $((duration % 60))s"
+  else
+    duration_str="${duration}s"
+  fi
+
+  # Show completion message
+  echo ""
+  if [ $exit_code -eq 0 ]; then
+    echo -e "${GREEN}╔════════════════════════════════════════════════════════════╗${NC}"
+    echo -e "${GREEN}║${NC}  ${ROCKET} System Update Complete!                             ${GREEN}║${NC}"
+    echo -e "${GREEN}╠════════════════════════════════════════════════════════════╣${NC}"
+    printf "${GREEN}║${NC}  ${CLOCK} Duration:  %-45s ${GREEN}║${NC}\n" "$duration_str"
+    echo -e "${GREEN}╚════════════════════════════════════════════════════════════╝${NC}"
+  else
+    echo -e "${YELLOW}╔════════════════════════════════════════════════════════════╗${NC}"
+    echo -e "${YELLOW}║${NC}  ${CROSS_MARK} System Update Completed with Errors                 ${YELLOW}║${NC}"
+    echo -e "${YELLOW}╠════════════════════════════════════════════════════════════╣${NC}"
+    printf "${YELLOW}║${NC}  ${CLOCK} Duration:  %-45s ${YELLOW}║${NC}\n" "$duration_str"
+    echo -e "${YELLOW}╚════════════════════════════════════════════════════════════╝${NC}"
+  fi
+
+  return $exit_code
 }
 # ============================================================================
 
 # Generate lockfile with currently installed versions
 cmd_lock() {
   echo -e "${BLUE}Generating lockfile with current package versions...${NC}"
-  
+
   mkdir -p "$STATE_DIR"
-  
+
   local timestamp
   timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-  
+
   {
     echo "# Lockfile generated by dcli lock"
     echo "# Generated: $timestamp"
     echo "# This file tracks exact installed package versions"
     echo ""
     echo "packages:"
-    
+
     # Get all packages and their versions
     pacman -Q | while read -r pkg_name pkg_version; do
       if is_rolling_package "$pkg_name"; then
@@ -2171,7 +2211,7 @@ cmd_lock() {
       fi
     done
   } > "$LOCKFILE"
-  
+
   echo -e "${GREEN}✓${NC} Lockfile generated: $LOCKFILE"
   echo ""
   echo "This lockfile contains $(pacman -Q | wc -l) packages with their exact versions."
@@ -2182,15 +2222,15 @@ cmd_lock() {
 cmd_pin() {
   local pkg_name="$1"
   local pkg_version="$2"
-  
+
   if [ -z "$pkg_name" ]; then
     echo -e "${RED}Error: Package name required${NC}" >&2
     echo "Usage: dcli pin <package> [version]" >&2
     exit 1
   fi
-  
+
   check_yq
-  
+
   # If no version specified, use currently installed version
   if [ -z "$pkg_version" ]; then
     pkg_version=$(get_package_version "$pkg_name")
@@ -2201,18 +2241,18 @@ cmd_pin() {
     fi
     echo -e "${BLUE}Pinning '$pkg_name' to currently installed version: $pkg_version${NC}"
   fi
-  
+
   # Check if package is already in additional_packages
   local existing_count
   existing_count=$(yq '.additional_packages | length' "$CONFIG_FILE" 2>/dev/null || echo "0")
-  
+
   local found=false
   local found_idx=-1
-  
+
   for ((i=0; i<existing_count; i++)); do
     local check_type
     check_type=$(yq ".additional_packages[$i] | type" "$CONFIG_FILE")
-    
+
     if [ "$check_type" = "!!str" ]; then
       local check_name
       check_name=$(yq ".additional_packages[$i]" "$CONFIG_FILE")
@@ -2231,7 +2271,7 @@ cmd_pin() {
       fi
     fi
   done
-  
+
   if [ "$found" = true ]; then
     # Update existing entry
     yq -i ".additional_packages[$found_idx] = {\"name\": \"$pkg_name\", \"version\": \"$pkg_version\"}" "$CONFIG_FILE"
@@ -2241,7 +2281,7 @@ cmd_pin() {
     yq -i ".additional_packages += [{\"name\": \"$pkg_name\", \"version\": \"$pkg_version\"}]" "$CONFIG_FILE"
     echo -e "${GREEN}✓${NC} Pinned '$pkg_name' to version $pkg_version"
   fi
-  
+
   echo ""
   echo "Run 'dcli sync' to apply this version constraint."
 }
@@ -2249,45 +2289,45 @@ cmd_pin() {
 # Unpin a package (remove version constraint)
 cmd_unpin() {
   local pkg_name="$1"
-  
+
   if [ -z "$pkg_name" ]; then
     echo -e "${RED}Error: Package name required${NC}" >&2
     echo "Usage: dcli unpin <package>" >&2
     exit 1
   fi
-  
+
   check_yq
-  
+
   # Find and remove from additional_packages
   local existing_count
   existing_count=$(yq '.additional_packages | length' "$CONFIG_FILE" 2>/dev/null || echo "0")
-  
+
   local found=false
   local found_idx=-1
-  
+
   for ((i=0; i<existing_count; i++)); do
     local check_type
     check_type=$(yq ".additional_packages[$i] | type" "$CONFIG_FILE")
-    
+
     local check_name=""
     if [ "$check_type" = "!!str" ]; then
       check_name=$(yq ".additional_packages[$i]" "$CONFIG_FILE")
     else
       check_name=$(yq ".additional_packages[$i].name" "$CONFIG_FILE" 2>/dev/null || echo "")
     fi
-    
+
     if [ "$check_name" = "$pkg_name" ]; then
       found=true
       found_idx=$i
       break
     fi
   done
-  
+
   if [ "$found" = false ]; then
     echo -e "${YELLOW}Package '$pkg_name' is not in additional_packages${NC}"
     exit 0
   fi
-  
+
   # Remove the package
   yq -i "del(.additional_packages[$found_idx])" "$CONFIG_FILE"
   echo -e "${GREEN}✓${NC} Removed '$pkg_name' from additional_packages"
@@ -2298,16 +2338,16 @@ cmd_unpin() {
 # Query available versions for a package
 cmd_versions() {
   local pkg_name="$1"
-  
+
   if [ -z "$pkg_name" ]; then
     echo -e "${RED}Error: Package name required${NC}" >&2
     echo "Usage: dcli versions <package>" >&2
     exit 1
   fi
-  
+
   echo -e "${BLUE}Version information for '$pkg_name':${NC}"
   echo ""
-  
+
   # Installed version
   local installed_version
   installed_version=$(get_package_version "$pkg_name")
@@ -2316,7 +2356,7 @@ cmd_versions() {
   else
     echo -e "  ${YELLOW}Not installed${NC}"
   fi
-  
+
   # Available version in repos
   local repo_version
   repo_version=$(get_repo_version "$pkg_name")
@@ -2325,13 +2365,13 @@ cmd_versions() {
   else
     echo -e "  ${YELLOW}Not found in repositories${NC}"
   fi
-  
+
   # Check if rolling package
   if is_rolling_package "$pkg_name"; then
     echo -e "  ${YELLOW}Note:${NC} This is a -git package (rolling release)"
     echo "        Version pinning not recommended for -git packages"
   fi
-  
+
   # Check local cache
   echo ""
   echo -e "${BLUE}Versions in local cache:${NC}"
@@ -2355,26 +2395,26 @@ cmd_versions() {
 cmd_outdated() {
   echo -e "${BLUE}Checking for packages with version mismatches...${NC}"
   echo ""
-  
+
   local has_issues=false
-  
+
   # Get all declared packages with versions
   while IFS='|' read -r pkg_name pkg_version constraint_type; do
     # Skip if no constraint
     if [ "$constraint_type" = "latest" ] || [ -z "$pkg_version" ]; then
       continue
     fi
-    
+
     # Get installed version
     local installed_version
     installed_version=$(get_package_version "$pkg_name")
-    
+
     if [ -z "$installed_version" ]; then
       echo -e "${YELLOW}✗${NC} $pkg_name: ${RED}not installed${NC} (constraint: $constraint_type $pkg_version)"
       has_issues=true
       continue
     fi
-    
+
     # Check constraint
     local satisfies=false
     case "$constraint_type" in
@@ -2398,7 +2438,7 @@ cmd_outdated() {
         fi
         ;;
     esac
-    
+
     if [ "$satisfies" = false ]; then
       local op=""
       case "$constraint_type" in
@@ -2406,12 +2446,12 @@ cmd_outdated() {
         "minimum") op=">=" ;;
         "maximum") op="<" ;;
       esac
-      
+
       echo -e "${YELLOW}✗${NC} $pkg_name: ${YELLOW}$installed_version${NC} (constraint: $op$pkg_version)"
       has_issues=true
     fi
   done < <(get_declared_packages_with_versions)
-  
+
   if [ "$has_issues" = false ]; then
     echo -e "${GREEN}✓${NC} All packages satisfy their version constraints"
   else
@@ -2492,12 +2532,12 @@ case "${1:-}" in
   lock)
     cmd_lock
     ;;
-  
+
   pin)
     shift
     cmd_pin "$@"
     ;;
-  
+
   unpin)
     if [ $# -lt 2 ]; then
       echo -e "${RED}Error: Please specify a package to unpin${NC}" >&2
@@ -2506,7 +2546,7 @@ case "${1:-}" in
     fi
     cmd_unpin "$2"
     ;;
-  
+
   versions)
     if [ $# -lt 2 ]; then
       echo -e "${RED}Error: Please specify a package${NC}" >&2
@@ -2515,7 +2555,7 @@ case "${1:-}" in
     fi
     cmd_versions "$2"
     ;;
-  
+
   outdated)
     cmd_outdated
     ;;
