@@ -38,7 +38,7 @@ Setup:
   dcli init -bd                  - Bootstrap from BlackDon's config
 
 Package Management:
-  dcli update                    - Update system with AUR helper (paru/yay -Syu)
+  dcli update                    - Update system (respects version constraints)
   dcli <package-name>            - Search for package with AUR helper (paru/yay)
   dcli install <package>         - Install package with pacman (sudo pacman -S)
   dcli remove <package>          - Remove package with pacman (sudo pacman -R)
@@ -55,11 +55,18 @@ Declarative Package Management:
   dcli module enable <name>      - Enable a module
   dcli module disable <name>     - Disable a module
 
+Version Pinning (NixOS-like):
+  dcli lock                      - Generate lockfile with current package versions
+  dcli pin <pkg> [version]       - Pin package to specific version (current if omitted)
+  dcli unpin <pkg>               - Remove version constraint from package
+  dcli versions <pkg>            - Show version information for a package
+  dcli outdated                  - Show packages that don't match version constraints
+
 Timeshift Commands:
   dcli backup                    - Create snapshot (timeshift --create)
-
-Self-Update:
-  dcli self-update               - Update dcli from git repository
+  dcli backup list               - List snapshots (timeshift --list)
+  dcli restore                   - Restore snapshot interactively (timeshift --restore)
+  dcli restore <snapshot>        - Restore specific snapshot (timeshift --restore --snapshot)
 
 Repository Management:
   dcli repo init                 - Set up git for arch-config (first computer)
@@ -67,16 +74,13 @@ Repository Management:
   dcli repo push                 - Commit and push changes
   dcli repo pull                 - Pull updates from other machines
   dcli repo status               - Show git status
-  dcli backup list               - List snapshots (timeshift --list)
-  dcli restore                   - Restore snapshot interactively (timeshift --restore)
-  dcli restore <snapshot>        - Restore specific snapshot (timeshift --restore --snapshot)
-  dcli -d <snapshot>             - Delete snapshot (timeshift --delete --snapshot)
-  dcli -c backup                 - Check snapshot integrity (timeshift --check)
+
+Self-Update:
+  dcli self-update               - Update dcli from git repository
 
   help                           - Show this help message
 EOF
 }
-
 # Check if go-yq is installed
 check_yq() {
   if ! command -v yq &> /dev/null; then
@@ -85,6 +89,90 @@ check_yq() {
     exit 1
   fi
 }
+
+
+# ============================================================================
+# Version Pinning Utilities
+# ============================================================================
+
+# Lockfile path
+LOCKFILE="${STATE_DIR}/locked-versions.yaml"
+
+# Compare two version strings using vercmp
+compare_versions() {
+  local v1="$1"
+  local v2="$2"
+  
+  if [ -z "$v1" ] || [ -z "$v2" ]; then
+    return 0
+  fi
+  
+  vercmp "$v1" "$v2"
+  return $?
+}
+
+# Get installed version of a package
+get_package_version() {
+  local pkg="$1"
+  pacman -Q "$pkg" 2>/dev/null | awk '{print $2}'
+}
+
+# Get available version from repos
+get_repo_version() {
+  local pkg="$1"
+  pacman -Si "$pkg" 2>/dev/null | grep "^Version" | awk '{print $3}'
+}
+
+# Check if package is a -git package (rolling release)
+is_rolling_package() {
+  local pkg="$1"
+  [[ "$pkg" == *"-git" ]] && return 0 || return 1
+}
+
+# Build Arch Archive URL for a specific package version
+build_archive_url() {
+  local pkg="$1"
+  local version="$2"
+  local arch
+  arch=$(uname -m)
+  
+  local first_letter="${pkg:0:1}"
+  local filename="${pkg}-${version}-${arch}.pkg.tar.zst"
+  
+  echo "https://archive.archlinux.org/packages/${first_letter}/${pkg}/${filename}"
+}
+
+# Check if package version exists in local cache
+check_local_cache() {
+  local pkg="$1"
+  local version="$2"
+  local arch
+  arch=$(uname -m)
+  
+  local cache_file="/var/cache/pacman/pkg/${pkg}-${version}-${arch}.pkg.tar.zst"
+  
+  if [ -f "$cache_file" ]; then
+    echo "$cache_file"
+    return 0
+  fi
+  return 1
+}
+
+# Check if package version exists in Arch Archive
+check_archive() {
+  local pkg="$1"
+  local version="$2"
+  
+  local url
+  url=$(build_archive_url "$pkg" "$version")
+  
+  if curl -sf -I "$url" > /dev/null 2>&1; then
+    echo "$url"
+    return 0
+  fi
+  return 1
+}
+
 
 # Load config.yaml
 load_config() {
@@ -96,7 +184,10 @@ load_config() {
 }
 
 # Get all packages that should be installed
-get_declared_packages() {
+# Get all packages that should be installed (with version constraints)
+# Returns: package_name|version|constraint_type (one per line)
+# version and constraint_type may be empty for simple package declarations
+get_declared_packages_with_versions() {
   check_yq
 
   local config
@@ -111,21 +202,67 @@ get_declared_packages() {
   local all_packages=()
   local excluded_packages=()
 
+  # Helper function to process package entries from a file
+  process_package_file() {
+    local file="$1"
+    
+    # Check if packages is an array of strings or objects
+    local pkg_count
+    pkg_count=$(yq '.packages | length' "$file" 2>/dev/null || echo "0")
+    
+    for ((i=0; i<pkg_count; i++)); do
+      # Check if this is a string or object
+      local pkg_type
+      pkg_type=$(yq ".packages[$i] | type" "$file")
+      
+      if [ "$pkg_type" = "!!str" ]; then
+        # Simple string format
+        local pkg_name
+        pkg_name=$(yq ".packages[$i]" "$file")
+        echo "${pkg_name}||latest"
+      else
+        # Object format with name and optional version
+        local pkg_name
+        local pkg_version
+        local constraint_type
+        
+        pkg_name=$(yq ".packages[$i].name" "$file" 2>/dev/null || echo "")
+        pkg_version=$(yq ".packages[$i].version" "$file" 2>/dev/null || echo "")
+        
+        # Determine constraint type from version string
+        if [ -z "$pkg_version" ] || [ "$pkg_version" = "null" ]; then
+          constraint_type="latest"
+          pkg_version=""
+        elif [[ "$pkg_version" == ">="* ]]; then
+          constraint_type="minimum"
+          pkg_version="${pkg_version#>=}"
+        elif [[ "$pkg_version" == "<"* ]]; then
+          constraint_type="maximum"
+          pkg_version="${pkg_version#<}"
+        else
+          constraint_type="exact"
+        fi
+        
+        echo "${pkg_name}|${pkg_version}|${constraint_type}"
+      fi
+    done
+  }
+
   # 1. Load base packages
   if [ -f "${PACKAGES_DIR}/base.yaml" ]; then
-    while IFS= read -r pkg; do
-      all_packages+=("$pkg")
-    done < <(yq '.packages[]' "${PACKAGES_DIR}/base.yaml")
+    while IFS= read -r pkg_line; do
+      all_packages+=("$pkg_line")
+    done < <(process_package_file "${PACKAGES_DIR}/base.yaml")
   fi
 
   # 2. Load host-specific packages
   local host_file="${PACKAGES_DIR}/hosts/${hostname}.yaml"
   if [ -f "$host_file" ]; then
-    while IFS= read -r pkg; do
-      all_packages+=("$pkg")
-    done < <(yq '.packages[]' "$host_file")
+    while IFS= read -r pkg_line; do
+      all_packages+=("$pkg_line")
+    done < <(process_package_file "$host_file")
 
-    # Get exclusions
+    # Get exclusions (simple package names only)
     while IFS= read -r pkg; do
       excluded_packages+=("$pkg")
     done < <(yq '.exclude[]?' "$host_file" 2>/dev/null || true)
@@ -136,32 +273,77 @@ get_declared_packages() {
     while IFS= read -r module; do
       local module_file="${PACKAGES_DIR}/modules/${module}.yaml"
       if [ -f "$module_file" ]; then
-        while IFS= read -r pkg; do
-          all_packages+=("$pkg")
-        done < <(yq '.packages[]' "$module_file")
+        while IFS= read -r pkg_line; do
+          all_packages+=("$pkg_line")
+        done < <(process_package_file "$module_file")
       fi
     done <<< "$enabled_modules"
   fi
 
   # 4. Load additional packages from config
-  while IFS= read -r pkg; do
-    [ -n "$pkg" ] && all_packages+=("$pkg")
-  done < <(echo "$config" | yq '.additional_packages[]?' 2>/dev/null || true)
+  local add_pkg_count
+  add_pkg_count=$(echo "$config" | yq '.additional_packages | length' 2>/dev/null || echo "0")
+  
+  for ((i=0; i<add_pkg_count; i++)); do
+    local pkg_type
+    pkg_type=$(echo "$config" | yq ".additional_packages[$i] | type")
+    
+    if [ "$pkg_type" = "!!str" ]; then
+      local pkg_name
+      pkg_name=$(echo "$config" | yq ".additional_packages[$i]")
+      all_packages+=("${pkg_name}||latest")
+    else
+      local pkg_name
+      local pkg_version
+      local constraint_type
+      
+      pkg_name=$(echo "$config" | yq ".additional_packages[$i].name" 2>/dev/null || echo "")
+      pkg_version=$(echo "$config" | yq ".additional_packages[$i].version" 2>/dev/null || echo "")
+      
+      if [ -z "$pkg_version" ] || [ "$pkg_version" = "null" ]; then
+        constraint_type="latest"
+        pkg_version=""
+      elif [[ "$pkg_version" == ">="* ]]; then
+        constraint_type="minimum"
+        pkg_version="${pkg_version#>=}"
+      elif [[ "$pkg_version" == "<"* ]]; then
+        constraint_type="maximum"
+        pkg_version="${pkg_version#<}"
+      else
+        constraint_type="exact"
+      fi
+      
+      all_packages+=("${pkg_name}|${pkg_version}|${constraint_type}")
+    fi
+  done
 
-  # Remove duplicates and excluded packages
-  local unique_packages
-  unique_packages=$(printf '%s\n' "${all_packages[@]}" | sort -u)
-
-  # Filter out excluded packages
-  if [ ${#excluded_packages[@]} -gt 0 ]; then
+  # Remove duplicates (keeping first occurrence which may have version constraint)
+  # and filter out excluded packages
+  declare -A seen_packages
+  for pkg_line in "${all_packages[@]}"; do
+    local pkg_name
+    pkg_name=$(echo "$pkg_line" | cut -d'|' -f1)
+    
+    # Skip if excluded
+    local is_excluded=false
     for excluded in "${excluded_packages[@]}"; do
-      unique_packages=$(echo "$unique_packages" | grep -v "^${excluded}$" || true)
+      if [ "$pkg_name" = "$excluded" ]; then
+        is_excluded=true
+        break
+      fi
     done
-  fi
-
-  echo "$unique_packages"
+    
+    if [ "$is_excluded" = false ] && [ -z "${seen_packages[$pkg_name]:-}" ]; then
+      seen_packages[$pkg_name]="$pkg_line"
+      echo "$pkg_line"
+    fi
+  done
 }
 
+# Backward compatible version that returns just package names
+get_declared_packages() {
+  get_declared_packages_with_versions | cut -d'|' -f1 | sort -u
+}
 # Get currently installed packages
 get_installed_packages() {
   pacman -Qq
@@ -179,6 +361,7 @@ create_backup() {
 }
 
 # Sync packages
+# Enhanced sync command with version pinning support
 cmd_sync() {
   local dry_run=false
   local prune=false
@@ -219,31 +402,86 @@ cmd_sync() {
   local enabled_modules
   enabled_modules=$(echo "$config" | yq '.enabled_modules[]' 2>/dev/null || true)
 
+  # Get declared packages (simple names only for now)
   local declared_packages
   declared_packages=$(get_declared_packages)
 
   local installed_packages
   installed_packages=$(get_installed_packages)
 
-  # Find packages to install
-  local to_install=()
-  while IFS= read -r pkg; do
-    if ! echo "$installed_packages" | grep -q "^${pkg}$"; then
-      to_install+=("$pkg")
+  # Arrays for different actions
+  local -a to_install=()
+  local -a to_downgrade=()
+  local -a to_upgrade=()
+  local -a to_remove=()
+  local -a version_mismatch=()
+
+  # Process packages with version constraints
+  while IFS='|' read -r pkg_name pkg_version constraint_type; do
+    local installed_version
+    installed_version=$(get_package_version "$pkg_name")
+
+    if [ -z "$installed_version" ]; then
+      # Package not installed
+      if [ "$constraint_type" = "exact" ] && [ -n "$pkg_version" ]; then
+        to_install+=("$pkg_name=$pkg_version")
+      else
+        to_install+=("$pkg_name")
+      fi
+    elif [ "$constraint_type" != "latest" ] && [ -n "$pkg_version" ]; then
+      # Package installed, check version constraint
+      local needs_action=false
+      local action_type=""
+
+      case "$constraint_type" in
+        "exact")
+          if [ "$installed_version" != "$pkg_version" ]; then
+            needs_action=true
+            compare_versions "$installed_version" "$pkg_version"
+            if [ $? -eq 1 ]; then
+              action_type="downgrade"
+            else
+              action_type="upgrade"
+            fi
+          fi
+          ;;
+        "minimum")
+          compare_versions "$installed_version" "$pkg_version"
+          local cmp=$?
+          if [ $cmp -eq 2 ]; then
+            needs_action=true
+            action_type="upgrade"
+          fi
+          ;;
+        "maximum")
+          compare_versions "$installed_version" "$pkg_version"
+          local cmp=$?
+          if [ $cmp -eq 1 ] || [ $cmp -eq 0 ]; then
+            needs_action=true
+            action_type="downgrade"
+          fi
+          ;;
+      esac
+
+      if [ "$needs_action" = true ]; then
+        if [ "$action_type" = "downgrade" ]; then
+          to_downgrade+=("$pkg_name|$installed_version|$pkg_version")
+        elif [ "$action_type" = "upgrade" ]; then
+          to_upgrade+=("$pkg_name=$pkg_version")
+        fi
+        version_mismatch+=("$pkg_name")
+      fi
     fi
-  done <<< "$declared_packages"
+  done < <(get_declared_packages_with_versions)
 
   # Find packages to remove (only if pruning)
-  local to_remove=()
   if [ "$prune" = true ]; then
-    # Load state file to see what we previously installed
     if [ -f "$STATE_FILE" ]; then
       local managed_packages
       managed_packages=$(yq '.packages[]' "$STATE_FILE" 2>/dev/null || true)
 
       while IFS= read -r pkg; do
         if ! echo "$declared_packages" | grep -q "^${pkg}$"; then
-          # Package was managed but is no longer declared
           if echo "$installed_packages" | grep -q "^${pkg}$"; then
             to_remove+=("$pkg")
           fi
@@ -258,17 +496,38 @@ cmd_sync() {
 
   if [ ${#to_install[@]} -gt 0 ]; then
     echo -e "${GREEN}Packages to install (${#to_install[@]}):${NC}"
-    printf '  %s\n' "${to_install[@]}"
+    for pkg in "${to_install[@]}"; do
+      echo "  • $pkg"
+    done
   else
-    echo -e "${GREEN}No packages to install${NC}"
+    echo -e "${GREEN}No new packages to install${NC}"
   fi
 
-  echo ""
+  if [ ${#to_upgrade[@]} -gt 0 ]; then
+    echo ""
+    echo -e "${BLUE}Packages to upgrade (${#to_upgrade[@]}):${NC}"
+    for pkg in "${to_upgrade[@]}"; do
+      echo "  • $pkg"
+    done
+  fi
+
+  if [ ${#to_downgrade[@]} -gt 0 ]; then
+    echo ""
+    echo -e "${YELLOW}Packages requiring downgrade (${#to_downgrade[@]}):${NC}"
+    for entry in "${to_downgrade[@]}"; do
+      IFS='|' read -r pkg_name current_ver target_ver <<< "$entry"
+      echo "  • $pkg_name: $current_ver → $target_ver"
+    done
+  fi
 
   if [ ${#to_remove[@]} -gt 0 ]; then
+    echo ""
     echo -e "${YELLOW}Packages to remove (${#to_remove[@]}):${NC}"
-    printf '  %s\n' "${to_remove[@]}"
+    for pkg in "${to_remove[@]}"; do
+      echo "  • $pkg"
+    done
   elif [ "$prune" = true ]; then
+    echo ""
     echo -e "${GREEN}No packages to remove${NC}"
   fi
 
@@ -279,7 +538,7 @@ cmd_sync() {
     exit 0
   fi
 
-  # Check if we need to run post-install hooks even if no packages to install/remove
+  # Check if we need to run post-install hooks
   local need_hooks=false
   if [ -n "$enabled_modules" ]; then
     while IFS= read -r module; do
@@ -295,31 +554,60 @@ cmd_sync() {
     done <<< "$enabled_modules"
   fi
 
-  # Exit if nothing to do and no hooks to run
-  if [ ${#to_install[@]} -eq 0 ] && [ ${#to_remove[@]} -eq 0 ] && [ "$need_hooks" = false ]; then
+  # Exit if nothing to do
+  if [ ${#to_install[@]} -eq 0 ] && [ ${#to_downgrade[@]} -eq 0 ] && [ ${#to_upgrade[@]} -eq 0 ] && [ ${#to_remove[@]} -eq 0 ] && [ "$need_hooks" = false ]; then
     echo ""
     echo -e "${GREEN}System is already in sync!${NC}"
     exit 0
   fi
 
-  # If packages are in sync but hooks need to run, ask user
-  local skip_hooks=false
-  if [ ${#to_install[@]} -eq 0 ] && [ ${#to_remove[@]} -eq 0 ] && [ "$need_hooks" = true ]; then
+  # Handle downgrades interactively
+  local -a selected_downgrades=()
+  if [ ${#to_downgrade[@]} -gt 0 ]; then
     echo ""
-    echo -e "${YELLOW}All packages are already installed.${NC}"
+    echo -e "${YELLOW}⚠ Downgrade Confirmation${NC}"
+    echo "The following packages need to be downgraded to meet version constraints:"
+    echo ""
+    
+    for i in "${!to_downgrade[@]}"; do
+      IFS='|' read -r pkg_name current_ver target_ver <<< "${to_downgrade[$i]}"
+      echo "  [$((i+1))] $pkg_name: $current_ver → $target_ver"
+    done
+    
+    echo ""
     if [ "$force" = false ]; then
-      read -p "Do you want to run post-install scripts? [y/N] " -n 1 -r
-      echo
-      if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-        skip_hooks=true
-        echo -e "${GREEN}System is already in sync!${NC}"
-        exit 0
-      fi
+      echo "Select packages to downgrade:"
+      echo "  [a] All packages"
+      echo "  [n] None (skip downgrades)"
+      echo "  [1,2,3] Specific packages (comma-separated)"
+      read -p "Choice: " downgrade_choice
+      
+      case "$downgrade_choice" in
+        a|A)
+          selected_downgrades=("${to_downgrade[@]}")
+          ;;
+        n|N)
+          echo -e "${YELLOW}Skipping all downgrades${NC}"
+          ;;
+        *)
+          # Parse comma-separated numbers
+          IFS=',' read -ra selections <<< "$downgrade_choice"
+          for sel in "${selections[@]}"; do
+            sel=$(echo "$sel" | tr -d ' ')
+            if [[ "$sel" =~ ^[0-9]+$ ]] && [ "$sel" -ge 1 ] && [ "$sel" -le "${#to_downgrade[@]}" ]; then
+              selected_downgrades+=("${to_downgrade[$((sel-1))]}")
+            fi
+          done
+          ;;
+      esac
+    else
+      # Force mode: downgrade all
+      selected_downgrades=("${to_downgrade[@]}")
     fi
   fi
 
-  # Confirm unless --force (only if there are changes to make)
-  if [ "$force" = false ] && { [ ${#to_install[@]} -gt 0 ] || [ ${#to_remove[@]} -gt 0 ]; }; then
+  # Confirm unless --force
+  if [ "$force" = false ]; then
     echo ""
     read -p "Apply these changes? [y/N] " -n 1 -r
     echo
@@ -334,8 +622,48 @@ cmd_sync() {
     create_backup
   fi
 
-  # Install packages
-  if [ ${#to_install[@]} -gt 0 ]; then
+  # Perform downgrades first
+  if [ ${#selected_downgrades[@]} -gt 0 ]; then
+    echo ""
+    echo -e "${BLUE}Processing downgrades...${NC}"
+    
+    for entry in "${selected_downgrades[@]}"; do
+      IFS='|' read -r pkg_name current_ver target_ver <<< "$entry"
+      echo -e "${BLUE}→${NC} Downgrading $pkg_name to $target_ver..."
+      
+      # Try local cache first
+      local cache_file
+      if cache_file=$(check_local_cache "$pkg_name" "$target_ver"); then
+        echo "  Using cached package: $cache_file"
+        if sudo pacman -U --noconfirm "$cache_file"; then
+          echo -e "  ${GREEN}✓${NC} Downgraded successfully"
+        else
+          echo -e "  ${RED}✗${NC} Failed to downgrade from cache"
+        fi
+      else
+        # Try Arch Archive
+        echo "  Checking Arch Archive..."
+        local archive_url
+        archive_url=$(build_archive_url "$pkg_name" "$target_ver")
+        
+        if curl -sf -I "$archive_url" > /dev/null 2>&1; then
+          echo "  Downloading from: $archive_url"
+          if sudo pacman -U --noconfirm "$archive_url"; then
+            echo -e "  ${GREEN}✓${NC} Downgraded successfully"
+          else
+            echo -e "  ${RED}✗${NC} Failed to downgrade from archive"
+          fi
+        else
+          echo -e "  ${RED}✗${NC} Version $target_ver not found in cache or archive"
+          echo "  Skipping $pkg_name..."
+        fi
+      fi
+    done
+  fi
+
+  # Install new packages and upgrades
+  local all_installs=("${to_install[@]}" "${to_upgrade[@]}")
+  if [ ${#all_installs[@]} -gt 0 ]; then
     echo ""
     echo -e "${BLUE}Installing packages...${NC}"
 
@@ -344,13 +672,10 @@ cmd_sync() {
 
     if [ -z "$aur_helper" ]; then
       echo -e "${RED}Error: No AUR helper found (paru or yay required)${NC}" >&2
-      echo "Install one with:" >&2
-      echo "  sudo pacman -S --needed base-devel git" >&2
-      echo "  git clone https://aur.archlinux.org/paru.git && cd paru && makepkg -si" >&2
       exit 1
     fi
 
-    if ! $aur_helper -S --needed "${to_install[@]}"; then
+    if ! $aur_helper -S --needed "${all_installs[@]}"; then
       echo -e "${RED}Error: Failed to install packages${NC}" >&2
       exit 1
     fi
@@ -368,8 +693,8 @@ cmd_sync() {
     echo -e "${GREEN}Packages removed successfully${NC}"
   fi
 
-  # Run post-install hooks for enabled modules (unless skipped)
-  if [ "$skip_hooks" = false ] && [ -n "$enabled_modules" ]; then
+  # Run post-install hooks
+  if [ -n "$enabled_modules" ]; then
     while IFS= read -r module; do
       local module_file="${PACKAGES_DIR}/modules/${module}.yaml"
       if [ -f "$module_file" ]; then
@@ -392,15 +717,28 @@ cmd_sync() {
     done <<< "$enabled_modules"
   fi
 
-  # Update state file
+  # Update state file with versions
   mkdir -p "$STATE_DIR"
-  { echo "packages:"; echo "$declared_packages" | sed 's/^/  - /'; } > "$STATE_FILE"
+  {
+    echo "# Auto-generated state file - tracks dcli-managed packages"
+    echo "# Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo ""
+    echo "packages:"
+    echo "$declared_packages" | while read -r pkg; do
+      local ver
+      ver=$(get_package_version "$pkg")
+      if [ -n "$ver" ]; then
+        echo "  - name: $pkg"
+        echo "    version: \"$ver\""
+      else
+        echo "  - $pkg"
+      fi
+    done
+  } > "$STATE_FILE"
 
   echo ""
   echo -e "${GREEN}Sync complete!${NC}"
 }
-
-# Module list command
 cmd_module_list() {
   check_yq
 
@@ -1494,6 +1832,343 @@ cmd_self_update() {
 
 
 # Main command handling
+
+# ============================================================================
+# Version Pinning Commands
+
+# Enhanced update command that respects version constraints
+cmd_update() {
+  local aur_helper
+  aur_helper=$(get_aur_helper)
+  
+  if [ -z "$aur_helper" ]; then
+    echo -e "${RED}Error: No AUR helper found (paru or yay required)${NC}" >&2
+    exit 1
+  fi
+  
+  echo -e "${BLUE}Checking for version constraints...${NC}"
+  
+  # Collect packages with exact version pins or maximum constraints
+  local -a ignore_packages=()
+  
+  while IFS='|' read -r pkg_name pkg_version constraint_type; do
+    # Ignore packages with exact pins or maximum constraints during update
+    if [ "$constraint_type" = "exact" ] || [ "$constraint_type" = "maximum" ]; then
+      if [ -n "$pkg_version" ]; then
+        ignore_packages+=("$pkg_name")
+      fi
+    fi
+  done < <(get_declared_packages_with_versions)
+  
+  # Display what will be ignored
+  if [ ${#ignore_packages[@]} -gt 0 ]; then
+    echo ""
+    echo -e "${YELLOW}The following packages have version constraints and will NOT be updated:${NC}"
+    for pkg in "${ignore_packages[@]}"; do
+      local installed_ver
+      installed_ver=$(get_package_version "$pkg")
+      echo "  • $pkg ($installed_ver)"
+    done
+    echo ""
+    echo -e "${BLUE}These packages are pinned. Use 'dcli unpin <package>' to allow updates.${NC}"
+    echo ""
+  else
+    echo -e "${GREEN}No version constraints found. All packages will be updated.${NC}"
+    echo ""
+  fi
+  
+  # Build ignore list for paru/yay
+  if [ ${#ignore_packages[@]} -gt 0 ]; then
+    local ignore_args=""
+    for pkg in "${ignore_packages[@]}"; do
+      ignore_args="${ignore_args} --ignore=${pkg}"
+    done
+    
+    echo -e "${BLUE}Running system update (respecting version constraints)...${NC}"
+    $aur_helper -Syu $ignore_args
+  else
+    echo -e "${BLUE}Running system update...${NC}"
+    $aur_helper -Syu
+  fi
+}
+# ============================================================================
+
+# Generate lockfile with currently installed versions
+cmd_lock() {
+  echo -e "${BLUE}Generating lockfile with current package versions...${NC}"
+  
+  mkdir -p "$STATE_DIR"
+  
+  local timestamp
+  timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+  
+  {
+    echo "# Lockfile generated by dcli lock"
+    echo "# Generated: $timestamp"
+    echo "# This file tracks exact installed package versions"
+    echo ""
+    echo "packages:"
+    
+    # Get all packages and their versions
+    pacman -Q | while read -r pkg_name pkg_version; do
+      if is_rolling_package "$pkg_name"; then
+        echo "  - name: $pkg_name"
+        echo "    version: \"$pkg_version\""
+        echo "    rolling: true"
+      else
+        echo "  - name: $pkg_name"
+        echo "    version: \"$pkg_version\""
+      fi
+    done
+  } > "$LOCKFILE"
+  
+  echo -e "${GREEN}✓${NC} Lockfile generated: $LOCKFILE"
+  echo ""
+  echo "This lockfile contains $(pacman -Q | wc -l) packages with their exact versions."
+  echo "Commit this file to track your system's package state."
+}
+
+# Pin a package to a specific version
+cmd_pin() {
+  local pkg_name="$1"
+  local pkg_version="$2"
+  
+  if [ -z "$pkg_name" ]; then
+    echo -e "${RED}Error: Package name required${NC}" >&2
+    echo "Usage: dcli pin <package> [version]" >&2
+    exit 1
+  fi
+  
+  check_yq
+  
+  # If no version specified, use currently installed version
+  if [ -z "$pkg_version" ]; then
+    pkg_version=$(get_package_version "$pkg_name")
+    if [ -z "$pkg_version" ]; then
+      echo -e "${RED}Error: Package '$pkg_name' is not installed${NC}" >&2
+      echo "Specify a version: dcli pin $pkg_name <version>" >&2
+      exit 1
+    fi
+    echo -e "${BLUE}Pinning '$pkg_name' to currently installed version: $pkg_version${NC}"
+  fi
+  
+  # Check if package is already in additional_packages
+  local existing_count
+  existing_count=$(yq '.additional_packages | length' "$CONFIG_FILE" 2>/dev/null || echo "0")
+  
+  local found=false
+  local found_idx=-1
+  
+  for ((i=0; i<existing_count; i++)); do
+    local check_type
+    check_type=$(yq ".additional_packages[$i] | type" "$CONFIG_FILE")
+    
+    if [ "$check_type" = "!!str" ]; then
+      local check_name
+      check_name=$(yq ".additional_packages[$i]" "$CONFIG_FILE")
+      if [ "$check_name" = "$pkg_name" ]; then
+        found=true
+        found_idx=$i
+        break
+      fi
+    else
+      local check_name
+      check_name=$(yq ".additional_packages[$i].name" "$CONFIG_FILE" 2>/dev/null || echo "")
+      if [ "$check_name" = "$pkg_name" ]; then
+        found=true
+        found_idx=$i
+        break
+      fi
+    fi
+  done
+  
+  if [ "$found" = true ]; then
+    # Update existing entry
+    yq -i ".additional_packages[$found_idx] = {\"name\": \"$pkg_name\", \"version\": \"$pkg_version\"}" "$CONFIG_FILE"
+    echo -e "${GREEN}✓${NC} Updated pin for '$pkg_name' to version $pkg_version"
+  else
+    # Add new entry
+    yq -i ".additional_packages += [{\"name\": \"$pkg_name\", \"version\": \"$pkg_version\"}]" "$CONFIG_FILE"
+    echo -e "${GREEN}✓${NC} Pinned '$pkg_name' to version $pkg_version"
+  fi
+  
+  echo ""
+  echo "Run 'dcli sync' to apply this version constraint."
+}
+
+# Unpin a package (remove version constraint)
+cmd_unpin() {
+  local pkg_name="$1"
+  
+  if [ -z "$pkg_name" ]; then
+    echo -e "${RED}Error: Package name required${NC}" >&2
+    echo "Usage: dcli unpin <package>" >&2
+    exit 1
+  fi
+  
+  check_yq
+  
+  # Find and remove from additional_packages
+  local existing_count
+  existing_count=$(yq '.additional_packages | length' "$CONFIG_FILE" 2>/dev/null || echo "0")
+  
+  local found=false
+  local found_idx=-1
+  
+  for ((i=0; i<existing_count; i++)); do
+    local check_type
+    check_type=$(yq ".additional_packages[$i] | type" "$CONFIG_FILE")
+    
+    local check_name=""
+    if [ "$check_type" = "!!str" ]; then
+      check_name=$(yq ".additional_packages[$i]" "$CONFIG_FILE")
+    else
+      check_name=$(yq ".additional_packages[$i].name" "$CONFIG_FILE" 2>/dev/null || echo "")
+    fi
+    
+    if [ "$check_name" = "$pkg_name" ]; then
+      found=true
+      found_idx=$i
+      break
+    fi
+  done
+  
+  if [ "$found" = false ]; then
+    echo -e "${YELLOW}Package '$pkg_name' is not in additional_packages${NC}"
+    exit 0
+  fi
+  
+  # Remove the package
+  yq -i "del(.additional_packages[$found_idx])" "$CONFIG_FILE"
+  echo -e "${GREEN}✓${NC} Removed '$pkg_name' from additional_packages"
+  echo ""
+  echo "Run 'dcli sync --prune' to remove the package if not needed by other sources."
+}
+
+# Query available versions for a package
+cmd_versions() {
+  local pkg_name="$1"
+  
+  if [ -z "$pkg_name" ]; then
+    echo -e "${RED}Error: Package name required${NC}" >&2
+    echo "Usage: dcli versions <package>" >&2
+    exit 1
+  fi
+  
+  echo -e "${BLUE}Version information for '$pkg_name':${NC}"
+  echo ""
+  
+  # Installed version
+  local installed_version
+  installed_version=$(get_package_version "$pkg_name")
+  if [ -n "$installed_version" ]; then
+    echo -e "  ${GREEN}Installed:${NC} $installed_version"
+  else
+    echo -e "  ${YELLOW}Not installed${NC}"
+  fi
+  
+  # Available version in repos
+  local repo_version
+  repo_version=$(get_repo_version "$pkg_name")
+  if [ -n "$repo_version" ]; then
+    echo -e "  ${BLUE}Available:${NC} $repo_version"
+  else
+    echo -e "  ${YELLOW}Not found in repositories${NC}"
+  fi
+  
+  # Check if rolling package
+  if is_rolling_package "$pkg_name"; then
+    echo -e "  ${YELLOW}Note:${NC} This is a -git package (rolling release)"
+    echo "        Version pinning not recommended for -git packages"
+  fi
+  
+  # Check local cache
+  echo ""
+  echo -e "${BLUE}Versions in local cache:${NC}"
+  local cache_found=false
+  for pkg_file in /var/cache/pacman/pkg/${pkg_name}-*.pkg.tar.zst; do
+    if [ -f "$pkg_file" ]; then
+      local basename
+      basename=$(basename "$pkg_file")
+      local version_str
+      version_str=$(echo "$basename" | sed "s/^${pkg_name}-//;s/-$(uname -m)\.pkg\.tar\.zst$//")
+      echo "  • $version_str"
+      cache_found=true
+    fi
+  done
+  if [ "$cache_found" = false ]; then
+    echo "  (none)"
+  fi
+}
+
+# Show packages that don't match version constraints
+cmd_outdated() {
+  echo -e "${BLUE}Checking for packages with version mismatches...${NC}"
+  echo ""
+  
+  local has_issues=false
+  
+  # Get all declared packages with versions
+  while IFS='|' read -r pkg_name pkg_version constraint_type; do
+    # Skip if no constraint
+    if [ "$constraint_type" = "latest" ] || [ -z "$pkg_version" ]; then
+      continue
+    fi
+    
+    # Get installed version
+    local installed_version
+    installed_version=$(get_package_version "$pkg_name")
+    
+    if [ -z "$installed_version" ]; then
+      echo -e "${YELLOW}✗${NC} $pkg_name: ${RED}not installed${NC} (constraint: $constraint_type $pkg_version)"
+      has_issues=true
+      continue
+    fi
+    
+    # Check constraint
+    local satisfies=false
+    case "$constraint_type" in
+      "exact")
+        if [ "$installed_version" = "$pkg_version" ]; then
+          satisfies=true
+        fi
+        ;;
+      "minimum")
+        compare_versions "$installed_version" "$pkg_version"
+        local cmp=$?
+        if [ $cmp -eq 0 ] || [ $cmp -eq 1 ]; then
+          satisfies=true
+        fi
+        ;;
+      "maximum")
+        compare_versions "$installed_version" "$pkg_version"
+        local cmp=$?
+        if [ $cmp -eq 2 ]; then
+          satisfies=true
+        fi
+        ;;
+    esac
+    
+    if [ "$satisfies" = false ]; then
+      local op=""
+      case "$constraint_type" in
+        "exact") op="=" ;;
+        "minimum") op=">=" ;;
+        "maximum") op="<" ;;
+      esac
+      
+      echo -e "${YELLOW}✗${NC} $pkg_name: ${YELLOW}$installed_version${NC} (constraint: $op$pkg_version)"
+      has_issues=true
+    fi
+  done < <(get_declared_packages_with_versions)
+  
+  if [ "$has_issues" = false ]; then
+    echo -e "${GREEN}✓${NC} All packages satisfy their version constraints"
+  else
+    echo ""
+    echo "Run 'dcli sync' to fix version mismatches."
+  fi
+}
 case "${1:-}" in
   help|--help|-h)
     print_help
@@ -1504,17 +2179,8 @@ case "${1:-}" in
     cmd_init "$@"
     exit 0
     ;;
-  self-update)
-    cmd_self_update
-    exit 0
-    ;;
   update)
-    aur_helper=$(get_aur_helper)
-    if [ -z "$aur_helper" ]; then
-      echo -e "${RED}Error: No AUR helper found (paru or yay required)${NC}" >&2
-      exit 1
-    fi
-    $aur_helper -Syu
+    cmd_update
     ;;
 
   install)
@@ -1569,6 +2235,39 @@ case "${1:-}" in
         exit 1
         ;;
     esac
+    ;;
+
+
+  # Version pinning commands
+  lock)
+    cmd_lock
+    ;;
+  
+  pin)
+    shift
+    cmd_pin "$@"
+    ;;
+  
+  unpin)
+    if [ $# -lt 2 ]; then
+      echo -e "${RED}Error: Please specify a package to unpin${NC}" >&2
+      echo "Usage: dcli unpin <package>" >&2
+      exit 1
+    fi
+    cmd_unpin "$2"
+    ;;
+  
+  versions)
+    if [ $# -lt 2 ]; then
+      echo -e "${RED}Error: Please specify a package${NC}" >&2
+      echo "Usage: dcli versions <package>" >&2
+      exit 1
+    fi
+    cmd_versions "$2"
+    ;;
+  
+  outdated)
+    cmd_outdated
     ;;
 
   status)
