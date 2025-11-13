@@ -56,6 +56,13 @@ Declarative Package Management:
   dcli module enable <name>      - Enable a module
   dcli module disable <name>     - Disable a module
 
+Flatpak Support:
+  Flatpaks can be declared in modules or config.yaml using:
+    - flatpak:com.obsproject.Studio          (prefix format)
+    - name: com.spotify.Client               (object format)
+      type: flatpak
+  Configure scope in config.yaml: flatpak_scope: user|system
+
 Version Pinning (NixOS-like):
   dcli lock                      - Generate lockfile with current package versions
   dcli pin <pkg> [version]       - Pin package to specific version (current if omitted)
@@ -212,6 +219,101 @@ install_packages() {
   return $?
 }
 
+# ============================================================================
+# Flatpak Utilities
+# ============================================================================
+
+# Get flatpak scope from config (user or system)
+get_flatpak_scope() {
+  check_yq
+  local config
+  config=$(load_config)
+  local scope
+  scope=$(echo "$config" | yq '.flatpak_scope' 2>/dev/null || echo "null")
+
+  if [ "$scope" = "null" ] || [ -z "$scope" ]; then
+    echo "user"
+  else
+    echo "$scope"
+  fi
+}
+
+# Get installed flatpaks
+# Returns list of flatpak IDs (one per line)
+get_installed_flatpaks() {
+  local scope
+  scope=$(get_flatpak_scope)
+
+  if [ "$scope" = "system" ]; then
+    flatpak list --app --columns=application --system 2>/dev/null || true
+  else
+    flatpak list --app --columns=application --user 2>/dev/null || true
+  fi
+}
+
+# Get version of installed flatpak
+get_flatpak_version() {
+  local pkg="$1"
+  local scope
+  scope=$(get_flatpak_scope)
+
+  if [ "$scope" = "system" ]; then
+    flatpak list --app --columns=application,version --system 2>/dev/null | grep "^${pkg}" | awk '{print $2}' || true
+  else
+    flatpak list --app --columns=application,version --user 2>/dev/null | grep "^${pkg}" | awk '{print $2}' || true
+  fi
+}
+
+# Install flatpak packages
+# Usage: install_flatpak_packages package1 package2 ...
+install_flatpak_packages() {
+  local packages=("$@")
+
+  if [ ${#packages[@]} -eq 0 ]; then
+    return 0
+  fi
+
+  local scope
+  scope=$(get_flatpak_scope)
+
+  echo -e "${BLUE}Installing ${#packages[@]} flatpak(s)...${NC}"
+
+  local scope_flag
+  if [ "$scope" = "system" ]; then
+    scope_flag="--system"
+  else
+    scope_flag="--user"
+  fi
+
+  flatpak install -y $scope_flag flathub "${packages[@]}"
+  return $?
+}
+
+# Remove flatpak packages
+# Usage: remove_flatpak_packages package1 package2 ...
+remove_flatpak_packages() {
+  local packages=("$@")
+
+  if [ ${#packages[@]} -eq 0 ]; then
+    return 0
+  fi
+
+  local scope
+  scope=$(get_flatpak_scope)
+
+  echo -e "${BLUE}Removing ${#packages[@]} flatpak(s)...${NC}"
+
+  local scope_flag
+  if [ "$scope" = "system" ]; then
+    scope_flag="--system"
+  else
+    scope_flag="--user"
+  fi
+
+  flatpak uninstall -y $scope_flag "${packages[@]}"
+  return $?
+}
+
 
 # Get installed version of a package
 get_package_version() {
@@ -321,18 +423,38 @@ get_declared_packages_with_versions() {
         # Simple string format
         local pkg_name
         pkg_name=$(yq ".packages[$i]" "$file")
-        echo "${pkg_name}||latest"
+
+        # Check for flatpak: prefix format
+        if [[ "$pkg_name" == flatpak:* ]]; then
+          # Remove flatpak: prefix
+          pkg_name="${pkg_name#flatpak:}"
+          echo "${pkg_name}||latest|flatpak"
+        else
+          # Regular pacman package
+          echo "${pkg_name}||latest|pacman"
+        fi
       else
-        # Object format with name and optional version
+        # Object format with name and optional version/type
         local pkg_name
         local pkg_version
         local constraint_type
+        local package_type
 
         pkg_name=$(yq ".packages[$i].name" "$file" 2>/dev/null || echo "")
         pkg_version=$(yq ".packages[$i].version" "$file" 2>/dev/null || echo "")
+        package_type=$(yq ".packages[$i].type" "$file" 2>/dev/null || echo "")
+
+        # Default to pacman if type not specified
+        if [ -z "$package_type" ] || [ "$package_type" = "null" ]; then
+          package_type="pacman"
+        fi
 
         # Determine constraint type from version string
-        if [ -z "$pkg_version" ] || [ "$pkg_version" = "null" ]; then
+        # For flatpaks, always use latest for now (version pinning not implemented)
+        if [ "$package_type" = "flatpak" ]; then
+          constraint_type="latest"
+          pkg_version=""
+        elif [ -z "$pkg_version" ] || [ "$pkg_version" = "null" ]; then
           constraint_type="latest"
           pkg_version=""
         elif [[ "$pkg_version" == ">="* ]]; then
@@ -345,7 +467,7 @@ get_declared_packages_with_versions() {
           constraint_type="exact"
         fi
 
-        echo "${pkg_name}|${pkg_version}|${constraint_type}"
+        echo "${pkg_name}|${pkg_version}|${constraint_type}|${package_type}"
       fi
     done
   }
@@ -393,16 +515,35 @@ get_declared_packages_with_versions() {
     if [ "$pkg_type" = "!!str" ]; then
       local pkg_name
       pkg_name=$(echo "$config" | yq ".additional_packages[$i]")
-      all_packages+=("${pkg_name}||latest")
+
+      # Check for flatpak: prefix format
+      if [[ "$pkg_name" == flatpak:* ]]; then
+        pkg_name="${pkg_name#flatpak:}"
+        all_packages+=("${pkg_name}||latest|flatpak")
+      else
+        all_packages+=("${pkg_name}||latest|pacman")
+      fi
     else
       local pkg_name
       local pkg_version
       local constraint_type
+      local package_type
 
       pkg_name=$(echo "$config" | yq ".additional_packages[$i].name" 2>/dev/null || echo "")
       pkg_version=$(echo "$config" | yq ".additional_packages[$i].version" 2>/dev/null || echo "")
+      package_type=$(echo "$config" | yq ".additional_packages[$i].type" 2>/dev/null || echo "")
 
-      if [ -z "$pkg_version" ] || [ "$pkg_version" = "null" ]; then
+      # Default to pacman if type not specified
+      if [ -z "$package_type" ] || [ "$package_type" = "null" ]; then
+        package_type="pacman"
+      fi
+
+      # Determine constraint type from version string
+      # For flatpaks, always use latest for now
+      if [ "$package_type" = "flatpak" ]; then
+        constraint_type="latest"
+        pkg_version=""
+      elif [ -z "$pkg_version" ] || [ "$pkg_version" = "null" ]; then
         constraint_type="latest"
         pkg_version=""
       elif [[ "$pkg_version" == ">="* ]]; then
@@ -415,7 +556,7 @@ get_declared_packages_with_versions() {
         constraint_type="exact"
       fi
 
-      all_packages+=("${pkg_name}|${pkg_version}|${constraint_type}")
+      all_packages+=("${pkg_name}|${pkg_version}|${constraint_type}|${package_type}")
     fi
   done
 
@@ -517,15 +658,34 @@ cmd_sync() {
   local installed_packages
   installed_packages=$(get_installed_packages)
 
-  # Arrays for different actions
+  local installed_flatpaks
+  installed_flatpaks=$(get_installed_flatpaks)
+
+  # Arrays for different actions (pacman)
   local -a to_install=()
   local -a to_downgrade=()
   local -a to_upgrade=()
   local -a to_remove=()
   local -a version_mismatch=()
 
+  # Arrays for flatpak actions
+  local -a flatpak_to_install=()
+  local -a flatpak_to_remove=()
+
   # Process packages with version constraints
-  while IFS='|' read -r pkg_name pkg_version constraint_type; do
+  while IFS='|' read -r pkg_name pkg_version constraint_type pkg_type; do
+    # Handle flatpak packages separately
+    if [ "$pkg_type" = "flatpak" ]; then
+      local installed_flatpak
+      installed_flatpak=$(echo "$installed_flatpaks" | grep "^${pkg_name}$" || true)
+
+      if [ -z "$installed_flatpak" ]; then
+        flatpak_to_install+=("$pkg_name")
+      fi
+      continue
+    fi
+
+    # Handle pacman packages (existing logic)
     local installed_version
     installed_version=$(get_package_version "$pkg_name")
 
@@ -585,16 +745,55 @@ cmd_sync() {
   # Find packages to remove (only if pruning)
   if [ "$prune" = true ]; then
     if [ -f "$STATE_FILE" ]; then
-      local managed_packages
-      managed_packages=$(yq '.packages[]' "$STATE_FILE" 2>/dev/null || true)
+      # Get managed packages with their types
+      local pkg_count
+      pkg_count=$(yq '.packages | length' "$STATE_FILE" 2>/dev/null || echo "0")
 
-      while IFS= read -r pkg; do
-        if ! echo "$declared_packages" | grep -q "^${pkg}$"; then
-          if echo "$installed_packages" | grep -q "^${pkg}$"; then
-            to_remove+=("$pkg")
+      for ((i=0; i<pkg_count; i++)); do
+        local state_pkg_type
+        state_pkg_type=$(yq ".packages[$i] | type" "$STATE_FILE")
+
+        if [ "$state_pkg_type" = "!!str" ]; then
+          # Old format (string) - assume pacman
+          local pkg_name
+          pkg_name=$(yq ".packages[$i]" "$STATE_FILE")
+
+          if ! echo "$declared_packages" | grep -q "^${pkg_name}$"; then
+            if echo "$installed_packages" | grep -q "^${pkg_name}$"; then
+              to_remove+=("$pkg_name")
+            fi
+          fi
+        else
+          # New format (object with type)
+          local pkg_name pkg_type
+          pkg_name=$(yq ".packages[$i].name" "$STATE_FILE" 2>/dev/null || echo "")
+          pkg_type=$(yq ".packages[$i].type" "$STATE_FILE" 2>/dev/null || echo "pacman")
+
+          if [ "$pkg_type" = "flatpak" ]; then
+            # Check if flatpak is in declared packages
+            local is_declared=false
+            while IFS='|' read -r decl_name decl_ver decl_const decl_type; do
+              if [ "$decl_name" = "$pkg_name" ] && [ "$decl_type" = "flatpak" ]; then
+                is_declared=true
+                break
+              fi
+            done < <(get_declared_packages_with_versions)
+
+            if [ "$is_declared" = false ]; then
+              if echo "$installed_flatpaks" | grep -q "^${pkg_name}$"; then
+                flatpak_to_remove+=("$pkg_name")
+              fi
+            fi
+          else
+            # Pacman package
+            if ! echo "$declared_packages" | grep -q "^${pkg_name}$"; then
+              if echo "$installed_packages" | grep -q "^${pkg_name}$"; then
+                to_remove+=("$pkg_name")
+              fi
+            fi
           fi
         fi
-      done <<< "$managed_packages"
+      done
     fi
   fi
 
@@ -604,6 +803,7 @@ cmd_sync() {
   [ ${#to_install[@]} -gt 0 ] && echo -e "${GREEN}Packages to install: ${#to_install[@]}${NC}"
   [ ${#to_upgrade[@]} -gt 0 ] && echo -e "${BLUE}Packages to upgrade: ${#to_upgrade[@]}${NC}"
   [ ${#to_downgrade[@]} -gt 0 ] && echo -e "${YELLOW}Packages to downgrade: ${#to_downgrade[@]}${NC}"
+  [ ${#flatpak_to_install[@]} -gt 0 ] && echo -e "${GREEN}Flatpaks to install: ${#flatpak_to_install[@]}${NC}"
 
   # Show package lists
   if [ ${#to_install[@]} -gt 0 ]; then
@@ -627,13 +827,25 @@ cmd_sync() {
     done
   fi
 
+  if [ ${#flatpak_to_install[@]} -gt 0 ]; then
+    echo ""
+    echo -e "${GREEN}Flatpaks to install:${NC}"
+    printf '  %s\n' "${flatpak_to_install[@]}"
+  fi
+
   if [ ${#to_remove[@]} -gt 0 ]; then
     echo ""
     echo -e "${YELLOW}Packages to remove:${NC}"
     printf '  %s\n' "${to_remove[@]}"
   fi
 
-  if [ ${#to_remove[@]} -eq 0 ] && [ "$prune" = true ]; then
+  if [ ${#flatpak_to_remove[@]} -gt 0 ]; then
+    echo ""
+    echo -e "${YELLOW}Flatpaks to remove:${NC}"
+    printf '  %s\n' "${flatpak_to_remove[@]}"
+  fi
+
+  if [ ${#to_remove[@]} -eq 0 ] && [ ${#flatpak_to_remove[@]} -eq 0 ] && [ "$prune" = true ]; then
     echo -e "${GREEN}No packages to remove${NC}"
   fi
   # Exit if dry run
@@ -660,7 +872,7 @@ cmd_sync() {
   fi
 
   # Exit if nothing to do
-  if [ ${#to_install[@]} -eq 0 ] && [ ${#to_downgrade[@]} -eq 0 ] && [ ${#to_upgrade[@]} -eq 0 ] && [ ${#to_remove[@]} -eq 0 ] && [ "$need_hooks" = false ]; then
+  if [ ${#to_install[@]} -eq 0 ] && [ ${#to_downgrade[@]} -eq 0 ] && [ ${#to_upgrade[@]} -eq 0 ] && [ ${#to_remove[@]} -eq 0 ] && [ ${#flatpak_to_install[@]} -eq 0 ] && [ ${#flatpak_to_remove[@]} -eq 0 ] && [ "$need_hooks" = false ]; then
     echo ""
     echo -e "${GREEN}System is already in sync!${NC}"
 
@@ -804,6 +1016,15 @@ cmd_sync() {
     fi
   fi
 
+  # Install flatpaks
+  if [ ${#flatpak_to_install[@]} -gt 0 ]; then
+    echo ""
+    if ! install_flatpak_packages "${flatpak_to_install[@]}"; then
+      echo -e "${RED}Error: Failed to install flatpaks${NC}" >&2
+      exit 1
+    fi
+  fi
+
   # Remove packages
   if [ ${#to_remove[@]} -gt 0 ]; then
     echo ""
@@ -813,6 +1034,15 @@ cmd_sync() {
       exit 1
     fi
     echo -e "${GREEN}Packages removed successfully${NC}"
+  fi
+
+  # Remove flatpaks
+  if [ ${#flatpak_to_remove[@]} -gt 0 ]; then
+    echo ""
+    if ! remove_flatpak_packages "${flatpak_to_remove[@]}"; then
+      echo -e "${RED}Error: Failed to remove flatpaks${NC}" >&2
+      exit 1
+    fi
   fi
 
   # Run post-install hooks
@@ -846,23 +1076,35 @@ cmd_sync() {
     done <<< "$enabled_modules"
   fi
 
-  # Update state file with versions
+  # Update state file with versions and types
   mkdir -p "$STATE_DIR"
   {
     echo "# Auto-generated state file - tracks dcli-managed packages"
     echo "# Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo ""
     echo "packages:"
-    echo "$declared_packages" | while read -r pkg; do
-      local ver
-      ver=$(get_package_version "$pkg")
-      if [ -n "$ver" ]; then
-        echo "  - name: $pkg"
-        echo "    version: \"$ver\""
+
+    # Process all declared packages with their types
+    while IFS='|' read -r pkg_name pkg_version constraint_type pkg_type; do
+      if [ "$pkg_type" = "flatpak" ]; then
+        local flatpak_ver
+        flatpak_ver=$(get_flatpak_version "$pkg_name")
+        echo "  - name: $pkg_name"
+        if [ -n "$flatpak_ver" ]; then
+          echo "    version: \"$flatpak_ver\""
+        fi
+        echo "    type: flatpak"
       else
-        echo "  - $pkg"
+        # Pacman package
+        local ver
+        ver=$(get_package_version "$pkg_name")
+        echo "  - name: $pkg_name"
+        if [ -n "$ver" ]; then
+          echo "    version: \"$ver\""
+        fi
+        echo "    type: pacman"
       fi
-    done
+    done < <(get_declared_packages_with_versions)
   } > "$STATE_FILE"
 
   echo ""
@@ -1184,6 +1426,9 @@ additional_packages: []
 
 # Automatically remove unmanaged packages during sync
 auto_prune: false
+
+# Flatpak installation scope: "user" (default) or "system"
+flatpak_scope: user
 EOF
 
   echo -e "${GREEN}✓${NC} Created config.yaml"
@@ -1307,6 +1552,9 @@ additional_packages: []
 
 # Automatically remove unmanaged packages during sync
 auto_prune: false
+
+# Flatpak installation scope: "user" (default) or "system"
+flatpak_scope: user
 EOF
 
   echo -e "${GREEN}✓${NC} Created config.yaml with hostname: $hostname"

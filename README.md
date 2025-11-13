@@ -5,6 +5,7 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS.
 ## Features
 
 - **Declarative Package Management**: Define your packages in YAML files and sync your system to match
+- **Flatpak Support**: Seamlessly manage flatpak applications alongside pacman packages
 - **Version Pinning (NixOS-Inspired)**: Pin packages to specific versions for reproducibility
 - **Lockfile Generation**: Generate lockfiles like NixOS flake.lock to track exact package versions  
 - **Smart System Updates**: `dcli update` respects version constraints automatically
@@ -369,6 +370,159 @@ post_install_hook: scripts/my-setup.sh
 
 The hook script receives sudo privileges and runs from the arch-config directory.
 
+**Hook Execution Tracking**: Post-install hooks are tracked with SHA256 hashes to ensure they run only once. If you modify a hook script, it will automatically re-run on the next sync. This prevents unnecessary re-execution while ensuring updates are applied.
+
+## Flatpak Support
+
+dcli seamlessly integrates flatpak package management alongside traditional pacman/AUR packages.
+
+### Setup
+
+Ensure flatpak is installed and Flathub is configured:
+
+```bash
+sudo pacman -S flatpak
+flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+```
+
+### Configuration
+
+Configure the installation scope in `~/.config/arch-config/config.yaml`:
+
+```yaml
+# Flatpak installation scope: "user" (default) or "system"
+flatpak_scope: user
+```
+
+- **`user`**: Flatpaks installed per-user in `~/.local/share/flatpak/` (default, no sudo required)
+- **`system`**: Flatpaks installed system-wide in `/var/lib/flatpak/` (requires sudo)
+
+### Package Declaration
+
+Flatpaks can be declared in modules or config.yaml using two formats:
+
+#### Prefix Format (Simple)
+
+```yaml
+packages:
+  - steam                           # Regular pacman package
+  - flatpak:com.spotify.Client     # Flatpak using prefix
+  - flatpak:com.obsproject.Studio  # Another flatpak
+  - discord                         # Regular pacman package
+```
+
+#### Object Format (Explicit)
+
+```yaml
+packages:
+  - steam                           # Regular pacman package
+  - name: com.spotify.Client        # Flatpak using object format
+    type: flatpak
+  - name: org.videolan.VLC
+    type: flatpak
+  - discord                         # Regular pacman package
+```
+
+Both formats work identically - choose whichever you prefer!
+
+### Example Module with Flatpaks
+
+Create `~/.config/arch-config/packages/modules/media.yaml`:
+
+```yaml
+description: Media applications (mix of pacman and flatpak)
+
+packages:
+  # Native packages
+  - mpv
+  - ffmpeg
+  
+  # Flatpak applications
+  - flatpak:com.spotify.Client
+  - flatpak:org.videolan.VLC
+  - name: org.kde.kdenlive
+    type: flatpak
+  
+  # More native packages
+  - audacity
+
+conflicts: []
+post_install_hook: ""
+```
+
+### Sync Behavior
+
+Flatpaks integrate seamlessly with `dcli sync`:
+
+```bash
+dcli sync                  # Install missing flatpaks and pacman packages
+dcli sync --dry-run        # Preview flatpak and pacman changes
+dcli sync --prune          # Remove unmanaged flatpaks AND pacman packages
+```
+
+**Example sync output:**
+```
+=== Sync Summary ===
+Packages to install: 3
+Flatpaks to install: 2
+
+Packages to install:
+  steam
+  discord
+  htop
+
+Flatpaks to install:
+  com.spotify.Client
+  org.videolan.VLC
+```
+
+### State Tracking
+
+Flatpaks are tracked in `state/installed.yaml` with their type and version:
+
+```yaml
+packages:
+  - name: steam
+    version: "1.0.0.79-1"
+    type: pacman
+  - name: com.spotify.Client
+    version: "1.2.63.394.g126b0d89"
+    type: flatpak
+  - name: org.videolan.VLC
+    version: "3.0.21"
+    type: flatpak
+```
+
+### Finding Flatpak Package Names
+
+Visit [Flathub](https://flathub.org/) to browse applications. The package name is the **Application ID** (e.g., `com.spotify.Client`).
+
+Or search from the command line:
+```bash
+flatpak search spotify
+```
+
+### Version Pinning
+
+Flatpak version pinning is not currently supported - flatpaks always install the latest available version. This feature may be added in future releases.
+
+### Troubleshooting Flatpaks
+
+**Flatpaks not appearing in application menu:**
+- Logout and login again to refresh XDG_DATA_DIRS
+- Or restart your desktop environment
+
+**Installation fails with "No remote refs found":**
+```bash
+flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+```
+
+**Check installed flatpaks:**
+```bash
+flatpak list --user        # User-installed flatpaks
+flatpak list --system      # System-installed flatpaks
+```
+
 ## Repository Management
 
 dcli includes built-in git commands to make managing your configuration across multiple computers easy - no git knowledge required!
@@ -583,6 +737,45 @@ dcli sync
 
 # Optional: Version control your customizations
 dcli repo init
+```
+
+### Setting up a media workstation with flatpaks
+
+```bash
+# Install dcli
+git clone https://gitlab.com/theblackdon/dcli.git
+cd dcli
+./install.sh
+
+# Initialize and set up flatpak
+dcli init
+sudo pacman -S flatpak
+flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+
+# Create a media module with flatpak apps
+cat > ~/.config/arch-config/packages/modules/media-production.yaml << 'EOF'
+description: Media production tools
+
+packages:
+  # Native packages
+  - ffmpeg
+  - audacity
+  - gimp
+  
+  # Flatpak applications (better sandboxing and updates)
+  - flatpak:com.obsproject.Studio          # OBS Studio
+  - flatpak:org.kde.kdenlive                # Video editor
+  - flatpak:com.spotify.Client              # Music streaming
+  - name: org.blender.Blender               # 3D modeling
+    type: flatpak
+
+conflicts: []
+post_install_hook: ""
+EOF
+
+# Enable and sync
+dcli module enable media-production
+dcli sync
 ```
 
 ### Setting up a new machine (from scratch)
