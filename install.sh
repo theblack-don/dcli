@@ -12,7 +12,9 @@ NC='\033[0m' # No Color
 
 # Installation paths
 INSTALL_DIR="/usr/local/bin"
+COMPLETION_DIR="/usr/share/zsh/site-functions"
 SCRIPT_NAME="dcli"
+COMPLETION_NAME="_dcli"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo -e "${BLUE}╔════════════════════════════════════════╗${NC}"
@@ -68,6 +70,20 @@ else
   echo -e "${RED}Error: dcli not found in PATH after installation${NC}" >&2
   echo "You may need to restart your terminal or run: hash -r" >&2
   exit 1
+fi
+
+# Install zsh completion
+if [ -f "$SCRIPT_DIR/$COMPLETION_NAME" ]; then
+  echo ""
+  echo -e "${BLUE}Installing zsh completion...${NC}"
+  if sudo mkdir -p "$COMPLETION_DIR" && sudo cp "$SCRIPT_DIR/$COMPLETION_NAME" "$COMPLETION_DIR/$COMPLETION_NAME"; then
+    echo -e "${GREEN}✓${NC} Zsh completion installed to $COMPLETION_DIR"
+    echo -e "${YELLOW}→${NC} You may need to restart your terminal or run: exec zsh"
+  else
+    echo -e "${YELLOW}⚠${NC} Failed to install zsh completion (non-critical)"
+  fi
+else
+  echo -e "${YELLOW}⚠${NC} Zsh completion script not found (skipping)"
 fi
 
 # Check for dependencies
