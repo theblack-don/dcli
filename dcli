@@ -2217,6 +2217,9 @@ cmd_self_update() {
   echo ""
   echo "To see what changed, run:"
   echo "  cd $dcli_repo && git log --oneline $current_commit..$new_commit"
+
+  # Exit immediately to prevent bash from reading the modified script file
+  exit 0
 }
 
 
