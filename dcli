@@ -9,6 +9,7 @@ CONFIG_FILE="${ARCH_CONFIG_DIR}/config.yaml"
 PACKAGES_DIR="${ARCH_CONFIG_DIR}/packages"
 STATE_DIR="${ARCH_CONFIG_DIR}/state"
 STATE_FILE="${STATE_DIR}/installed.yaml"
+HOOKS_STATE_FILE="${STATE_DIR}/hooks-executed.yaml"
 
 # Colors
 RED='\033[0;31m'
@@ -90,6 +91,90 @@ check_yq() {
   fi
 }
 
+
+# ============================================================================
+# Post-Install Hook Tracking Utilities
+# ============================================================================
+
+# Calculate SHA256 hash of a file
+get_file_hash() {
+  local file="$1"
+  if [ -f "$file" ]; then
+    sha256sum "$file" | awk '{print $1}'
+  else
+    echo ""
+  fi
+}
+
+# Check if a hook has been executed (and if script hasn't changed)
+# Returns 0 if hook was executed and script unchanged, 1 otherwise
+check_hook_executed() {
+  local module="$1"
+  local hook_script="$2"
+
+  if [ ! -f "$HOOKS_STATE_FILE" ]; then
+    return 1
+  fi
+
+  check_yq
+
+  local script_path="${ARCH_CONFIG_DIR}/${hook_script}"
+  local current_hash
+  current_hash=$(get_file_hash "$script_path")
+
+  if [ -z "$current_hash" ]; then
+    return 1
+  fi
+
+  # Check if module exists in hooks state
+  local stored_hash
+  stored_hash=$(yq ".hooks[] | select(.module == \"$module\") | .script_hash" "$HOOKS_STATE_FILE" 2>/dev/null || echo "")
+
+  if [ -z "$stored_hash" ] || [ "$stored_hash" = "null" ]; then
+    return 1
+  fi
+
+  # Compare hashes
+  if [ "$stored_hash" = "$current_hash" ]; then
+    return 0
+  else
+    return 1
+  fi
+}
+
+# Mark a hook as executed
+mark_hook_executed() {
+  local module="$1"
+  local hook_script="$2"
+
+  check_yq
+
+  local script_path="${ARCH_CONFIG_DIR}/${hook_script}"
+  local script_hash
+  script_hash=$(get_file_hash "$script_path")
+
+  if [ -z "$script_hash" ]; then
+    echo -e "${YELLOW}Warning: Could not hash script file: $script_path${NC}" >&2
+    return 1
+  fi
+
+  local timestamp
+  timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+  # Initialize file if it doesn't exist
+  if [ ! -f "$HOOKS_STATE_FILE" ]; then
+    mkdir -p "$STATE_DIR"
+    echo "# Post-install hooks execution state" > "$HOOKS_STATE_FILE"
+    echo "# Auto-generated - tracks which module hooks have been run" >> "$HOOKS_STATE_FILE"
+    echo "hooks: []" >> "$HOOKS_STATE_FILE"
+  fi
+
+  # Remove existing entry for this module if present
+  yq -i "del(.hooks[] | select(.module == \"$module\"))" "$HOOKS_STATE_FILE"
+
+  # Add new entry
+  yq -i ".hooks += [{\"module\": \"$module\", \"script\": \"$hook_script\", \"script_hash\": \"$script_hash\", \"executed_at\": \"$timestamp\"}]" "$HOOKS_STATE_FILE"
+}
 
 # ============================================================================
 # Version Pinning Utilities
@@ -369,10 +454,14 @@ get_installed_packages() {
 # Create Timeshift backup
 create_backup() {
   echo -e "${BLUE}Creating Timeshift snapshot before sync...${NC}"
-  if ! sudo timeshift --create --comments "dcli sync autobackup" --scripted > /dev/null 2>&1; then
+  echo -e "${BLUE}This may take a moment, please wait...${NC}"
+  echo ""
+  if ! sudo timeshift --create --comments "dcli sync autobackup" --scripted; then
+    echo ""
     echo -e "${YELLOW}Warning: Failed to create Timeshift backup${NC}"
     echo -e "${YELLOW}Continuing anyway...${NC}"
   else
+    echo ""
     echo -e "${GREEN}Backup created successfully${NC}"
   fi
 }
@@ -574,6 +663,26 @@ cmd_sync() {
   if [ ${#to_install[@]} -eq 0 ] && [ ${#to_downgrade[@]} -eq 0 ] && [ ${#to_upgrade[@]} -eq 0 ] && [ ${#to_remove[@]} -eq 0 ] && [ "$need_hooks" = false ]; then
     echo ""
     echo -e "${GREEN}System is already in sync!${NC}"
+
+    # Display enabled modules summary
+    if [ -n "$enabled_modules" ]; then
+      echo ""
+      echo -e "${BLUE}=== Enabled Modules ===${NC}"
+      while IFS= read -r module; do
+        local module_file="${PACKAGES_DIR}/modules/${module}.yaml"
+        if [ -f "$module_file" ]; then
+          local description
+          description=$(yq '.description' "$module_file" 2>/dev/null || echo "")
+          echo -e "  ${GREEN}✓${NC} ${BLUE}${module}${NC}"
+          if [ -n "$description" ] && [ "$description" != "null" ]; then
+            echo -e "    ${description}"
+          fi
+        else
+          echo -e "  ${GREEN}✓${NC} ${BLUE}${module}${NC}"
+        fi
+      done <<< "$enabled_modules"
+    fi
+
     exit 0
   fi
 
@@ -717,12 +826,19 @@ cmd_sync() {
         if [ -n "$post_hook" ] && [ "$post_hook" != "null" ]; then
           local hook_script="${ARCH_CONFIG_DIR}/${post_hook}"
           if [ -f "$hook_script" ]; then
-            echo ""
-            echo -e "${BLUE}Running post-install hook for '${module}'...${NC}"
-            if sudo bash "$hook_script"; then
-              echo -e "${GREEN}Post-install hook completed successfully${NC}"
+            # Check if hook has already been executed
+            if check_hook_executed "$module" "$post_hook"; then
+              echo ""
+              echo -e "${GREEN}✓${NC} Post-install hook for '${module}' already completed"
             else
-              echo -e "${YELLOW}Warning: Post-install hook failed for '${module}'${NC}"
+              echo ""
+              echo -e "${BLUE}Running post-install hook for '${module}'...${NC}"
+              if sudo bash "$hook_script"; then
+                echo -e "${GREEN}Post-install hook completed successfully${NC}"
+                mark_hook_executed "$module" "$post_hook"
+              else
+                echo -e "${YELLOW}Warning: Post-install hook failed for '${module}'${NC}"
+              fi
             fi
           fi
         fi
@@ -751,6 +867,29 @@ cmd_sync() {
 
   echo ""
   echo -e "${GREEN}Sync complete!${NC}"
+
+  # Display enabled modules summary
+  if [ -n "$enabled_modules" ]; then
+    echo ""
+    echo -e "${BLUE}=== Enabled Modules ===${NC}"
+    while IFS= read -r module; do
+      local module_file="${PACKAGES_DIR}/modules/${module}.yaml"
+      if [ -f "$module_file" ]; then
+        local description
+        description=$(yq '.description' "$module_file" 2>/dev/null || echo "")
+        echo -e "  ${GREEN}✓${NC} ${BLUE}${module}${NC}"
+        if [ -n "$description" ] && [ "$description" != "null" ]; then
+          echo -e "    ${description}"
+        fi
+      else
+        echo -e "  ${GREEN}✓${NC} ${BLUE}${module}${NC}"
+      fi
+    done <<< "$enabled_modules"
+  else
+    echo ""
+    echo -e "${YELLOW}No modules currently enabled${NC}"
+    echo "Run 'dcli module list' to see available modules"
+  fi
 }
 cmd_module_list() {
   check_yq
@@ -1210,6 +1349,7 @@ EOF
   cat > "$STATE_DIR/.gitignore" << EOF
 # Auto-generated state files
 installed.yaml
+hooks-executed.yaml
 EOF
 
   echo -e "${GREEN}✓${NC} Created state/.gitignore"
