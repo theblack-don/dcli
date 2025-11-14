@@ -51,6 +51,7 @@ Declarative Package Management:
   dcli sync --prune              - Remove packages not in configuration
   dcli sync --force              - Skip confirmation prompts
   dcli sync --no-backup          - Skip automatic Timeshift backup
+  dcli sync --no-hooks           - Skip post-install hooks for enabled modules
   dcli status                    - Show current configuration and sync status
   dcli validate                  - Validate arch-config structure and modules
 
@@ -620,6 +621,7 @@ cmd_sync() {
   local prune=false
   local force=false
   local no_backup=false
+  local no_hooks=false
 
   # Parse flags
   while [[ $# -gt 0 ]]; do
@@ -638,6 +640,10 @@ cmd_sync() {
         ;;
       --no-backup)
         no_backup=true
+        shift
+        ;;
+      --no-hooks)
+        no_hooks=true
         shift
         ;;
       *)
@@ -1052,7 +1058,10 @@ cmd_sync() {
   fi
 
   # Run post-install hooks
-  if [ -n "$enabled_modules" ]; then
+  if [ "$no_hooks" = true ]; then
+    echo ""
+    echo -e "${YELLOW}Skipping post-install hooks (--no-hooks flag set)${NC}"
+  elif [ -n "$enabled_modules" ]; then
     while IFS= read -r module; do
       local module_file="${PACKAGES_DIR}/modules/${module}.yaml"
       if [ -f "$module_file" ]; then
