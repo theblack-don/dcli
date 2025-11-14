@@ -52,6 +52,7 @@ Declarative Package Management:
   dcli sync --force              - Skip confirmation prompts
   dcli sync --no-backup          - Skip automatic Timeshift backup
   dcli status                    - Show current configuration and sync status
+  dcli validate                  - Validate arch-config structure and modules
 
   dcli module list               - Show all available modules and their status
   dcli module enable <name>      - Enable a module
@@ -2717,6 +2718,261 @@ cmd_outdated() {
     echo "Run 'dcli sync' to fix version mismatches."
   fi
 }
+
+# ============================================================================
+# Validate Command
+# ============================================================================
+
+cmd_validate() {
+  check_yq
+
+  echo -e "${BLUE}=== Validating arch-config Structure ===${NC}"
+  echo ""
+
+  local errors=0
+  local warnings=0
+  local host modules_type rel_path module_name base_name depth has_packages
+  local dir_name potential_conflict non_yaml_files enabled_modules enabled_count module_file
+
+  # 1. Check if arch-config directory exists
+  echo -e "${BLUE}→${NC} Checking arch-config directory..."
+  if [ ! -d "$ARCH_CONFIG_DIR" ]; then
+    echo -e "  ${RED}✗${NC} arch-config directory not found: $ARCH_CONFIG_DIR"
+    echo "    Run 'dcli init' to create it"
+    exit 1
+  fi
+  echo -e "  ${GREEN}✓${NC} Directory exists"
+
+  # 2. Check config.yaml
+  echo -e "${BLUE}→${NC} Checking config.yaml..."
+  if [ ! -f "$CONFIG_FILE" ]; then
+    echo -e "  ${RED}✗${NC} config.yaml not found"
+    ((errors++))
+  else
+    # Validate YAML syntax
+    if ! yq '.' "$CONFIG_FILE" > /dev/null 2>&1; then
+      echo -e "  ${RED}✗${NC} config.yaml has invalid YAML syntax"
+      ((errors++))
+    else
+      echo -e "  ${GREEN}✓${NC} Valid YAML syntax"
+
+      # Check required fields
+      local host
+      host=$(yq '.host' "$CONFIG_FILE" 2>/dev/null || echo "null")
+      if [ "$host" = "null" ] || [ -z "$host" ]; then
+        echo -e "  ${YELLOW}⚠${NC} Missing 'host' field in config.yaml"
+        ((warnings++))
+      else
+        echo -e "  ${GREEN}✓${NC} Host configured: $host"
+      fi
+
+      # Check enabled_modules is an array
+      local modules_type
+      modules_type=$(yq '.enabled_modules | type' "$CONFIG_FILE" 2>/dev/null || echo "null")
+      if [ "$modules_type" = "null" ]; then
+        echo -e "  ${YELLOW}⚠${NC} Missing 'enabled_modules' field"
+        ((warnings++))
+      elif [ "$modules_type" != "!!seq" ]; then
+        echo -e "  ${RED}✗${NC} 'enabled_modules' should be an array"
+        ((errors++))
+      else
+        echo -e "  ${GREEN}✓${NC} enabled_modules is valid array"
+      fi
+    fi
+  fi
+
+  # 3. Check packages directory structure
+  echo -e "${BLUE}→${NC} Checking packages directory structure..."
+  if [ ! -d "$PACKAGES_DIR" ]; then
+    echo -e "  ${RED}✗${NC} packages directory not found"
+    ((errors++))
+  else
+    echo -e "  ${GREEN}✓${NC} packages directory exists"
+
+    # Check for base.yaml
+    if [ -f "$PACKAGES_DIR/base.yaml" ]; then
+      if ! yq '.' "$PACKAGES_DIR/base.yaml" > /dev/null 2>&1; then
+        echo -e "  ${RED}✗${NC} base.yaml has invalid YAML syntax"
+        ((errors++))
+      else
+        echo -e "  ${GREEN}✓${NC} base.yaml is valid"
+      fi
+    else
+      echo -e "  ${YELLOW}⚠${NC} base.yaml not found (optional)"
+      ((warnings++))
+    fi
+
+    # Check hosts directory
+    if [ ! -d "$PACKAGES_DIR/hosts" ]; then
+      echo -e "  ${YELLOW}⚠${NC} hosts directory not found"
+      ((warnings++))
+    else
+      echo -e "  ${GREEN}✓${NC} hosts directory exists"
+    fi
+  fi
+
+  # 4. Check modules directory structure
+  echo -e "${BLUE}→${NC} Checking modules directory..."
+  if [ ! -d "$PACKAGES_DIR/modules" ]; then
+    echo -e "  ${RED}✗${NC} modules directory not found"
+    ((errors++))
+  else
+    echo -e "  ${GREEN}✓${NC} modules directory exists"
+
+    # Track all module names to check for duplicates
+    declare -A module_names
+    declare -A module_paths
+    local module_count=0
+
+    # Find all YAML files in modules (up to 3 levels deep)
+    # Temporarily disable errexit for process substitution
+    set +e
+    while IFS= read -r module_file; do
+      [ -z "$module_file" ] && continue
+      [ ! -f "$module_file" ] && continue
+
+      ((module_count++))
+      rel_path="${module_file#${PACKAGES_DIR}/modules/}"
+      module_name="${rel_path%.yaml}"
+      base_name=$(basename "$module_name")
+
+      # Check YAML syntax
+      if ! yq '.' "$module_file" > /dev/null 2>&1; then
+        echo -e "  ${RED}✗${NC} Invalid YAML syntax: $module_name"
+        ((errors++))
+        continue
+      fi
+
+      # Check for duplicate base names (ambiguous short names)
+      if [ -n "${module_names[$base_name]:-}" ]; then
+        echo -e "  ${RED}✗${NC} Duplicate module base name: '$base_name'"
+        echo -e "      Conflicts between:"
+        echo -e "        - ${module_paths[$base_name]}"
+        echo -e "        - $module_name"
+        echo -e "      Users won't know which one to enable with 'dcli module enable $base_name'"
+        ((errors++))
+      else
+        module_names[$base_name]="$module_name"
+        module_paths[$base_name]="$module_name"
+      fi
+
+      # Check nesting depth (warn if > 2 levels)
+      depth=$(echo "$module_name" | tr -cd '/' | wc -c)
+      if [ "$depth" -gt 1 ]; then
+        echo -e "  ${YELLOW}⚠${NC} Module nested deeper than recommended (max 1 level): $module_name"
+        ((warnings++))
+      fi
+
+      # Check for required fields in module
+      has_packages=$(yq '.packages' "$module_file" 2>/dev/null || echo "null")
+      if [ "$has_packages" = "null" ]; then
+        echo -e "  ${YELLOW}⚠${NC} Module missing 'packages' field: $module_name"
+        ((warnings++))
+      fi
+    done < <(find "$PACKAGES_DIR/modules" -maxdepth 3 -type f -name "*.yaml" 2>/dev/null)
+    set -e
+
+    echo -e "  ${GREEN}✓${NC} Found $module_count module(s)"
+
+    # Check for naming conflicts (file + directory with same name)
+    set +e
+    while IFS= read -r dir_path; do
+      [ -z "$dir_path" ] && continue
+      [ ! -d "$dir_path" ] && continue
+
+      dir_name=$(basename "$dir_path")
+      potential_conflict="$PACKAGES_DIR/modules/${dir_name}.yaml"
+
+      if [ -f "$potential_conflict" ]; then
+        echo -e "  ${RED}✗${NC} Naming conflict: Both '$dir_name.yaml' and '$dir_name/' directory exist"
+        echo -e "      This creates ambiguity - rename one of them"
+        ((errors++))
+      fi
+    done < <(find "$PACKAGES_DIR/modules" -mindepth 1 -maxdepth 2 -type d 2>/dev/null)
+    set -e
+
+    # Check for non-YAML files in modules directory (except directories)
+    non_yaml_files=$(find "$PACKAGES_DIR/modules" -type f ! -name "*.yaml" 2>/dev/null | wc -l)
+    if [ "$non_yaml_files" -gt 0 ]; then
+      echo -e "  ${YELLOW}⚠${NC} Found $non_yaml_files non-YAML file(s) in modules directory:"
+      find "$PACKAGES_DIR/modules" -type f ! -name "*.yaml" 2>/dev/null | while read -r file; do
+        rel="${file#${PACKAGES_DIR}/modules/}"
+        echo -e "      - $rel"
+      done
+      ((warnings++))
+    fi
+  fi
+
+  # 5. Validate enabled modules exist
+  echo -e "${BLUE}→${NC} Checking enabled modules..."
+  if [ -f "$CONFIG_FILE" ]; then
+    enabled_modules=$(yq '.enabled_modules[]?' "$CONFIG_FILE" 2>/dev/null || true)
+
+    if [ -z "$enabled_modules" ]; then
+      echo -e "  ${GREEN}✓${NC} No modules enabled"
+    else
+      enabled_count=0
+      set +e
+      while IFS= read -r module; do
+        [ -z "$module" ] && continue
+        ((enabled_count++))
+
+        module_file="$PACKAGES_DIR/modules/${module}.yaml"
+        if [ ! -f "$module_file" ]; then
+          echo -e "  ${RED}✗${NC} Enabled module not found: $module"
+          echo -e "      Expected: $module_file"
+          ((errors++))
+        fi
+      done <<< "$enabled_modules"
+      set -e
+
+      echo -e "  ${GREEN}✓${NC} All $enabled_count enabled module(s) exist"
+    fi
+  fi
+
+  # 6. Check state directory
+  echo -e "${BLUE}→${NC} Checking state directory..."
+  if [ ! -d "$STATE_DIR" ]; then
+    echo -e "  ${YELLOW}⚠${NC} state directory not found (will be created on first sync)"
+    ((warnings++))
+  else
+    echo -e "  ${GREEN}✓${NC} state directory exists"
+
+    # Check .gitignore exists
+    if [ ! -f "$STATE_DIR/.gitignore" ]; then
+      echo -e "  ${YELLOW}⚠${NC} state/.gitignore not found (state files may be committed to git)"
+      ((warnings++))
+    fi
+  fi
+
+  # Summary
+  echo ""
+  echo -e "${BLUE}=== Validation Summary ===${NC}"
+  echo ""
+
+  if [ "$errors" -eq 0 ] && [ "$warnings" -eq 0 ]; then
+    echo -e "${GREEN}✓ Configuration is valid!${NC}"
+    echo ""
+    echo "No errors or warnings found."
+    exit 0
+  elif [ "$errors" -eq 0 ]; then
+    echo -e "${YELLOW}⚠ Configuration is valid with warnings${NC}"
+    echo ""
+    echo "Warnings: $warnings"
+    echo ""
+    echo "Your configuration will work, but you may want to address the warnings above."
+    exit 0
+  else
+    echo -e "${RED}✗ Configuration has errors${NC}"
+    echo ""
+    echo "Errors: $errors"
+    echo "Warnings: $warnings"
+    echo ""
+    echo "Please fix the errors above before running 'dcli sync'."
+    exit 1
+  fi
+}
+
 case "${1:-}" in
   help|--help|-h)
     print_help
@@ -2820,6 +3076,10 @@ case "${1:-}" in
 
   status)
     cmd_status
+    ;;
+
+  validate)
+    cmd_validate
     ;;
 
   repo)
