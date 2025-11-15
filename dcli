@@ -54,6 +54,7 @@ Declarative Package Management:
   dcli sync --no-hooks           - Skip post-install hooks for enabled modules
   dcli status                    - Show current configuration and sync status
   dcli validate                  - Validate arch-config structure and modules
+  dcli validate --check-packages - Also check if packages exist in repos (slower)
 
   dcli module list               - Show all available modules and their status
   dcli module enable <name>      - Enable a module
@@ -328,6 +329,71 @@ get_package_version() {
 get_repo_version() {
   local pkg="$1"
   pacman -Si "$pkg" 2>/dev/null | grep "^Version" | awk '{print $3}'
+}
+
+# Check if a package exists in official repos or AUR
+# Returns 0 if package exists, 1 if not found
+check_package_exists() {
+  local pkg="$1"
+
+  # Check official repos first (fastest)
+  if pacman -Si "$pkg" &>/dev/null; then
+    return 0
+  fi
+
+  # Check AUR using available helper with timeout to prevent hangs
+  local aur_helper
+  aur_helper=$(get_aur_helper)
+
+  if [ "$aur_helper" = "paru" ]; then
+    if timeout 5 paru -Si "$pkg" &>/dev/null; then
+      return 0
+    fi
+  elif [ "$aur_helper" = "yay" ]; then
+    if timeout 5 yay -Si "$pkg" &>/dev/null; then
+      return 0
+    fi
+  fi
+
+  return 1
+}
+
+# Batch check if packages exist (more efficient for validation)
+# Takes package names as arguments, prints invalid ones to stdout
+check_packages_batch() {
+  local packages=("$@")
+  local aur_helper
+  aur_helper=$(get_aur_helper)
+
+  # First, check all packages against official repos (fast)
+  local -A repo_packages
+  for pkg in "${packages[@]}"; do
+    if pacman -Si "$pkg" &>/dev/null 2>&1; then
+      repo_packages[$pkg]=1
+    fi
+  done
+
+  # For packages not in repos, check if they're likely AUR packages
+  # by attempting a search (faster than individual -Si queries)
+  local remaining_packages=()
+  for pkg in "${packages[@]}"; do
+    if [ -z "${repo_packages[$pkg]:-}" ]; then
+      remaining_packages+=("$pkg")
+    fi
+  done
+
+  # Check remaining packages in AUR
+  if [ ${#remaining_packages[@]} -gt 0 ] && [ -n "$aur_helper" ]; then
+    for pkg in "${remaining_packages[@]}"; do
+      # Use timeout to prevent hangs
+      if ! timeout 5 $aur_helper -Si "$pkg" &>/dev/null; then
+        echo "$pkg"
+      fi
+    done
+  elif [ ${#remaining_packages[@]} -gt 0 ]; then
+    # No AUR helper, assume all remaining are invalid
+    printf '%s\n' "${remaining_packages[@]}"
+  fi
 }
 
 # Check if package is a -git package (rolling release)
@@ -1305,6 +1371,183 @@ cmd_module_list() {
 }
 
 # Module enable command
+# Interactive module enable
+cmd_module_enable_interactive() {
+  check_yq
+
+  local config
+  config=$(load_config)
+
+  local enabled_modules
+  enabled_modules=$(echo "$config" | yq '.enabled_modules[]' 2>/dev/null || echo "")
+
+  # Collect disabled modules
+  local -a disabled_modules=()
+  local -a module_names=()
+
+  while IFS= read -r module_file; do
+    [ -z "$module_file" ] && continue
+    [ ! -f "$module_file" ] && continue
+
+    local rel_path="${module_file#${PACKAGES_DIR}/modules/}"
+    local module_name="${rel_path%.yaml}"
+
+    # Only show disabled modules
+    if ! echo "$enabled_modules" | grep -q "^${module_name}$"; then
+      module_names+=("$module_name")
+
+      local description
+      description=$(yq '.description' "$module_file" 2>/dev/null || echo "")
+      if [ -z "$description" ] || [ "$description" = "null" ]; then
+        description="No description"
+      fi
+      disabled_modules+=("$description")
+    fi
+  done < <(find "${PACKAGES_DIR}/modules" -maxdepth 3 -type f -name "*.yaml" 2>/dev/null | sort)
+
+  if [ ${#module_names[@]} -eq 0 ]; then
+    echo -e "${YELLOW}All modules are already enabled${NC}"
+    exit 0
+  fi
+
+  echo -e "${BLUE}=== Select Modules to Enable ===${NC}"
+  echo ""
+  echo "Enter the numbers of modules to enable (comma or space separated):"
+  echo ""
+
+  local i=1
+  for idx in "${!module_names[@]}"; do
+    echo -e "  ${CYAN}${i})${NC} ${module_names[$idx]}"
+    echo -e "     ${disabled_modules[$idx]}"
+    echo ""
+    ((i++))
+  done
+
+  read -p "Selection (or 'q' to quit): " selection
+
+  if [ "$selection" = "q" ] || [ -z "$selection" ]; then
+    echo -e "${YELLOW}Cancelled${NC}"
+    exit 0
+  fi
+
+  # Parse selection (handle comma and space separated)
+  selection="${selection//,/ }"
+  local -a selected_numbers=($selection)
+
+  local enabled_count=0
+  for num in "${selected_numbers[@]}"; do
+    # Validate number
+    if ! [[ "$num" =~ ^[0-9]+$ ]]; then
+      echo -e "${RED}Invalid selection: $num${NC}" >&2
+      continue
+    fi
+
+    local idx=$((num - 1))
+    if [ $idx -lt 0 ] || [ $idx -ge ${#module_names[@]} ]; then
+      echo -e "${RED}Invalid selection: $num${NC}" >&2
+      continue
+    fi
+
+    local module_to_enable="${module_names[$idx]}"
+    echo ""
+    cmd_module_enable "$module_to_enable"
+    ((enabled_count++))
+  done
+
+  if [ $enabled_count -gt 0 ]; then
+    echo ""
+    echo -e "${GREEN}Enabled $enabled_count module(s)${NC}"
+    echo "Run 'dcli sync' to install packages"
+  fi
+}
+
+# Interactive module disable
+cmd_module_disable_interactive() {
+  check_yq
+
+  local config
+  config=$(load_config)
+
+  local enabled_modules
+  enabled_modules=$(echo "$config" | yq '.enabled_modules[]' 2>/dev/null || echo "")
+
+  if [ -z "$enabled_modules" ]; then
+    echo -e "${YELLOW}No modules are currently enabled${NC}"
+    exit 0
+  fi
+
+  # Collect enabled modules
+  local -a module_names=()
+  local -a module_descriptions=()
+
+  while IFS= read -r module_name; do
+    [ -z "$module_name" ] && continue
+    module_names+=("$module_name")
+
+    local module_file="${PACKAGES_DIR}/modules/${module_name}.yaml"
+    local description
+    if [ -f "$module_file" ]; then
+      description=$(yq '.description' "$module_file" 2>/dev/null || echo "")
+      if [ -z "$description" ] || [ "$description" = "null" ]; then
+        description="No description"
+      fi
+    else
+      description="Module file not found"
+    fi
+    module_descriptions+=("$description")
+  done <<< "$enabled_modules"
+
+  echo -e "${BLUE}=== Select Modules to Disable ===${NC}"
+  echo ""
+  echo "Enter the numbers of modules to disable (comma or space separated):"
+  echo ""
+
+  local i=1
+  for idx in "${!module_names[@]}"; do
+    echo -e "  ${CYAN}${i})${NC} ${module_names[$idx]}"
+    echo -e "     ${module_descriptions[$idx]}"
+    echo ""
+    ((i++))
+  done
+
+  read -p "Selection (or 'q' to quit): " selection
+
+  if [ "$selection" = "q" ] || [ -z "$selection" ]; then
+    echo -e "${YELLOW}Cancelled${NC}"
+    exit 0
+  fi
+
+  # Parse selection (handle comma and space separated)
+  selection="${selection//,/ }"
+  local -a selected_numbers=($selection)
+
+  local disabled_count=0
+  for num in "${selected_numbers[@]}"; do
+    # Validate number
+    if ! [[ "$num" =~ ^[0-9]+$ ]]; then
+      echo -e "${RED}Invalid selection: $num${NC}" >&2
+      continue
+    fi
+
+    local idx=$((num - 1))
+    if [ $idx -lt 0 ] || [ $idx -ge ${#module_names[@]} ]; then
+      echo -e "${RED}Invalid selection: $num${NC}" >&2
+      continue
+    fi
+
+    local module_to_disable="${module_names[$idx]}"
+    echo ""
+    cmd_module_disable "$module_to_disable"
+    ((disabled_count++))
+  done
+
+  if [ $disabled_count -gt 0 ]; then
+    echo ""
+    echo -e "${GREEN}Disabled $disabled_count module(s)${NC}"
+    echo "Run 'dcli sync --prune' to remove packages"
+  fi
+}
+
 cmd_module_enable() {
   check_yq
 
@@ -2386,8 +2629,39 @@ cmd_update() {
     exit 1
   fi
 
+  # Parse flags
+  local no_backup=false
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --no-backup)
+        no_backup=true
+        shift
+        ;;
+      *)
+        shift
+        ;;
+    esac
+  done
+
   echo ""
   echo -e "${BLUE}=== System Update ===${NC}"
+
+  # Create backup unless --no-backup
+  if [ "$no_backup" = false ]; then
+    echo -e "${BLUE}Creating Timeshift snapshot before update...${NC}"
+    echo -e "${BLUE}This may take a moment, please wait...${NC}"
+    echo ""
+    if ! sudo timeshift --create --comments "dcli update autobackup" --scripted; then
+      echo ""
+      echo -e "${YELLOW}Warning: Failed to create Timeshift backup${NC}"
+      echo -e "${YELLOW}Continuing anyway...${NC}"
+    else
+      echo ""
+      echo -e "${GREEN}Backup created successfully${NC}"
+    fi
+    echo ""
+  fi
+
   echo -e "${BLUE}Checking for version constraints...${NC}"
 
   # Collect packages with exact version pins or maximum constraints
@@ -2735,6 +3009,22 @@ cmd_outdated() {
 cmd_validate() {
   check_yq
 
+  local check_packages=false
+
+  # Parse flags
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --check-packages)
+        check_packages=true
+        shift
+        ;;
+      *)
+        echo -e "${RED}Error: Unknown option: $1${NC}" >&2
+        exit 1
+        ;;
+    esac
+  done
+
   echo -e "${BLUE}=== Validating arch-config Structure ===${NC}"
   echo ""
 
@@ -2954,6 +3244,58 @@ cmd_validate() {
     fi
   fi
 
+  # 7. Validate package existence (optional, only with --check-packages flag)
+  if [ "$check_packages" = true ]; then
+    echo -e "${BLUE}→${NC} Checking if packages exist in repositories..."
+
+    local invalid_packages=()
+    local checked_count=0
+    local aur_helper
+    aur_helper=$(get_aur_helper)
+
+    # Only check if we have an AUR helper
+    if [ -z "$aur_helper" ]; then
+      echo -e "  ${YELLOW}⚠${NC} No AUR helper (paru/yay) found - skipping package validation"
+      echo -e "      Install paru or yay to enable package existence checking"
+      ((warnings++))
+    else
+      # Get all declared packages (pacman only, skip flatpaks)
+      local packages_to_check=()
+      while IFS='|' read -r pkg_name pkg_version constraint_type pkg_type; do
+        [ -z "$pkg_name" ] && continue
+        [ "$pkg_type" = "flatpak" ] && continue
+        packages_to_check+=("$pkg_name")
+      done < <(get_declared_packages_with_versions 2>/dev/null || true)
+
+      checked_count=${#packages_to_check[@]}
+
+      if [ "$checked_count" -eq 0 ]; then
+        echo -e "  ${GREEN}✓${NC} No packages to validate"
+      else
+        echo -e "  ${BLUE}ℹ${NC} Checking $checked_count package(s) (this may take a moment)..."
+
+        # Use batch checking for efficiency
+        local invalid_list
+        invalid_list=$(check_packages_batch "${packages_to_check[@]}")
+
+        if [ -n "$invalid_list" ]; then
+          readarray -t invalid_packages <<< "$invalid_list"
+        fi
+
+        if [ ${#invalid_packages[@]} -eq 0 ]; then
+          echo -e "  ${GREEN}✓${NC} All $checked_count package(s) exist in repositories"
+        else
+          echo -e "  ${RED}✗${NC} Found ${#invalid_packages[@]} invalid package name(s):"
+          for invalid_pkg in "${invalid_packages[@]}"; do
+            echo -e "      - $invalid_pkg"
+          done
+          echo -e "  ${BLUE}ℹ${NC} These packages will fail during 'dcli sync'"
+          errors=$((errors + ${#invalid_packages[@]}))
+        fi
+      fi
+    fi
+  fi
+
   # Summary
   echo ""
   echo -e "${BLUE}=== Validation Summary ===${NC}"
@@ -2993,7 +3335,8 @@ case "${1:-}" in
     exit 0
     ;;
   update)
-    cmd_update
+    shift
+    cmd_update "$@"
     ;;
 
   install)
@@ -3028,19 +3371,17 @@ case "${1:-}" in
         ;;
       enable)
         if [ $# -lt 3 ]; then
-          echo "Error: Please specify a module to enable" >&2
-          echo "Usage: dcli module enable <module-name>" >&2
-          exit 1
+          cmd_module_enable_interactive
+        else
+          cmd_module_enable "$3"
         fi
-        cmd_module_enable "$3"
         ;;
       disable)
         if [ $# -lt 3 ]; then
-          echo "Error: Please specify a module to disable" >&2
-          echo "Usage: dcli module disable <module-name>" >&2
-          exit 1
+          cmd_module_disable_interactive
+        else
+          cmd_module_disable "$3"
         fi
-        cmd_module_disable "$3"
         ;;
       *)
         echo "Error: Unknown module command: ${2:-}" >&2
@@ -3088,7 +3429,8 @@ case "${1:-}" in
     ;;
 
   validate)
-    cmd_validate
+    shift
+    cmd_validate "$@"
     ;;
 
   repo)
