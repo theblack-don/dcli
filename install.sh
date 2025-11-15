@@ -17,6 +17,29 @@ SCRIPT_NAME="dcli"
 COMPLETION_NAME="_dcli"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+check_package() {
+	local package="$1"
+
+	case "$package" in
+		go-yq)
+			command -v yq &> /dev/null
+			;;
+		*)
+			command -v "$package" &> /dev/null
+			;;
+	esac
+}
+
+get_aur_helper() {
+	if check_package "paru"; then
+		echo "paru" "https://github.com/morganamilo/paru"
+	elif check_package "yay"; then
+		echo "yay" "https://aur.archlinux.org/yay.git"
+	else
+		echo "paru" "https://github.com/morganamilo/paru"
+	fi
+}
+
 echo -e "${BLUE}╔════════════════════════════════════════╗${NC}"
 echo -e "${BLUE}║  dcli Installation Script             ║${NC}"
 echo -e "${BLUE}╔════════════════════════════════════════╗${NC}"
@@ -90,12 +113,14 @@ fi
 echo ""
 echo -e "${BLUE}Checking dependencies...${NC}"
 
-dependencies=("go-yq" "paru" "timeshift")
+read aur_helper aur_helper_url <<< "$(get_aur_helper)"
+
+dependencies=("go-yq" "$aur_helper" "timeshift")
 missing_deps=()
 installable_deps=()
 
 for dep in "${dependencies[@]}"; do
-  if command -v "$dep" &> /dev/null; then
+  if check_package "$dep"; then
     echo -e "${GREEN}✓${NC} $dep installed"
   else
     echo -e "${YELLOW}⚠${NC} $dep not installed"
@@ -118,9 +143,9 @@ if [ ${#missing_deps[@]} -gt 0 ]; then
       go-yq)
         echo "  • go-yq - Required for YAML parsing (REQUIRED)"
         ;;
-      paru)
-        echo "  • paru - AUR helper (optional, but recommended)"
-        echo "    Install from: https://github.com/morganamilo/paru"
+      "$aur_helper")
+        echo "  • ${aur_helper} - AUR helper (optional, but recommended)"
+        echo "    Install from: ${aur_helper_url}"
         ;;
       timeshift)
         echo "  • timeshift - System backup (optional, for dcli backup commands)"
