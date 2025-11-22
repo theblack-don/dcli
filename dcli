@@ -55,6 +55,8 @@ Declarative Package Management:
   dcli status                    - Show current configuration and sync status
   dcli validate                  - Validate arch-config structure and modules
   dcli validate --check-packages - Also check if packages exist in repos (slower)
+  dcli merge                     - Add unmanaged installed packages to host config
+  dcli merge --dry-run           - Preview packages that would be added
 
   dcli module list               - Show all available modules and their status
   dcli module enable <name>      - Enable a module
@@ -3324,6 +3326,128 @@ cmd_validate() {
   fi
 }
 
+# Merge command - add unmanaged installed packages to host config
+cmd_merge() {
+  check_yq
+
+  local dry_run=false
+
+  # Parse flags
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      -d|--dry-run)
+        dry_run=true
+        shift
+        ;;
+      *)
+        echo -e "${RED}Error: Unknown option: $1${NC}" >&2
+        echo "Usage: dcli merge [--dry-run]" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  echo -e "${BLUE}→${NC} Loading configuration..."
+
+  local config
+  config=$(load_config)
+
+  local hostname
+  hostname=$(echo "$config" | yq '.host')
+
+  local host_file="${PACKAGES_DIR}/hosts/${hostname}.yaml"
+
+  echo -e "${BLUE}→${NC} Scanning installed packages..."
+
+  # Get explicitly installed packages (not dependencies)
+  local installed_packages
+  installed_packages=$(pacman -Qeq)
+
+  local installed_count
+  installed_count=$(echo "$installed_packages" | wc -l)
+
+  echo -e "${BLUE}→${NC} Found ${GREEN}${installed_count}${NC} explicitly installed packages"
+
+  # Get all declared packages from base, host, and modules
+  local declared_packages
+  declared_packages=$(get_declared_packages)
+
+  local declared_count
+  declared_count=$(echo "$declared_packages" | wc -l)
+
+  echo -e "${BLUE}→${NC} Found ${GREEN}${declared_count}${NC} packages declared in config"
+
+  # Find packages not in declared list
+  local -a unmanaged_packages=()
+  while IFS= read -r pkg; do
+    if ! echo "$declared_packages" | grep -qx "$pkg"; then
+      unmanaged_packages+=("$pkg")
+    fi
+  done <<< "$installed_packages"
+
+  if [ ${#unmanaged_packages[@]} -eq 0 ]; then
+    echo ""
+    echo -e "${GREEN}✓${NC} All installed packages are already managed by dcli"
+    exit 0
+  fi
+
+  echo -e "${BLUE}→${NC} Found ${YELLOW}${#unmanaged_packages[@]}${NC} packages not managed by dcli"
+  echo ""
+
+  # Display the unmanaged packages
+  echo -e "${BLUE}=== Unmanaged Packages ===${NC}"
+  echo ""
+  for pkg in "${unmanaged_packages[@]}"; do
+    echo "  $pkg"
+  done
+  echo ""
+
+  # Dry run mode
+  if [ "$dry_run" = true ]; then
+    echo -e "${BLUE}Dry run - no changes made${NC}"
+    echo ""
+    echo "These ${#unmanaged_packages[@]} packages would be added to:"
+    echo "  $host_file"
+    exit 0
+  fi
+
+  # Confirm before modifying
+  echo -e "Add these ${#unmanaged_packages[@]} packages to ${CYAN}${host_file}${NC}?"
+  read -p "[y/N] " -n 1 -r
+  echo
+
+  if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+    echo -e "${YELLOW}Cancelled${NC}"
+    exit 0
+  fi
+
+  # Create host file if it doesn't exist
+  if [ ! -f "$host_file" ]; then
+    echo -e "${BLUE}→${NC} Creating host file: $host_file"
+    mkdir -p "$(dirname "$host_file")"
+    cat > "$host_file" << EOF
+# Host-specific packages for ${hostname}
+description: Packages specific to ${hostname}
+
+packages: []
+EOF
+  fi
+
+  # Add packages to host file
+  echo -e "${BLUE}→${NC} Adding packages to host configuration..."
+
+  for pkg in "${unmanaged_packages[@]}"; do
+    yq -i ".packages += [\"$pkg\"]" "$host_file"
+  done
+
+  echo ""
+  echo -e "${GREEN}✓${NC} Added ${#unmanaged_packages[@]} packages to $host_file"
+  echo ""
+  echo "You can now:"
+  echo -e "  - Review the changes: ${CYAN}cat $host_file${NC}"
+  echo -e "  - Commit the changes: ${CYAN}dcli repo push${NC}"
+}
+
 case "${1:-}" in
   help|--help|-h)
     print_help
@@ -3362,6 +3486,11 @@ case "${1:-}" in
   sync)
     shift
     cmd_sync "$@"
+    ;;
+
+  merge)
+    shift
+    cmd_merge "$@"
     ;;
 
   module)
