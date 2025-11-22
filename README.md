@@ -12,9 +12,10 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS.
 - **Interactive Downgrades**: Safely downgrade packages with local cache and Arch Archive support
 - **Module System**: Organize packages into reusable modules (gaming, development, etc.)
 - **Host-Specific Configurations**: Maintain different package sets per machine
-- **Automatic Backups**: Integrates with Timeshift for automatic snapshots before changes
+- **Automatic Backups**: Integrates with Timeshift for automatic snapshots before changes (skip with `--no-backup`)
 - **Conflict Detection**: Prevents enabling conflicting modules
-- **Post-Install Hooks**: Run scripts after package installation (e.g., udev rules setup)
+- **Post-Install Hooks**: Run scripts after package installation (skip with `--no-hooks`)
+- **Package Merge**: Import existing installed packages into your declarative config with `dcli merge`
 - **Package Management Shortcuts**: Quick wrappers around pacman and paru
 ## Installation
 
@@ -195,6 +196,7 @@ git commit -m "Lock working configuration"
 
 ```bash
 dcli update                    # Update system (respects version constraints)
+dcli update --no-backup        # Update system without Timeshift backup
 dcli <package-name>            # Search for package
 dcli install <package>         # Install package
 dcli remove <package>          # Remove package
@@ -272,12 +274,43 @@ dcli sync --dry-run             # Show what would be installed/removed
 dcli sync --prune               # Also remove packages not in config
 dcli sync --force               # Skip confirmation prompts
 dcli sync --no-backup           # Skip Timeshift backup
+dcli sync --no-hooks            # Skip post-install hooks for enabled modules
+dcli merge                      # Add unmanaged installed packages to host config
+dcli merge --dry-run            # Preview packages that would be added
 ```
 
 #### Check Status
 
 ```bash
 dcli status                     # Show configuration and sync status
+```
+
+#### Merge Unmanaged Packages
+
+The `merge` command helps you transition to declarative package management by adding currently installed packages that aren't in your configuration to your host-specific config file:
+
+```bash
+dcli merge                      # Add unmanaged packages to host config
+dcli merge --dry-run            # Preview what would be added
+```
+
+This is useful when:
+- Setting up dcli on an existing system with many installed packages
+- You've installed packages manually and want to track them declaratively
+- You want to ensure all installed packages are managed by dcli
+
+**Example:**
+```
+$ dcli merge --dry-run
+=== Merge Preview ===
+The following packages would be added to your host config:
+
+  • neovim
+  • ripgrep
+  • fzf
+  • lazygit
+
+Run 'dcli merge' to add these packages.
 ```
 
 ### Timeshift Backup Commands
