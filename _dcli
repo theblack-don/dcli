@@ -37,12 +37,16 @@ _dcli() {
         init)
           _arguments '-bd[Bootstrap from BlackDon'\''s config]'
           ;;
+        update)
+          _arguments \
+            '--no-backup[Skip automatic backup (timeshift/snapper)]'
+          ;;
         sync)
           _arguments \
             '(-d --dry-run)'{-d,--dry-run}'[Preview changes without applying]' \
             '--prune[Remove packages not in configuration]' \
             '--force[Skip confirmation prompts]' \
-            '--no-backup[Skip automatic Timeshift backup]'
+            '--no-backup[Skip automatic backup (timeshift/snapper)]'
           ;;
         module)
           local -a module_commands

@@ -30,6 +30,50 @@ get_aur_helper() {
   fi
 }
 
+# Get configured or detected backup tool (timeshift or snapper)
+get_backup_tool() {
+  local configured_tool=""
+
+  # Check config file for backup_tool setting
+  if [ -f "$CONFIG_FILE" ]; then
+    configured_tool=$(yq '.backup_tool // ""' "$CONFIG_FILE" 2>/dev/null || echo "")
+  fi
+
+  # If configured, verify it's installed and return it
+  if [ -n "$configured_tool" ] && [ "$configured_tool" != "null" ]; then
+    if command -v "$configured_tool" &> /dev/null; then
+      echo "$configured_tool"
+      return
+    else
+      echo -e "${YELLOW}Warning: Configured backup tool '$configured_tool' not found, auto-detecting...${NC}" >&2
+    fi
+  fi
+
+  # Auto-detect: prefer timeshift, fall back to snapper
+  if command -v timeshift &> /dev/null; then
+    echo "timeshift"
+  elif command -v snapper &> /dev/null; then
+    echo "snapper"
+  else
+    echo ""
+  fi
+}
+
+# Get snapper config name from config file (default: root)
+get_snapper_config() {
+  local snapper_config="root"
+
+  if [ -f "$CONFIG_FILE" ]; then
+    local configured
+    configured=$(yq '.snapper_config // ""' "$CONFIG_FILE" 2>/dev/null || echo "")
+    if [ -n "$configured" ] && [ "$configured" != "null" ]; then
+      snapper_config="$configured"
+    fi
+  fi
+
+  echo "$snapper_config"
+}
+
 # Helper function
 print_help() {
   cat << EOF
@@ -41,6 +85,7 @@ Setup:
 
 Package Management:
   dcli update                    - Update system (respects version constraints)
+  dcli update --no-backup        - Update without creating backup first
   dcli <package-name>            - Search for package with AUR helper (paru/yay)
   dcli install <package>         - Install package with pacman (sudo pacman -S)
   dcli remove <package>          - Remove package with pacman (sudo pacman -R)
@@ -50,7 +95,7 @@ Declarative Package Management:
   dcli sync -d, --dry-run        - Preview changes without applying
   dcli sync --prune              - Remove packages not in configuration
   dcli sync --force              - Skip confirmation prompts
-  dcli sync --no-backup          - Skip automatic Timeshift backup
+  dcli sync --no-backup          - Skip automatic backup
   dcli sync --no-hooks           - Skip post-install hooks for enabled modules
   dcli status                    - Show current configuration and sync status
   dcli validate                  - Validate arch-config structure and modules
@@ -76,11 +121,13 @@ Version Pinning (NixOS-like):
   dcli versions <pkg>            - Show version information for a package
   dcli outdated                  - Show packages that don't match version constraints
 
-Timeshift Commands:
-  dcli backup                    - Create snapshot (timeshift --create)
-  dcli backup list               - List snapshots (timeshift --list)
-  dcli restore                   - Restore snapshot interactively (timeshift --restore)
-  dcli restore <snapshot>        - Restore specific snapshot (timeshift --restore --snapshot)
+Backup Commands (timeshift or snapper):
+  dcli backup                    - Create snapshot
+  dcli backup list               - List snapshots
+  dcli restore                   - Restore snapshot interactively
+  dcli restore <snapshot>        - Restore specific snapshot
+  dcli -d <snapshot>             - Delete a snapshot
+  dcli -c backup                 - Check backup configuration
 
 Repository Management:
   dcli repo init                 - Set up git for arch-config (first computer)
@@ -665,18 +712,47 @@ get_installed_packages() {
   pacman -Qq
 }
 
-# Create Timeshift backup
+# Create backup snapshot (supports timeshift and snapper)
+# Usage: create_backup [comment]
 create_backup() {
-  echo -e "${BLUE}Creating Timeshift snapshot before sync...${NC}"
+  local comment="${1:-dcli autobackup}"
+  local backup_tool
+  backup_tool=$(get_backup_tool)
+
+  if [ -z "$backup_tool" ]; then
+    echo -e "${YELLOW}Warning: No backup tool found (timeshift or snapper)${NC}"
+    echo -e "${YELLOW}Skipping backup...${NC}"
+    return 0
+  fi
+
+  echo -e "${BLUE}Creating ${backup_tool} snapshot...${NC}"
   echo -e "${BLUE}This may take a moment, please wait...${NC}"
   echo ""
-  if ! sudo timeshift --create --comments "dcli sync autobackup" --scripted; then
-    echo ""
-    echo -e "${YELLOW}Warning: Failed to create Timeshift backup${NC}"
-    echo -e "${YELLOW}Continuing anyway...${NC}"
-  else
+
+  local backup_success=false
+
+  case "$backup_tool" in
+    timeshift)
+      if sudo timeshift --create --comments "$comment" --scripted; then
+        backup_success=true
+      fi
+      ;;
+    snapper)
+      local snapper_config
+      snapper_config=$(get_snapper_config)
+      if sudo snapper -c "$snapper_config" create -d "$comment"; then
+        backup_success=true
+      fi
+      ;;
+  esac
+
+  if [ "$backup_success" = true ]; then
     echo ""
     echo -e "${GREEN}Backup created successfully${NC}"
+  else
+    echo ""
+    echo -e "${YELLOW}Warning: Failed to create ${backup_tool} backup${NC}"
+    echo -e "${YELLOW}Continuing anyway...${NC}"
   fi
 }
 
@@ -729,15 +805,25 @@ cmd_sync() {
   local enabled_modules
   enabled_modules=$(echo "$config" | yq '.enabled_modules[]' 2>/dev/null || true)
 
-  # Get declared packages (simple names only for now)
+  # Cache declared packages with versions (called once, reused)
+  local declared_packages_cache
+  declared_packages_cache=$(get_declared_packages_with_versions)
+
+  # Get declared packages (simple names only)
   local declared_packages
-  declared_packages=$(get_declared_packages)
+  declared_packages=$(echo "$declared_packages_cache" | cut -d'|' -f1 | sort -u)
 
   local installed_packages
   installed_packages=$(get_installed_packages)
 
   local installed_flatpaks
   installed_flatpaks=$(get_installed_flatpaks)
+
+  # Build installed versions map (batch query - much faster than per-package)
+  declare -A installed_versions_map
+  while IFS=' ' read -r pkg ver; do
+    installed_versions_map["$pkg"]="$ver"
+  done < <(pacman -Q 2>/dev/null | awk '{print $1, $2}')
 
   # Arrays for different actions (pacman)
   local -a to_install=()
@@ -763,9 +849,8 @@ cmd_sync() {
       continue
     fi
 
-    # Handle pacman packages (existing logic)
-    local installed_version
-    installed_version=$(get_package_version "$pkg_name")
+    # Handle pacman packages (using cached version map for speed)
+    local installed_version="${installed_versions_map[$pkg_name]:-}"
 
     if [ -z "$installed_version" ]; then
       # Package not installed
@@ -818,7 +903,7 @@ cmd_sync() {
         version_mismatch+=("$pkg_name")
       fi
     fi
-  done < <(get_declared_packages_with_versions)
+  done <<< "$declared_packages_cache"
 
   # Find packages to remove (only if pruning)
   if [ "$prune" = true ]; then
@@ -848,14 +933,14 @@ cmd_sync() {
           pkg_type=$(yq ".packages[$i].type" "$STATE_FILE" 2>/dev/null || echo "pacman")
 
           if [ "$pkg_type" = "flatpak" ]; then
-            # Check if flatpak is in declared packages
+            # Check if flatpak is in declared packages (using cache)
             local is_declared=false
             while IFS='|' read -r decl_name decl_ver decl_const decl_type; do
               if [ "$decl_name" = "$pkg_name" ] && [ "$decl_type" = "flatpak" ]; then
                 is_declared=true
                 break
               fi
-            done < <(get_declared_packages_with_versions)
+            done <<< "$declared_packages_cache"
 
             if [ "$is_declared" = false ]; then
               if echo "$installed_flatpaks" | grep -q "^${pkg_name}$"; then
@@ -1036,7 +1121,7 @@ cmd_sync() {
 
   # Create backup unless --no-backup
   if [ "$no_backup" = false ]; then
-    create_backup
+    create_backup "dcli sync autobackup"
   fi
 
   # Perform downgrades first
@@ -1653,10 +1738,24 @@ cmd_status() {
   local auto_prune
   auto_prune=$(echo "$config" | yq '.auto_prune')
 
+  local backup_tool
+  backup_tool=$(get_backup_tool)
+
   echo -e "${BLUE}=== Configuration Status ===${NC}"
   echo ""
   echo -e "  Hostname: ${GREEN}${hostname}${NC}"
   echo -e "  Auto-prune: ${auto_prune}"
+  if [ -n "$backup_tool" ]; then
+    local backup_info="$backup_tool"
+    if [ "$backup_tool" = "snapper" ]; then
+      local snapper_cfg
+      snapper_cfg=$(get_snapper_config)
+      backup_info="$backup_tool (config: $snapper_cfg)"
+    fi
+    echo -e "  Backup tool: ${GREEN}${backup_info}${NC}"
+  else
+    echo -e "  Backup tool: ${YELLOW}none detected${NC}"
+  fi
   echo ""
 
   echo -e "${BLUE}Enabled Modules:${NC}"
@@ -2335,8 +2434,34 @@ cmd_repo_clone() {
   echo ""
   echo -e "${BLUE}→${NC} Configuring for host: ${GREEN}$current_hostname${NC}"
 
-  # Update config.yaml
-  yq -i ".host = \"$current_hostname\"" config.yaml
+  # Create config.yaml if it doesn't exist
+  if [ ! -f "config.yaml" ]; then
+    echo -e "${BLUE}→${NC} Creating config.yaml (not found in repo)..."
+    cat > "config.yaml" << EOF
+# Main configuration for dcli declarative package management
+# Edit this file to customize your system configuration
+
+# Hostname of this machine
+host: $current_hostname
+
+# List of enabled modules
+# Enable modules with: dcli module enable <module-name>
+enabled_modules: []
+
+# Additional packages not in any module
+additional_packages: []
+
+# Automatically remove unmanaged packages during sync
+auto_prune: false
+
+# Flatpak installation scope: "user" (default) or "system"
+flatpak_scope: user
+EOF
+    echo -e "${GREEN}✓${NC} Created config.yaml"
+  else
+    # Update existing config.yaml with current hostname
+    yq -i ".host = \"$current_hostname\"" config.yaml
+  fi
 
   # Check if host file exists
   local host_file="packages/hosts/${current_hostname}.yaml"
@@ -2650,17 +2775,7 @@ cmd_update() {
 
   # Create backup unless --no-backup
   if [ "$no_backup" = false ]; then
-    echo -e "${BLUE}Creating Timeshift snapshot before update...${NC}"
-    echo -e "${BLUE}This may take a moment, please wait...${NC}"
-    echo ""
-    if ! sudo timeshift --create --comments "dcli update autobackup" --scripted; then
-      echo ""
-      echo -e "${YELLOW}Warning: Failed to create Timeshift backup${NC}"
-      echo -e "${YELLOW}Continuing anyway...${NC}"
-    else
-      echo ""
-      echo -e "${GREEN}Backup created successfully${NC}"
-    fi
+    create_backup "dcli update autobackup"
     echo ""
   fi
 
@@ -3592,33 +3707,119 @@ case "${1:-}" in
     ;;
 
   backup)
+    backup_tool=$(get_backup_tool)
+    if [ -z "$backup_tool" ]; then
+      echo -e "${RED}Error: No backup tool found (timeshift or snapper)${NC}" >&2
+      exit 1
+    fi
+
     if [ "${2:-}" = "list" ]; then
-      sudo timeshift --list
+      case "$backup_tool" in
+        timeshift)
+          sudo timeshift --list
+          ;;
+        snapper)
+          snapper_config=$(get_snapper_config)
+          sudo snapper -c "$snapper_config" list
+          ;;
+      esac
     else
-      sudo timeshift --create --comments "dcli backup (manual)"
+      echo -e "${BLUE}Creating ${backup_tool} snapshot...${NC}"
+      case "$backup_tool" in
+        timeshift)
+          sudo timeshift --create --comments "dcli backup (manual)"
+          ;;
+        snapper)
+          snapper_config=$(get_snapper_config)
+          if sudo snapper -c "$snapper_config" create -d "dcli backup (manual)"; then
+            echo -e "${GREEN}Snapshot created successfully${NC}"
+          else
+            echo -e "${RED}Failed to create snapshot${NC}" >&2
+            exit 1
+          fi
+          ;;
+      esac
     fi
     ;;
 
   restore)
-    if [ $# -ge 2 ]; then
-      sudo timeshift --restore --snapshot "$2"
-    else
-      sudo timeshift --restore
+    backup_tool=$(get_backup_tool)
+    if [ -z "$backup_tool" ]; then
+      echo -e "${RED}Error: No backup tool found (timeshift or snapper)${NC}" >&2
+      exit 1
     fi
+
+    case "$backup_tool" in
+      timeshift)
+        if [ $# -ge 2 ]; then
+          sudo timeshift --restore --snapshot "$2"
+        else
+          sudo timeshift --restore
+        fi
+        ;;
+      snapper)
+        snapper_config=$(get_snapper_config)
+        if [ $# -ge 2 ]; then
+          echo -e "${BLUE}Restoring snapshot $2 using snapper undochange...${NC}"
+          sudo snapper -c "$snapper_config" undochange "$2"..0
+        else
+          echo -e "${YELLOW}Snapper requires a snapshot number to restore.${NC}"
+          echo "Usage: dcli restore <snapshot-number>"
+          echo ""
+          echo "Available snapshots:"
+          sudo snapper -c "$snapper_config" list
+        fi
+        ;;
+    esac
     ;;
 
   -d)
+    backup_tool=$(get_backup_tool)
+    if [ -z "$backup_tool" ]; then
+      echo -e "${RED}Error: No backup tool found (timeshift or snapper)${NC}" >&2
+      exit 1
+    fi
+
     if [ $# -lt 2 ]; then
       echo "Error: Please specify a snapshot to delete" >&2
       echo "Usage: dcli -d <snapshot-name>" >&2
       exit 1
     fi
-    sudo timeshift --delete --snapshot "$2"
+
+    case "$backup_tool" in
+      timeshift)
+        sudo timeshift --delete --snapshot "$2"
+        ;;
+      snapper)
+        snapper_config=$(get_snapper_config)
+        sudo snapper -c "$snapper_config" delete "$2"
+        ;;
+    esac
     ;;
 
   -c)
     if [ "${2:-}" = "backup" ]; then
-      sudo timeshift --check
+      backup_tool=$(get_backup_tool)
+      if [ -z "$backup_tool" ]; then
+        echo -e "${RED}Error: No backup tool found (timeshift or snapper)${NC}" >&2
+        exit 1
+      fi
+
+      case "$backup_tool" in
+        timeshift)
+          sudo timeshift --check
+          ;;
+        snapper)
+          snapper_config=$(get_snapper_config)
+          echo -e "${BLUE}Checking snapper configuration '$snapper_config'...${NC}"
+          if sudo snapper -c "$snapper_config" list &>/dev/null; then
+            echo -e "${GREEN}Snapper configuration '$snapper_config' is valid and accessible${NC}"
+          else
+            echo -e "${RED}Error: Snapper configuration '$snapper_config' is not accessible${NC}" >&2
+            exit 1
+          fi
+          ;;
+      esac
     else
       echo "Error: Unknown option for -c flag" >&2
       echo "Usage: dcli -c backup" >&2
