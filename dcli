@@ -374,6 +374,60 @@ get_package_version() {
   pacman -Q "$pkg" 2>/dev/null | awk '{print $2}' || true
 }
 
+# Add packages to host configuration
+# Usage: add_packages_to_host_config package1 package2 ...
+add_packages_to_host_config() {
+  local packages_to_add=("$@")
+
+  if [ ${#packages_to_add[@]} -eq 0 ]; then
+    return 0
+  fi
+
+  check_yq
+  local config
+  config=$(load_config)
+  local hostname
+  hostname=$(echo "$config" | yq '.host')
+  local host_file="${PACKAGES_DIR}/hosts/${hostname}.yaml"
+
+  # Create host file if it doesn't exist
+  if [ ! -f "$host_file" ]; then
+    echo -e "${BLUE}→${NC} Creating host file: $host_file"
+    mkdir -p "$(dirname "$host_file")"
+    cat > "$host_file" << EOF
+# Host-specific packages for ${hostname}
+description: Packages specific to ${hostname}
+
+packages: []
+EOF
+  fi
+
+  echo ""
+  echo -e "${BLUE}→${NC} Adding packages to host configuration..."
+
+  local added_count=0
+
+  # Add each package to host config
+  for pkg in "${packages_to_add[@]}"; do
+    # Check if package is already in declared packages
+    local declared_packages
+    declared_packages=$(get_declared_packages)
+
+    if echo "$declared_packages" | grep -qx "$pkg"; then
+      echo -e "  ${GREEN}✓${NC} $pkg already managed by dcli"
+    else
+      yq -i ".packages += [\"$pkg\"]" "$host_file"
+      echo -e "  ${GREEN}✓${NC} Added $pkg to $host_file"
+      ((added_count++))
+    fi
+  done
+
+  if [ $added_count -gt 0 ]; then
+    echo ""
+    echo -e "${GREEN}Added $added_count package(s) to dcli management${NC}"
+  fi
+}
+
 # Get available version from repos
 get_repo_version() {
   local pkg="$1"
@@ -2514,36 +2568,56 @@ cmd_repo_push() {
   echo -e "${BLUE}Pushing arch-config changes...${NC}"
   echo ""
 
-  # Check for changes
+  # Check for uncommitted changes
+  local has_uncommitted_changes=false
   if ! git diff-index --quiet HEAD -- 2>/dev/null; then
     echo -e "${BLUE}→${NC} Changes detected"
     git status --short
     echo ""
-  else
-    if ! git diff --quiet 2>/dev/null; then
-      echo -e "${BLUE}→${NC} Unstaged changes detected"
-    else
-      echo -e "${GREEN}No changes to commit${NC}"
-      exit 0
+    has_uncommitted_changes=true
+  elif ! git diff --quiet 2>/dev/null; then
+    echo -e "${BLUE}→${NC} Unstaged changes detected"
+    has_uncommitted_changes=true
+  fi
+
+  # If there are uncommitted changes, commit them
+  if [ "$has_uncommitted_changes" = true ]; then
+    # Get commit message
+    echo ""
+    echo "Commit message (or press Enter for default):"
+    read -p "> " commit_msg
+
+    if [ -z "$commit_msg" ]; then
+      commit_msg="Update arch-config from $(hostname) - $(date '+%Y-%m-%d %H:%M')"
     fi
+
+    echo ""
+    echo -e "${BLUE}→${NC} Staging changes..."
+    git add .
+
+    echo -e "${BLUE}→${NC} Committing..."
+    git commit -m "$commit_msg"
+  else
+    echo -e "${GREEN}No changes to commit${NC}"
   fi
 
-  # Get commit message
-  echo ""
-  echo "Commit message (or press Enter for default):"
-  read -p "> " commit_msg
+  # Check if there are commits to push
+  if git rev-parse @{u} >/dev/null 2>&1; then
+    # Upstream exists, check if we're ahead
+    local commits_ahead
+    commits_ahead=$(git rev-list --count @{u}..HEAD 2>/dev/null || echo "0")
 
-  if [ -z "$commit_msg" ]; then
-    commit_msg="Update arch-config from $(hostname) - $(date '+%Y-%m-%d %H:%M')"
+    if [ "$commits_ahead" -eq 0 ]; then
+      echo -e "${GREEN}Already up to date with remote${NC}"
+      exit 0
+    else
+      echo -e "${BLUE}→${NC} $commits_ahead commit(s) to push"
+    fi
+  else
+    echo -e "${BLUE}→${NC} No upstream branch set, will push to origin"
   fi
 
-  echo ""
-  echo -e "${BLUE}→${NC} Staging changes..."
-  git add .
-
-  echo -e "${BLUE}→${NC} Committing..."
-  git commit -m "$commit_msg"
-
+  # Push to remote
   echo -e "${BLUE}→${NC} Pushing to remote..."
   if git push; then
     echo ""
@@ -3575,7 +3649,18 @@ case "${1:-}" in
       exit 1
     fi
     shift
-    sudo pacman -S "$@"
+    packages_to_install=("$@")
+
+    # Install packages
+    if sudo pacman -S "${packages_to_install[@]}"; then
+      # Add successfully installed packages to host config
+      add_packages_to_host_config "${packages_to_install[@]}"
+      echo ""
+      echo -e "${GREEN}Packages installed and added to dcli management${NC}"
+    else
+      echo -e "${RED}Error: Installation failed${NC}" >&2
+      exit 1
+    fi
     ;;
 
   remove)
@@ -3824,12 +3909,42 @@ case "${1:-}" in
     ;;
 
   *)
-    # Default: pass to AUR helper as search
+    # Default: pass to AUR helper as search/install
     aur_helper=$(get_aur_helper)
     if [ -z "$aur_helper" ]; then
       echo -e "${RED}Error: No AUR helper found (paru or yay required)${NC}" >&2
       exit 1
     fi
+
+    # Get list of explicitly installed packages before running AUR helper
+    local packages_before
+    packages_before=$(pacman -Qeq | sort)
+
+    # Run AUR helper
     $aur_helper "$@"
+    local aur_exit_code=$?
+
+    # Get list of explicitly installed packages after running AUR helper
+    local packages_after
+    packages_after=$(pacman -Qeq | sort)
+
+    # Find newly installed packages
+    local new_packages
+    new_packages=$(comm -13 <(echo "$packages_before") <(echo "$packages_after"))
+
+    # If new packages were installed, add them to host config
+    if [ -n "$new_packages" ]; then
+      local -a new_pkg_array=()
+      while IFS= read -r pkg; do
+        [ -z "$pkg" ] && continue
+        new_pkg_array+=("$pkg")
+      done <<< "$new_packages"
+
+      if [ ${#new_pkg_array[@]} -gt 0 ]; then
+        add_packages_to_host_config "${new_pkg_array[@]}"
+      fi
+    fi
+
+    exit $aur_exit_code
     ;;
 esac
