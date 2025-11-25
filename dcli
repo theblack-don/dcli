@@ -1041,22 +1041,17 @@ cmd_sync() {
     echo ""
     echo -e "${GREEN}System is already in sync!${NC}"
 
-    # Display enabled modules summary
+    # Display enabled modules summary (optimized to avoid multiple yq calls)
     if [ -n "$enabled_modules" ]; then
+      local module_count
+      module_count=$(echo "$enabled_modules" | grep -c '^' || echo "0")
       echo ""
-      echo -e "${BLUE}=== Enabled Modules ===${NC}"
+      echo -e "${BLUE}=== Enabled Modules (${module_count}) ===${NC}"
+
+      # Just list module names without descriptions for speed
       while IFS= read -r module; do
-        local module_file="${PACKAGES_DIR}/modules/${module}.yaml"
-        if [ -f "$module_file" ]; then
-          local description
-          description=$(yq '.description' "$module_file" 2>/dev/null || echo "")
-          echo -e "  ${GREEN}✓${NC} ${BLUE}${module}${NC}"
-          if [ -n "$description" ] && [ "$description" != "null" ]; then
-            echo -e "    ${description}"
-          fi
-        else
-          echo -e "  ${YELLOW}⚠${NC} ${BLUE}${module}${NC} ${YELLOW}(file not found)${NC}"
-        fi
+        [ -z "$module" ] && continue
+        echo -e "  ${GREEN}✓${NC} ${BLUE}${module}${NC}"
       done <<< "$enabled_modules"
     fi
 
@@ -1280,22 +1275,17 @@ cmd_sync() {
   echo ""
   echo -e "${GREEN}Sync complete!${NC}"
 
-  # Display enabled modules summary
+  # Display enabled modules summary (optimized to avoid multiple yq calls)
   if [ -n "$enabled_modules" ]; then
+    local module_count
+    module_count=$(echo "$enabled_modules" | grep -c '^' || echo "0")
     echo ""
-    echo -e "${BLUE}=== Enabled Modules ===${NC}"
+    echo -e "${BLUE}=== Enabled Modules (${module_count}) ===${NC}"
+
+    # Just list module names without descriptions for speed
     while IFS= read -r module; do
-      local module_file="${PACKAGES_DIR}/modules/${module}.yaml"
-      if [ -f "$module_file" ]; then
-        local description
-        description=$(yq '.description' "$module_file" 2>/dev/null || echo "")
-        echo -e "  ${GREEN}✓${NC} ${BLUE}${module}${NC}"
-        if [ -n "$description" ] && [ "$description" != "null" ]; then
-          echo -e "    ${description}"
-        fi
-      else
-        echo -e "  ${YELLOW}⚠${NC} ${BLUE}${module}${NC} ${YELLOW}(file not found)${NC}"
-      fi
+      [ -z "$module" ] && continue
+      echo -e "  ${GREEN}✓${NC} ${BLUE}${module}${NC}"
     done <<< "$enabled_modules"
   else
     echo ""
