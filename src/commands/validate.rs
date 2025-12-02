@@ -1,0 +1,638 @@
+use anyhow::{Context, Result};
+use colored::*;
+use serde_json::json;
+use std::collections::HashMap;
+use std::process::Command;
+use walkdir::WalkDir;
+
+use crate::config::{load_config, ConfigPaths};
+use crate::package::PackageManager;
+
+pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> {
+    if !json {
+        println!(
+            "{}",
+            "=== Validating arch-config Structure ===".blue().bold()
+        );
+        println!();
+    }
+
+    let mut errors = 0;
+    let mut warnings = 0;
+    let mut checks = Vec::new();
+
+    // 1. Check if arch-config directory exists
+    if !json {
+        println!("{} Checking arch-config directory...", "→".blue());
+    }
+    if !paths.config_dir.exists() {
+        if json {
+            checks.push(json!({
+                "check": "config_dir",
+                "status": "error",
+                "message": format!("arch-config directory not found: {}", paths.config_dir.display())
+            }));
+        } else {
+            println!(
+                "  {} arch-config directory not found: {}",
+                "✗".red(),
+                paths.config_dir.display()
+            );
+            println!("    Run 'dcli init' to create it");
+        }
+        anyhow::bail!("arch-config directory not found");
+    }
+    if !json {
+        println!("  {} Directory exists", "✓".green());
+    }
+    checks.push(json!({
+        "check": "config_dir",
+        "status": "ok"
+    }));
+
+    // 2. Check config.yaml
+    if !json {
+        println!("{} Checking config.yaml...", "→".blue());
+    }
+    if !paths.config_file.exists() {
+        errors += 1;
+        if json {
+            checks.push(json!({
+                "check": "config_yaml",
+                "status": "error",
+                "message": "config.yaml not found"
+            }));
+        } else {
+            println!("  {} config.yaml not found", "✗".red());
+        }
+    } else {
+        match load_config(paths) {
+            Ok(config) => {
+                if !json {
+                    println!("  {} Valid YAML syntax", "✓".green());
+                }
+
+                if config.host.is_empty() {
+                    warnings += 1;
+                    if json {
+                        checks.push(json!({
+                            "check": "config_host",
+                            "status": "warning",
+                            "message": "Missing 'host' field in config.yaml"
+                        }));
+                    } else {
+                        println!("  {} Missing 'host' field in config.yaml", "⚠".yellow());
+                    }
+                } else {
+                    if !json {
+                        println!("  {} Host configured: {}", "✓".green(), config.host);
+                    }
+                    checks.push(json!({
+                        "check": "config_host",
+                        "status": "ok",
+                        "host": config.host
+                    }));
+                }
+
+                if !json {
+                    println!("  {} enabled_modules is valid array", "✓".green());
+                }
+                checks.push(json!({
+                    "check": "config_modules",
+                    "status": "ok"
+                }));
+            }
+            Err(e) => {
+                errors += 1;
+                if json {
+                    checks.push(json!({
+                        "check": "config_yaml",
+                        "status": "error",
+                        "message": format!("config.yaml has invalid YAML syntax: {}", e)
+                    }));
+                } else {
+                    println!("  {} config.yaml has invalid YAML syntax: {}", "✗".red(), e);
+                }
+            }
+        }
+    }
+
+    // 3. Check packages directory structure
+    if !json {
+        println!("{} Checking packages directory structure...", "→".blue());
+    }
+    if !paths.packages_dir.exists() {
+        errors += 1;
+        if json {
+            checks.push(json!({
+                "check": "packages_dir",
+                "status": "error",
+                "message": "packages directory not found"
+            }));
+        } else {
+            println!("  {} packages directory not found", "✗".red());
+        }
+    } else {
+        if !json {
+            println!("  {} packages directory exists", "✓".green());
+        }
+
+        // Check for base.yaml
+        let base_file = paths.packages_dir.join("base.yaml");
+        if base_file.exists() {
+            match std::fs::read_to_string(&base_file) {
+                Ok(content) => {
+                    if serde_yaml::from_str::<serde_yaml::Value>(&content).is_ok() {
+                        if !json {
+                            println!("  {} base.yaml is valid", "✓".green());
+                        }
+                        checks.push(json!({
+                            "check": "base_yaml",
+                            "status": "ok"
+                        }));
+                    } else {
+                        errors += 1;
+                        if json {
+                            checks.push(json!({
+                                "check": "base_yaml",
+                                "status": "error",
+                                "message": "base.yaml has invalid YAML syntax"
+                            }));
+                        } else {
+                            println!("  {} base.yaml has invalid YAML syntax", "✗".red());
+                        }
+                    }
+                }
+                Err(e) => {
+                    errors += 1;
+                    if json {
+                        checks.push(json!({
+                            "check": "base_yaml",
+                            "status": "error",
+                            "message": format!("Failed to read base.yaml: {}", e)
+                        }));
+                    } else {
+                        println!("  {} Failed to read base.yaml: {}", "✗".red(), e);
+                    }
+                }
+            }
+        } else {
+            warnings += 1;
+            if json {
+                checks.push(json!({
+                    "check": "base_yaml",
+                    "status": "warning",
+                    "message": "base.yaml not found (optional)"
+                }));
+            } else {
+                println!("  {} base.yaml not found (optional)", "⚠".yellow());
+            }
+        }
+
+        // Check hosts directory
+        let hosts_dir = paths.packages_dir.join("hosts");
+        if hosts_dir.exists() {
+            if !json {
+                println!("  {} hosts directory exists", "✓".green());
+            }
+            checks.push(json!({
+                "check": "hosts_dir",
+                "status": "ok"
+            }));
+        } else {
+            warnings += 1;
+            if json {
+                checks.push(json!({
+                    "check": "hosts_dir",
+                    "status": "warning",
+                    "message": "hosts directory not found"
+                }));
+            } else {
+                println!("  {} hosts directory not found", "⚠".yellow());
+            }
+        }
+    }
+
+    // 4. Check modules directory structure
+    if !json {
+        println!("{} Checking modules directory...", "→".blue());
+    }
+    let modules_dir = paths.packages_dir.join("modules");
+    if !modules_dir.exists() {
+        errors += 1;
+        if json {
+            checks.push(json!({
+                "check": "modules_dir",
+                "status": "error",
+                "message": "modules directory not found"
+            }));
+        } else {
+            println!("  {} modules directory not found", "✗".red());
+        }
+    } else {
+        if !json {
+            println!("  {} modules directory exists", "✓".green());
+        }
+
+        // Track module names for duplicates
+        let mut module_names: HashMap<String, String> = HashMap::new();
+        let mut module_count = 0;
+
+        // Find all YAML files in modules
+        for entry in WalkDir::new(&modules_dir)
+            .max_depth(3)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("yaml") {
+                continue;
+            }
+
+            module_count += 1;
+
+            let rel_path = path.strip_prefix(&modules_dir).unwrap();
+            let module_name = rel_path
+                .to_string_lossy()
+                .trim_end_matches(".yaml")
+                .to_string();
+            let base_name = path.file_stem().unwrap().to_string_lossy().to_string();
+
+            // Check YAML syntax
+            match std::fs::read_to_string(path) {
+                Ok(content) => {
+                    if serde_yaml::from_str::<serde_yaml::Value>(&content).is_err() {
+                        errors += 1;
+                        if !json {
+                            println!("  {} Invalid YAML syntax: {}", "✗".red(), module_name);
+                        }
+                    }
+                }
+                Err(e) => {
+                    errors += 1;
+                    if !json {
+                        println!("  {} Failed to read {}: {}", "✗".red(), module_name, e);
+                    }
+                }
+            }
+
+            // Check for duplicate base names
+            if let Some(existing) = module_names.get(&base_name) {
+                errors += 1;
+                if !json {
+                    println!(
+                        "  {} Duplicate module base name: '{}'",
+                        "✗".red(),
+                        base_name
+                    );
+                    println!("      Conflicts between:");
+                    println!("        - {}", existing);
+                    println!("        - {}", module_name);
+                    println!(
+                        "      Users won't know which one to enable with 'dcli module enable {}'",
+                        base_name
+                    );
+                }
+            } else {
+                module_names.insert(base_name, module_name.clone());
+            }
+
+            // Check nesting depth
+            let depth = module_name.matches('/').count();
+            if depth > 1 {
+                warnings += 1;
+                if !json {
+                    println!(
+                        "  {} Module nested deeper than recommended (max 1 level): {}",
+                        "⚠".yellow(),
+                        module_name
+                    );
+                }
+            }
+        }
+
+        if !json {
+            println!("  {} Found {} module(s)", "✓".green(), module_count);
+        }
+        checks.push(json!({
+            "check": "modules_count",
+            "status": "ok",
+            "count": module_count
+        }));
+
+        // Check for naming conflicts (file + directory with same name)
+        for entry in WalkDir::new(&modules_dir)
+            .max_depth(2)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_dir() {
+                continue;
+            }
+
+            let dir_path = entry.path();
+            if dir_path == modules_dir {
+                continue;
+            }
+
+            let dir_name = dir_path.file_name().unwrap().to_string_lossy();
+            let potential_conflict = modules_dir.join(format!("{}.yaml", dir_name));
+
+            if potential_conflict.exists() {
+                errors += 1;
+                if !json {
+                    println!(
+                        "  {} Naming conflict: Both '{}.yaml' and '{}/' directory exist",
+                        "✗".red(),
+                        dir_name,
+                        dir_name
+                    );
+                    println!("      This creates ambiguity - rename one of them");
+                }
+            }
+        }
+
+        // Check for non-YAML files
+        let mut non_yaml_count = 0;
+        for entry in WalkDir::new(&modules_dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+
+            if entry.path().extension().and_then(|s| s.to_str()) != Some("yaml") {
+                non_yaml_count += 1;
+            }
+        }
+
+        if non_yaml_count > 0 {
+            warnings += 1;
+            if !json {
+                println!(
+                    "  {} Found {} non-YAML file(s) in modules directory",
+                    "⚠".yellow(),
+                    non_yaml_count
+                );
+            }
+        }
+    }
+
+    // 5. Validate enabled modules exist
+    if !json {
+        println!("{} Checking enabled modules...", "→".blue());
+    }
+    if paths.config_file.exists() {
+        if let Ok(config) = load_config(paths) {
+            if config.enabled_modules.is_empty() {
+                if !json {
+                    println!("  {} No modules enabled", "✓".green());
+                }
+            } else {
+                let mut all_exist = true;
+                for module in &config.enabled_modules {
+                    let module_file = modules_dir.join(format!("{}.yaml", module));
+                    if !module_file.exists() {
+                        errors += 1;
+                        all_exist = false;
+                        if !json {
+                            println!("  {} Enabled module not found: {}", "✗".red(), module);
+                            println!("      Expected: {}", module_file.display());
+                        }
+                    }
+                }
+
+                if all_exist && !json {
+                    println!(
+                        "  {} All {} enabled module(s) exist",
+                        "✓".green(),
+                        config.enabled_modules.len()
+                    );
+                }
+            }
+        }
+    }
+
+    // 6. Check state directory
+    if !json {
+        println!("{} Checking state directory...", "→".blue());
+    }
+    if !paths.state_dir.exists() {
+        warnings += 1;
+        if json {
+            checks.push(json!({
+                "check": "state_dir",
+                "status": "warning",
+                "message": "state directory not found (will be created on first sync)"
+            }));
+        } else {
+            println!(
+                "  {} state directory not found (will be created on first sync)",
+                "⚠".yellow()
+            );
+        }
+    } else {
+        if !json {
+            println!("  {} state directory exists", "✓".green());
+        }
+
+        let gitignore = paths.state_dir.join(".gitignore");
+        if !gitignore.exists() {
+            warnings += 1;
+            if !json {
+                println!(
+                    "  {} state/.gitignore not found (state files may be committed to git)",
+                    "⚠".yellow()
+                );
+            }
+        }
+    }
+
+    // 7. Validate package existence (optional)
+    if check_packages {
+        if !json {
+            println!(
+                "{} Checking if packages exist in repositories...",
+                "→".blue()
+            );
+        }
+
+        let aur_helper = detect_aur_helper();
+        if aur_helper.is_none() {
+            warnings += 1;
+            if !json {
+                println!(
+                    "  {} No AUR helper (paru/yay) found - skipping package validation",
+                    "⚠".yellow()
+                );
+                println!("      Install paru or yay to enable package existence checking");
+            }
+        } else if let Ok(config) = load_config(paths) {
+            let pkg_manager = PackageManager::new(paths.clone());
+            if let Ok(declared) = pkg_manager.get_declared_packages(&config) {
+                let pacman_packages: Vec<_> = declared
+                    .iter()
+                    .filter(|p| matches!(p.package_type, crate::config::PackageType::Pacman))
+                    .map(|p| p.name.as_str())
+                    .collect();
+
+                if pacman_packages.is_empty() {
+                    if !json {
+                        println!("  {} No packages to validate", "✓".green());
+                    }
+                } else {
+                    if !json {
+                        println!(
+                            "  {} Checking {} package(s) (this may take a moment)...",
+                            "ℹ".blue(),
+                            pacman_packages.len()
+                        );
+                    }
+
+                    let invalid = check_packages_batch(&pacman_packages)?;
+
+                    if invalid.is_empty() {
+                        if !json {
+                            println!(
+                                "  {} All {} package(s) exist in repositories",
+                                "✓".green(),
+                                pacman_packages.len()
+                            );
+                        }
+                        checks.push(json!({
+                            "check": "packages_exist",
+                            "status": "ok",
+                            "count": pacman_packages.len()
+                        }));
+                    } else {
+                        errors += invalid.len();
+                        if json {
+                            checks.push(json!({
+                                "check": "packages_exist",
+                                "status": "error",
+                                "invalid_packages": invalid
+                            }));
+                        } else {
+                            println!(
+                                "  {} Found {} invalid package name(s):",
+                                "✗".red(),
+                                invalid.len()
+                            );
+                            for pkg in &invalid {
+                                println!("      - {}", pkg);
+                            }
+                            println!(
+                                "  {} These packages will fail during 'dcli sync'",
+                                "ℹ".blue()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Summary
+    if json {
+        println!(
+            "{}",
+            json!({
+                "valid": errors == 0,
+                "errors": errors,
+                "warnings": warnings,
+                "checks": checks
+            })
+        );
+    } else {
+        println!();
+        println!("{}", "=== Validation Summary ===".blue().bold());
+        println!();
+
+        if errors == 0 && warnings == 0 {
+            println!("{}", "✓ Configuration is valid!".green());
+            println!();
+            println!("No errors or warnings found.");
+        } else if errors == 0 {
+            println!("{}", "⚠ Configuration is valid with warnings".yellow());
+            println!();
+            println!("Warnings: {}", warnings);
+            println!();
+            println!(
+                "Your configuration will work, but you may want to address the warnings above."
+            );
+        } else {
+            println!("{}", "✗ Configuration has errors".red());
+            println!();
+            println!("Errors: {}", errors);
+            println!("Warnings: {}", warnings);
+            println!();
+            println!("Please fix the errors above before running 'dcli sync'.");
+            anyhow::bail!("Validation failed");
+        }
+    }
+
+    Ok(())
+}
+
+fn detect_aur_helper() -> Option<String> {
+    if Command::new("which")
+        .arg("paru")
+        .output()
+        .ok()
+        .and_then(|o| if o.status.success() { Some(()) } else { None })
+        .is_some()
+    {
+        return Some("paru".to_string());
+    }
+
+    if Command::new("which")
+        .arg("yay")
+        .output()
+        .ok()
+        .and_then(|o| if o.status.success() { Some(()) } else { None })
+        .is_some()
+    {
+        return Some("yay".to_string());
+    }
+
+    None
+}
+
+fn check_packages_batch(packages: &[&str]) -> Result<Vec<String>> {
+    let mut invalid = Vec::new();
+
+    for &pkg in packages {
+        // Check official repos first
+        let status = Command::new("pacman")
+            .args(["-Si", pkg])
+            .output()
+            .context("Failed to run pacman -Si")?;
+
+        if status.status.success() {
+            continue;
+        }
+
+        // Check AUR with timeout
+        let aur_helper = detect_aur_helper();
+        if let Some(helper) = aur_helper {
+            let status = Command::new("timeout")
+                .args(["5", &helper, "-Si", pkg])
+                .output();
+
+            if let Ok(output) = status {
+                if output.status.success() {
+                    continue;
+                }
+            }
+        }
+
+        invalid.push(pkg.to_string());
+    }
+
+    Ok(invalid)
+}

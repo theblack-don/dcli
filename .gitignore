@@ -1,0 +1,20 @@
+# Rust
+target/
+Cargo.lock
+**/*.rs.bk
+*.pdb
+
+# State files (already ignored by arch-config)
+state/
+
+# Binaries
+dcli
+dcli-legacy
+
+# Documentation files
+PERFORMANCE.md
+README-RUST.md
+RUST-IMPLEMENTATION-STATUS.md
+RUST-QUICKSTART.md
+RUST-SUMMARY.md
+UPDATE-MERGE-IMPLEMENTATION.md
