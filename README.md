@@ -50,6 +50,55 @@ The installer will:
 4. Verify the installation
 5. Check for optional dependencies (AUR helper, backup tools)
 
+### Migrating from Bash Version to Rust Version
+
+If you're currently using the bash version of dcli, upgrading to the Rust version is easy! **Your configuration files remain completely unchanged.**
+
+#### Why Upgrade?
+
+- **Zero Runtime Dependencies**: No need for `go-yq` or other external tools
+- **Faster Performance**: Rust binary is significantly faster than bash scripts
+- **Better Error Handling**: More robust error messages and handling
+- **Improved Reliability**: Compiled binary with type safety
+- **Same Configuration**: All your YAML configs work exactly the same!
+
+#### Quick Migration (Recommended)
+
+Simply run the automated migration script:
+
+```bash
+cd ~/dcli  # or wherever you cloned dcli
+git pull origin main
+./update-to-rust.sh
+```
+
+That's it! The script will:
+- Back up your current bash version
+- Install Rust toolchain (if needed)
+- Build the Rust binary
+- Replace the old bash script
+- Verify everything works
+- Preserve all your configuration files
+
+#### What Changes?
+
+**Nothing in your workflow!** All commands work exactly the same:
+- ✅ `dcli sync` - Same behavior
+- ✅ `dcli module enable/disable` - Same behavior  
+- ✅ `dcli backup` - Same behavior
+- ✅ Your YAML configuration files - Unchanged
+- ✅ Your modules and hooks - Unchanged
+
+The only difference is improved performance and no external dependencies!
+
+#### Rollback (if needed)
+
+If you need to go back to the bash version:
+
+```bash
+sudo cp /usr/local/bin/dcli.bash.backup /usr/local/bin/dcli
+```
+
 ### Initialize Configuration
 
 After installation, you have two options to initialize your arch-config:
