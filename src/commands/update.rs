@@ -20,7 +20,7 @@ pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
         println!();
     }
 
-    println!("{}", "Checking for version constraints...".blue());
+    let spinner = crate::progress::create_spinner("Checking for version constraints...");
 
     let config = load_config(paths)?;
     let pkg_manager = PackageManager::new(paths.clone());
@@ -48,6 +48,8 @@ pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
     }
 
     // Display what will be ignored
+    spinner.finish_and_clear();
+
     if !ignore_packages.is_empty() {
         println!();
         println!(
@@ -80,7 +82,7 @@ pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
     println!("{}", "Starting system update...".blue());
     println!();
 
-    let mut args = vec!["-Syu"];
+    let mut args = vec!["--noconfirm", "-Syu"];
     let mut ignore_args = Vec::new();
 
     for pkg in &ignore_packages {
@@ -90,27 +92,29 @@ pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
     let ignore_refs: Vec<&str> = ignore_args.iter().map(|s| s.as_str()).collect();
     args.extend(&ignore_refs);
 
-    if !ignore_packages.is_empty() {
-        println!(
-            "{}",
-            "Running system update (respecting version constraints)...".blue()
-        );
+    // Create spinner for the update process
+    let update_message = if !ignore_packages.is_empty() {
+        "Updating system packages (respecting version constraints)..."
     } else {
-        println!("{}", "Running system update...".blue());
-    }
+        "Updating system packages..."
+    };
 
-    // Execute update
+    let spinner = crate::progress::create_spinner(update_message);
+    spinner.enable_steady_tick(std::time::Duration::from_millis(100));
+
+    // Execute update with output redirected to null to hide pacman's progress
     let status = Command::new(&aur_helper)
         .args(&args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status()
         .context(format!("Failed to run {} -Syu", aur_helper))?;
 
     // Show completion message
-    println!();
     if status.success() {
-        println!("{}", "System update complete!".green());
+        spinner.finish_with_message("✓ System update complete!");
     } else {
-        println!("{}", "System update completed with errors".yellow());
+        spinner.finish_with_message("⚠ System update completed with errors");
         anyhow::bail!("Update failed");
     }
 
@@ -157,9 +161,10 @@ fn create_backup() -> Result<()> {
     }
 
     let tool = backup_tool.unwrap();
-    println!("{} Creating {} snapshot...", "→".blue(), tool);
-    println!("{} This may take a moment, please wait...", "→".blue());
-    println!();
+    let spinner = crate::progress::create_spinner(&format!(
+        "Creating {} snapshot (this may take a moment)...",
+        tool
+    ));
 
     let status = match tool.as_str() {
         "timeshift" => Command::new("sudo")
@@ -190,13 +195,13 @@ fn create_backup() -> Result<()> {
         _ => return Ok(()),
     };
 
-    println!();
     if status.success() {
-        println!("{}", "Backup created successfully".green());
+        spinner.finish_with_message("✓ Backup created successfully");
     } else {
-        println!("{}", "Warning: Failed to create backup".yellow());
+        spinner.finish_with_message("⚠ Warning: Failed to create backup");
         println!("{}", "Continuing anyway...".yellow());
     }
+    println!();
 
     Ok(())
 }

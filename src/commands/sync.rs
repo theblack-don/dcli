@@ -55,6 +55,9 @@ pub fn run(
     let config = load_config(paths)?;
     let pkg_manager = PackageManager::new(paths.clone());
 
+    // Use auto_prune from config if prune flag not explicitly set
+    let should_prune = prune || config.auto_prune;
+
     if !json {
         println!("{}", "Loading package configuration...".blue());
     }
@@ -150,7 +153,7 @@ pub fn run(
     let mut to_remove: Vec<String> = Vec::new();
     let mut flatpak_to_remove: Vec<String> = Vec::new();
 
-    if prune {
+    if should_prune {
         // Load state file to find packages we manage
         if let Ok(state) = load_state_file(paths) {
             let declared_names: HashSet<String> = declared.iter().map(|p| p.name.clone()).collect();
@@ -351,7 +354,19 @@ pub fn run(
     }
 
     // Update state file
+    let state_spinner = if !json {
+        let spinner = crate::progress::create_spinner("Updating package state...");
+        spinner.enable_steady_tick(std::time::Duration::from_millis(100));
+        Some(spinner)
+    } else {
+        None
+    };
+
     update_state_file(paths, &declared)?;
+
+    if let Some(spinner) = state_spinner {
+        spinner.finish_and_clear();
+    }
 
     if !json {
         println!();
@@ -450,14 +465,24 @@ fn execute_sync(
                 if !json {
                     println!("  Using cached package: {}", cache_file);
                 }
-                execute_command("sudo", &["pacman", "-U", "--noconfirm", &cache_file], json)?;
+                execute_command(
+                    "sudo",
+                    &["pacman", "-U", "--noconfirm", &cache_file],
+                    json,
+                    false,
+                )?;
             } else {
                 // Try Arch Archive
                 let archive_url = build_archive_url(&info.package, &info.target_version);
                 if !json {
                     println!("  Downloading from Arch Archive...");
                 }
-                execute_command("sudo", &["pacman", "-U", "--noconfirm", &archive_url], json)?;
+                execute_command(
+                    "sudo",
+                    &["pacman", "-U", "--noconfirm", &archive_url],
+                    json,
+                    false,
+                )?;
             }
 
             if !json {
@@ -470,30 +495,58 @@ fn execute_sync(
     let mut all_installs = to_install.to_vec();
     all_installs.extend(to_upgrade.iter().cloned());
 
+    // Calculate total operations to determine if we need a spinner
+    let total_operations =
+        all_installs.len() + flatpak_to_install.len() + to_remove.len() + flatpak_to_remove.len();
+    let sync_spinner = if !json && total_operations > 0 {
+        let spinner = crate::progress::create_spinner("Syncing packages...");
+        spinner.enable_steady_tick(std::time::Duration::from_millis(100));
+        Some(spinner)
+    } else {
+        None
+    };
+
     if !all_installs.is_empty() {
-        if !json {
+        if sync_spinner.is_some() {
+            // Install packages one by one to show individual progress
+            let aur_helper = find_aur_helper()?;
+            for package in all_installs.iter() {
+                let pkg_pb = crate::progress::create_package_progress_bar(package);
+                pkg_pb.enable_steady_tick(std::time::Duration::from_millis(100));
+                pkg_pb.set_position(0);
+
+                // Install single package
+                let install_args = vec!["--noconfirm", "-S", package.as_str()];
+
+                let result = execute_command(&aur_helper, &install_args, json, true);
+
+                if result.is_ok() {
+                    pkg_pb.set_position(100);
+                    pkg_pb.finish_with_message(format!("✓ {}", package));
+                } else {
+                    pkg_pb.finish_with_message(format!("✗ {} (failed)", package));
+                }
+            }
+        } else if !json {
             println!();
             println!(
                 "{}",
                 format!("Installing {} packages...", all_installs.len()).blue()
             );
-        }
 
-        let aur_helper = find_aur_helper()?;
-        execute_command(
-            &aur_helper,
-            &["--noconfirm", "-S", &all_installs.join(" ")],
-            json,
-        )?;
+            let aur_helper = find_aur_helper()?;
+            let mut install_args = vec!["--noconfirm", "-S"];
+            let package_refs: Vec<&str> = all_installs.iter().map(|s| s.as_str()).collect();
+            install_args.extend(package_refs);
+            execute_command(&aur_helper, &install_args, json, false)?;
 
-        if !json {
             println!("{}", "Packages installed successfully".green());
         }
     }
 
     // Install flatpaks
     if !flatpak_to_install.is_empty() {
-        if !json {
+        if !json && sync_spinner.is_none() {
             println!();
             println!(
                 "{}",
@@ -502,48 +555,60 @@ fn execute_sync(
         }
 
         for pkg in flatpak_to_install {
-            execute_command("flatpak", &["install", "-y", pkg], json)?;
+            execute_command(
+                "flatpak",
+                &["install", "-y", pkg],
+                json,
+                sync_spinner.is_some(),
+            )?;
         }
 
-        if !json {
+        if !json && sync_spinner.is_none() {
             println!("{}", "Flatpaks installed successfully".green());
         }
     }
 
     // Remove packages
     if !to_remove.is_empty() {
-        if !json {
+        if !json && sync_spinner.is_none() {
             println!();
             println!("{}", "Removing packages...".blue());
         }
 
-        let remove_args: Vec<&str> = std::iter::once("pacman")
-            .chain(std::iter::once("-Rs"))
-            .chain(std::iter::once("--noconfirm"))
-            .chain(to_remove.iter().map(|s| s.as_str()))
-            .collect();
+        let mut remove_args: Vec<&str> = vec!["pacman", "-Rs", "--noconfirm"];
+        remove_args.extend(to_remove.iter().map(|s| s.as_str()));
 
-        execute_command("sudo", &remove_args[1..], json)?;
+        execute_command("sudo", &remove_args, json, sync_spinner.is_some())?;
 
-        if !json {
+        if !json && sync_spinner.is_none() {
             println!("{}", "Packages removed successfully".green());
         }
     }
 
     // Remove flatpaks
     if !flatpak_to_remove.is_empty() {
-        if !json {
+        if !json && sync_spinner.is_none() {
             println!();
             println!("{}", "Removing flatpaks...".blue());
         }
 
         for pkg in flatpak_to_remove {
-            execute_command("flatpak", &["uninstall", "-y", pkg], json)?;
+            execute_command(
+                "flatpak",
+                &["uninstall", "-y", pkg],
+                json,
+                sync_spinner.is_some(),
+            )?;
         }
 
-        if !json {
+        if !json && sync_spinner.is_none() {
             println!("{}", "Flatpaks removed successfully".green());
         }
+    }
+
+    // Finish spinner
+    if let Some(spinner) = sync_spinner {
+        spinner.finish_and_clear();
     }
 
     Ok(())
@@ -561,42 +626,61 @@ fn run_post_install_hooks(
 
     let module_map: HashMap<String, _> = all_modules.iter().map(|m| (m.name.clone(), m)).collect();
 
+    let mut hooks_to_run = Vec::new();
+    let mut skipped_count = 0;
+
+    // First pass: check which hooks need to run
     for module_name in &config.enabled_modules {
         if let Some(module_info) = module_map.get(module_name) {
             if let Some(hook_script) = &module_info.post_install_hook {
                 let hook_path = paths.config_dir.join(hook_script);
 
-                if hook_path.exists() {
-                    // Check if hook has been executed
-                    if check_hook_executed(paths, module_name, hook_script)? {
-                        if !json {
-                            println!();
-                            println!(
-                                "{} Post-install hook for '{}' already completed",
-                                "✓".green(),
-                                module_name
-                            );
-                        }
-                    } else {
-                        if !json {
-                            println!();
-                            println!(
-                                "{}",
-                                format!("Running post-install hook for '{}'...", module_name)
-                                    .blue()
-                            );
-                        }
+                // Skip if path doesn't exist or is a directory
+                if !hook_path.exists() || hook_path.is_dir() {
+                    continue;
+                }
 
-                        execute_command("sudo", &["bash", hook_path.to_str().unwrap()], json)?;
-
-                        mark_hook_executed(paths, module_name, hook_script)?;
-
-                        if !json {
-                            println!("{}", "Post-install hook completed successfully".green());
-                        }
-                    }
+                // Check if hook has been executed
+                if check_hook_executed(paths, module_name, hook_script)? {
+                    skipped_count += 1;
+                } else {
+                    hooks_to_run.push((module_name.clone(), hook_path));
                 }
             }
+        }
+    }
+
+    // Show summary of skipped hooks
+    if !json && skipped_count > 0 {
+        println!();
+        println!(
+            "{} {} post-install hook{} already completed",
+            "✓".green(),
+            skipped_count,
+            if skipped_count == 1 { "" } else { "s" }
+        );
+    }
+
+    // Run hooks that need execution
+    for (module_name, hook_path) in hooks_to_run {
+        if !json {
+            println!();
+            println!(
+                "{}",
+                format!("Running post-install hook for '{}'...", module_name).blue()
+            );
+        }
+
+        execute_command("sudo", &["bash", hook_path.to_str().unwrap()], json, false)?;
+
+        mark_hook_executed(
+            paths,
+            &module_name,
+            hook_path.strip_prefix(&paths.config_dir)?.to_str().unwrap(),
+        )?;
+
+        if !json {
+            println!("{}", "Post-install hook completed successfully".green());
         }
     }
 
@@ -675,12 +759,12 @@ fn find_aur_helper() -> Result<String> {
     }
 }
 
-fn execute_command(program: &str, args: &[&str], json: bool) -> Result<()> {
+fn execute_command(program: &str, args: &[&str], json: bool, suppress_output: bool) -> Result<()> {
     let mut cmd = std::process::Command::new(program);
     cmd.args(args);
 
-    if json {
-        // Suppress output in JSON mode
+    if json || suppress_output {
+        // Suppress output in JSON mode or when showing progress bars
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::null());
     }
@@ -699,15 +783,23 @@ fn execute_command(program: &str, args: &[&str], json: bool) -> Result<()> {
 fn create_backup(message: &str) -> Result<()> {
     // Check for timeshift or snapper
     if which::which("timeshift").is_ok() {
-        std::process::Command::new("sudo")
-            .args(["timeshift", "--create", "--comments", message])
+        let status = std::process::Command::new("sudo")
+            .args(["timeshift", "--create", "--comments", message, "--scripted"])
             .status()
-            .context("Failed to create timeshift backup")?;
+            .context("Failed to run timeshift")?;
+
+        if !status.success() {
+            anyhow::bail!("Timeshift backup creation failed");
+        }
     } else if which::which("snapper").is_ok() {
-        std::process::Command::new("sudo")
+        let status = std::process::Command::new("sudo")
             .args(["snapper", "create", "--description", message])
             .status()
-            .context("Failed to create snapper snapshot")?;
+            .context("Failed to run snapper")?;
+
+        if !status.success() {
+            anyhow::bail!("Snapper snapshot creation failed");
+        }
     } else {
         println!(
             "{}",

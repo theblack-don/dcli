@@ -27,6 +27,10 @@ pub struct Config {
     /// Flatpak installation scope: "user" or "system"
     #[serde(default = "default_flatpak_scope")]
     pub flatpak_scope: FlatpakScope,
+
+    /// Automatically prune packages during sync (default: false)
+    #[serde(default)]
+    pub auto_prune: bool,
 }
 
 fn default_snapper_config() -> String {
@@ -205,8 +209,7 @@ impl ConfigPaths {
         let config_dir = if let Ok(custom) = std::env::var("ARCH_CONFIG_DIR") {
             PathBuf::from(custom)
         } else {
-            let home = std::env::var("HOME")
-                .context("HOME environment variable not set")?;
+            let home = std::env::var("HOME").context("HOME environment variable not set")?;
             PathBuf::from(home).join(".config/arch-config")
         };
 
@@ -233,7 +236,9 @@ impl ConfigPaths {
     }
 
     pub fn host_packages_file(&self, hostname: &str) -> PathBuf {
-        self.packages_dir.join("hosts").join(format!("{}.yaml", hostname))
+        self.packages_dir
+            .join("hosts")
+            .join(format!("{}.yaml", hostname))
     }
 
     pub fn modules_dir(&self) -> PathBuf {
@@ -253,11 +258,12 @@ impl Default for ConfigPaths {
 
 /// Load main configuration file
 pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
-    let content = std::fs::read_to_string(&paths.config_file)
-        .context(format!("Failed to read config file: {:?}", paths.config_file))?;
+    let content = std::fs::read_to_string(&paths.config_file).context(format!(
+        "Failed to read config file: {:?}",
+        paths.config_file
+    ))?;
 
-    serde_yaml::from_str(&content)
-        .context("Failed to parse config.yaml")
+    serde_yaml::from_str(&content).context("Failed to parse config.yaml")
 }
 
 /// Load a package list file (base, host, or module)
@@ -265,33 +271,30 @@ pub fn load_package_list<P: AsRef<Path>>(path: P) -> Result<PackageList> {
     let content = std::fs::read_to_string(path.as_ref())
         .context(format!("Failed to read package list: {:?}", path.as_ref()))?;
 
-    serde_yaml::from_str(&content)
-        .context("Failed to parse package list YAML")
+    serde_yaml::from_str(&content).context("Failed to parse package list YAML")
 }
 
 /// Load state file
 pub fn load_state(paths: &ConfigPaths) -> Result<StateFile> {
     if !paths.state_file.exists() {
-        return Ok(StateFile { packages: Vec::new() });
+        return Ok(StateFile {
+            packages: Vec::new(),
+        });
     }
 
-    let content = std::fs::read_to_string(&paths.state_file)
-        .context("Failed to read state file")?;
+    let content =
+        std::fs::read_to_string(&paths.state_file).context("Failed to read state file")?;
 
-    serde_yaml::from_str(&content)
-        .context("Failed to parse state file")
+    serde_yaml::from_str(&content).context("Failed to parse state file")
 }
 
 /// Save state file
 pub fn save_state(paths: &ConfigPaths, state: &StateFile) -> Result<()> {
-    std::fs::create_dir_all(&paths.state_dir)
-        .context("Failed to create state directory")?;
+    std::fs::create_dir_all(&paths.state_dir).context("Failed to create state directory")?;
 
-    let content = serde_yaml::to_string(state)
-        .context("Failed to serialize state")?;
+    let content = serde_yaml::to_string(state).context("Failed to serialize state")?;
 
-    std::fs::write(&paths.state_file, content)
-        .context("Failed to write state file")
+    std::fs::write(&paths.state_file, content).context("Failed to write state file")
 }
 
 #[cfg(test)]

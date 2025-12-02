@@ -48,6 +48,9 @@ regex = "1.10"
 # System hostname
 hostname = "0.4"
 
+# Progress bars and terminal UI
+indicatif = "0.17"
+
 [profile.release]
 opt-level = 3
 lto = true

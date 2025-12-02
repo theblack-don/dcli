@@ -128,7 +128,7 @@ pub fn run() -> Result<()> {
 
     // Pull latest changes
     println!();
-    println!("{} Pulling latest changes from git...", "→".blue());
+    let spinner = crate::progress::create_spinner("Pulling latest changes from git...");
 
     let status = Command::new("git")
         .current_dir(&dcli_repo)
@@ -137,8 +137,10 @@ pub fn run() -> Result<()> {
         .context("Failed to run git pull")?;
 
     if !status.success() {
+        spinner.finish_with_message("✗ Failed to pull updates");
         anyhow::bail!("Failed to pull updates");
     }
+    spinner.finish_with_message("✓ Git pull complete");
 
     // Check new version
     let new_commit = get_current_commit(&dcli_repo)?;
@@ -153,7 +155,9 @@ pub fn run() -> Result<()> {
     println!();
 
     // Build the Rust binary
-    println!("{} Building Rust binary with cargo...", "→".blue());
+    let build_spinner = crate::progress::create_spinner(
+        "Building Rust binary with cargo (this may take a minute)...",
+    );
 
     let build_status = Command::new("cargo")
         .current_dir(&dcli_repo)
@@ -162,10 +166,11 @@ pub fn run() -> Result<()> {
         .context("Failed to run cargo build")?;
 
     if !build_status.success() {
+        build_spinner.finish_with_message("✗ Build failed");
         anyhow::bail!("Failed to build dcli binary");
     }
 
-    println!("{} Build completed successfully", "✓".green());
+    build_spinner.finish_with_message("✓ Build completed successfully");
 
     // Install updated version
     println!();

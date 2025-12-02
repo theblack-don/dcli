@@ -269,14 +269,17 @@ pub fn clone(paths: &ConfigPaths) -> Result<()> {
     };
 
     // Clone repository
-    println!("{} Cloning from {}...", "→".blue(), repo_url);
+    let spinner = crate::progress::create_spinner(&format!("Cloning from {}...", repo_url));
     let result = Command::new("git")
         .args(["clone", repo_url, &config_dir.display().to_string()])
         .status();
 
     match result {
-        Ok(status) if status.success() => {}
+        Ok(status) if status.success() => {
+            spinner.finish_with_message("✓ Repository cloned successfully");
+        }
         _ => {
+            spinner.finish_with_message("✗ Clone failed");
             // Restore backup if clone failed
             if let Some(backup) = backup_dir {
                 fs::rename(&backup, config_dir)?;
@@ -479,15 +482,13 @@ pub fn push(paths: &ConfigPaths) -> Result<()> {
     }
 
     // Push to remote
-    println!("{} Pushing to remote...", "→".blue());
+    let spinner = crate::progress::create_spinner("Pushing to remote...");
     match run_git_command(&["push"]) {
         Ok(_) => {
-            println!();
-            println!("{}", "✓ Changes pushed successfully!".green());
+            spinner.finish_with_message("✓ Changes pushed successfully");
         }
         Err(e) => {
-            println!();
-            println!("{}", "Push failed".red());
+            spinner.finish_with_message("✗ Push failed");
             return Err(e);
         }
     }
@@ -509,17 +510,16 @@ pub fn pull(paths: &ConfigPaths) -> Result<()> {
     println!("{}", "Pulling updates from remote...".blue());
     println!();
 
-    println!("{} Fetching changes...", "→".blue());
+    let spinner = crate::progress::create_spinner("Fetching changes...");
     match run_git_command(&["pull"]) {
         Ok(_) => {
-            println!();
-            println!("{}", "✓ Updates pulled successfully!".green());
+            spinner.finish_with_message("✓ Updates pulled successfully");
             println!();
             println!("Run 'dcli sync' to install any new packages");
         }
         Err(e) => {
+            spinner.finish_with_message("✗ Pull failed");
             println!();
-            println!("{}", "Pull failed".red());
             return Err(e);
         }
     }

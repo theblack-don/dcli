@@ -165,6 +165,12 @@ fn display_module_inline(name: &str, description: &str, pkg_count: usize, is_ena
 }
 
 pub fn enable(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<()> {
+    let spinner = if !json {
+        Some(crate::progress::create_spinner("Checking module..."))
+    } else {
+        None
+    };
+
     let mut config = load_config(paths)?;
     let module_manager = ModuleManager::new(paths.clone());
 
@@ -183,13 +189,25 @@ pub fn enable(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<()> 
             };
             println!("{}", serde_json::to_string_pretty(&output)?);
         } else {
-            println!("{}", message.yellow());
+            if let Some(s) = spinner {
+                s.finish_with_message(message);
+            }
         }
         return Ok(());
     }
 
     // Check for conflicts
     let conflicts = module_manager.check_conflicts(&resolved_name, &config.enabled_modules)?;
+
+    // Finish spinner before any prompts
+    if let Some(s) = spinner {
+        if conflicts.is_empty() {
+            s.finish_and_clear();
+        } else {
+            s.finish_and_clear();
+        }
+    }
+
     if !conflicts.is_empty() {
         if json {
             let output = ModuleActionOutput {

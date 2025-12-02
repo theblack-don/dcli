@@ -34,9 +34,7 @@ fn get_backup_tool(paths: &ConfigPaths) -> Result<String> {
 /// Get snapper configuration to use
 fn get_snapper_config() -> String {
     // Try to read from snapper configs
-    let output = Command::new("snapper")
-        .args(["list-configs"])
-        .output();
+    let output = Command::new("snapper").args(["list-configs"]).output();
 
     if let Ok(output) = output {
         if output.status.success() {
@@ -70,22 +68,24 @@ fn get_snapper_config() -> String {
 pub fn create(paths: &ConfigPaths) -> Result<()> {
     let backup_tool = get_backup_tool(paths)?;
 
-    println!(
-        "{} Creating {} snapshot...",
-        "→".blue(),
-        backup_tool.green()
-    );
+    let spinner = crate::progress::create_spinner(&format!("Creating {} snapshot...", backup_tool));
 
     match backup_tool.as_str() {
         "timeshift" => {
             let status = Command::new("sudo")
-                .args(["timeshift", "--create", "--comments", "dcli backup (manual)"])
+                .args([
+                    "timeshift",
+                    "--create",
+                    "--comments",
+                    "dcli backup (manual)",
+                ])
                 .status()?;
 
             if status.success() {
-                println!("{} Snapshot created successfully", "✓".green());
+                spinner.finish_with_message("✓ Snapshot created successfully");
                 Ok(())
             } else {
+                spinner.finish_with_message("✗ Failed to create snapshot");
                 anyhow::bail!("Failed to create timeshift snapshot");
             }
         }
@@ -103,9 +103,10 @@ pub fn create(paths: &ConfigPaths) -> Result<()> {
                 .status()?;
 
             if status.success() {
-                println!("{} Snapshot created successfully", "✓".green());
+                spinner.finish_with_message("✓ Snapshot created successfully");
                 Ok(())
             } else {
+                spinner.finish_with_message("✗ Failed to create snapshot");
                 anyhow::bail!("Failed to create snapper snapshot");
             }
         }
@@ -166,22 +167,27 @@ pub fn restore(paths: &ConfigPaths, snapshot: Option<String>) -> Result<()> {
             let config = get_snapper_config();
 
             if let Some(snap) = snapshot {
-                println!(
-                    "{} Restoring snapshot {} using snapper undochange...",
-                    "→".blue(),
-                    snap.green()
-                );
+                let spinner = crate::progress::create_spinner(&format!(
+                    "Restoring snapshot {} using snapper...",
+                    snap
+                ));
 
                 let range = format!("{}..0", snap);
                 let status = Command::new("sudo")
                     .args(["snapper", "-c", &config, "undochange", &range])
                     .status()?;
 
-                if !status.success() {
+                if status.success() {
+                    spinner.finish_with_message("✓ Snapshot restored successfully");
+                } else {
+                    spinner.finish_with_message("✗ Failed to restore snapshot");
                     anyhow::bail!("Failed to restore snapper snapshot");
                 }
             } else {
-                println!("{}", "Snapper requires a snapshot number to restore.".yellow());
+                println!(
+                    "{}",
+                    "Snapper requires a snapshot number to restore.".yellow()
+                );
                 println!("Usage: dcli restore <snapshot-number>");
                 println!();
                 println!("Available snapshots:");
@@ -253,18 +259,14 @@ pub fn check_config(paths: &ConfigPaths) -> Result<()> {
                 "timeshift" => {
                     println!();
                     println!("Timeshift status:");
-                    let _ = Command::new("sudo")
-                        .args(["timeshift", "--list"])
-                        .status();
+                    let _ = Command::new("sudo").args(["timeshift", "--list"]).status();
                 }
                 "snapper" => {
                     let config = get_snapper_config();
                     println!("{} Snapper config: {}", "→".blue(), config.cyan());
                     println!();
                     println!("Snapper configurations:");
-                    let _ = Command::new("snapper")
-                        .args(["list-configs"])
-                        .status();
+                    let _ = Command::new("snapper").args(["list-configs"]).status();
                 }
                 _ => {}
             }

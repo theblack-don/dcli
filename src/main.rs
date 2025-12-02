@@ -2,6 +2,7 @@ mod commands;
 mod config;
 mod module;
 mod package;
+mod progress;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
