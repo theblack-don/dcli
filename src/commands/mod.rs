@@ -1,5 +1,9 @@
+pub mod backup;
 pub mod merge;
 pub mod module;
+pub mod repo;
+pub mod selfupdate;
+pub mod simple;
 pub mod status;
 pub mod sync;
 pub mod update;

@@ -23,6 +23,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Install a package with pacman
+    Install {
+        /// Package name
+        package: String,
+    },
+
+    /// Remove a package with pacman
+    Remove {
+        /// Package name
+        package: String,
+    },
+
     /// Show current configuration and sync status
     Status,
 
@@ -102,6 +114,64 @@ enum Commands {
         #[arg(long)]
         check_packages: bool,
     },
+
+    /// Git repository management
+    Repo {
+        #[command(subcommand)]
+        action: RepoAction,
+    },
+
+    /// Backup/snapshot management
+    Backup {
+        #[command(subcommand)]
+        action: Option<BackupAction>,
+    },
+
+    /// Restore from backup snapshot
+    Restore {
+        /// Snapshot ID/name
+        snapshot: Option<String>,
+    },
+
+    /// Update dcli from git repository
+    SelfUpdate,
+
+    /// Search for a package (fallback for unknown commands)
+    #[command(external_subcommand)]
+    Search(Vec<String>),
+}
+
+#[derive(Subcommand)]
+enum BackupAction {
+    /// List backup snapshots
+    List,
+
+    /// Delete a snapshot
+    Delete {
+        /// Snapshot ID/name
+        snapshot: String,
+    },
+
+    /// Check backup configuration
+    Check,
+}
+
+#[derive(Subcommand)]
+enum RepoAction {
+    /// Initialize git repository for arch-config
+    Init,
+
+    /// Clone existing arch-config repository
+    Clone,
+
+    /// Commit and push changes
+    Push,
+
+    /// Pull updates from remote
+    Pull,
+
+    /// Show repository status
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -130,6 +200,12 @@ fn main() -> Result<()> {
     let paths = ConfigPaths::new()?;
 
     match cli.command {
+        Commands::Install { package } => {
+            commands::simple::install(&package)?;
+        }
+        Commands::Remove { package } => {
+            commands::simple::remove(&package)?;
+        }
         Commands::Status => {
             commands::status::run(&paths, cli.json)?;
         }
@@ -184,6 +260,51 @@ fn main() -> Result<()> {
         }
         Commands::Validate { check_packages } => {
             commands::validate::run(&paths, check_packages, cli.json)?;
+        }
+        Commands::Repo { action } => match action {
+            RepoAction::Init => {
+                commands::repo::init(&paths)?;
+            }
+            RepoAction::Clone => {
+                commands::repo::clone(&paths)?;
+            }
+            RepoAction::Push => {
+                commands::repo::push(&paths)?;
+            }
+            RepoAction::Pull => {
+                commands::repo::pull(&paths)?;
+            }
+            RepoAction::Status => {
+                commands::repo::status(&paths)?;
+            }
+        },
+        Commands::Backup { action } => match action {
+            Some(BackupAction::List) => {
+                commands::backup::list(&paths)?;
+            }
+            Some(BackupAction::Delete { snapshot }) => {
+                commands::backup::delete(&paths, snapshot)?;
+            }
+            Some(BackupAction::Check) => {
+                commands::backup::check_config(&paths)?;
+            }
+            None => {
+                commands::backup::create(&paths)?;
+            }
+        },
+        Commands::Restore { snapshot } => {
+            commands::backup::restore(&paths, snapshot)?;
+        }
+        Commands::SelfUpdate => {
+            commands::selfupdate::run()?;
+        }
+        Commands::Search(args) => {
+            if let Some(package) = args.first() {
+                commands::simple::search(package)?;
+            } else {
+                eprintln!("Error: No package name provided");
+                std::process::exit(1);
+            }
         }
     }
 

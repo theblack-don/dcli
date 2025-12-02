@@ -1,6 +1,6 @@
 # dcli
 
-A declarative package management CLI tool for Arch Linux, inspired by NixOS.
+A declarative package management CLI tool for Arch Linux, inspired by NixOS. **Built with Rust for performance and reliability.**
 
 ## Features
 
@@ -12,19 +12,28 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS.
 - **Interactive Downgrades**: Safely downgrade packages with local cache and Arch Archive support
 - **Module System**: Organize packages into reusable modules (gaming, development, etc.)
 - **Host-Specific Configurations**: Maintain different package sets per machine
-- **Automatic Backups**: Integrates with Timeshift for automatic snapshots before changes (skip with `--no-backup`)
+- **Automatic Backups**: Integrates with Timeshift/Snapper for automatic snapshots before changes (skip with `--no-backup`)
 - **Conflict Detection**: Prevents enabling conflicting modules
 - **Post-Install Hooks**: Run scripts after package installation (skip with `--no-hooks`)
 - **Package Merge**: Import existing installed packages into your declarative config with `dcli merge`
-- **Package Management Shortcuts**: Quick wrappers around pacman and paru
+- **Git Repository Management**: Built-in commands to sync configurations across machines
+- **Self-Updating**: Update dcli itself with a single command
+- **Package Management Shortcuts**: Quick wrappers around pacman and AUR helpers
+- **Zero Runtime Dependencies**: Self-contained Rust binary with no external dependencies required
 ## Installation
 
 ### Prerequisites
 
+**Required:**
 - Arch Linux or Arch-based distribution
-- `go-yq` - Required for YAML parsing
-- `paru` - AUR helper (optional, but recommended)
-- `timeshift` - For backup functionality (optional)
+- Rust toolchain (cargo) - Only needed for building/updating, not for runtime
+  - Install with: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
+
+**Optional (recommended):**
+- `paru` or `yay` - AUR helper for AUR package support
+- `timeshift` or `snapper` - For backup/snapshot functionality
+
+**Note:** Unlike the Bash version, the Rust version has **no runtime dependencies**. No need for `go-yq` or any other tools - it's a self-contained binary!
 
 ### Install
 
@@ -35,10 +44,11 @@ cd dcli
 ```
 
 The installer will:
-1. Copy `dcli` to `/usr/local/bin/` (requires sudo)
-2. Set executable permissions
-3. Verify the installation
-4. Check for dependencies
+1. Build the Rust binary with `cargo build --release` (if not already built)
+2. Copy the binary to `/usr/local/bin/dcli` (requires sudo)
+3. Set executable permissions
+4. Verify the installation
+5. Check for optional dependencies (AUR helper, backup tools)
 
 ### Initialize Configuration
 
@@ -313,15 +323,42 @@ The following packages would be added to your host config:
 Run 'dcli merge' to add these packages.
 ```
 
-### Timeshift Backup Commands
+### Backup & Snapshot Commands
 
+dcli supports both Timeshift and Snapper for system backups. The tool will auto-detect which one you have installed, or you can configure it in `config.yaml`:
+
+```yaml
+# Optional: specify backup tool (auto-detects if not set)
+backup_tool: timeshift  # or "snapper"
+```
+
+**Backup Commands:**
 ```bash
 dcli backup                     # Create snapshot
 dcli backup list                # List snapshots
+dcli backup check               # Check backup configuration
+dcli backup delete <snapshot>   # Delete a snapshot
 dcli restore                    # Restore snapshot (interactive)
 dcli restore <snapshot>         # Restore specific snapshot
-dcli -d <snapshot>              # Delete snapshot
-dcli -c backup                  # Check snapshot integrity
+```
+
+**Timeshift Example:**
+```
+$ dcli backup
+→ Creating timeshift snapshot...
+✓ Snapshot created successfully
+```
+
+**Snapper Example:**
+```
+$ dcli backup
+→ Creating snapper snapshot...
+✓ Snapshot created successfully
+
+$ dcli backup list
+→ Snapper config: root
+# | Type   | Pre # | Date                     | Description
+0 | single |       | 2025-12-02 10:30:00      | dcli backup (manual)
 ```
 
 ### Self-Update
@@ -335,7 +372,8 @@ dcli self-update
 This will:
 - Auto-detect your dcli git repository location (or prompt you)
 - Pull the latest changes from git
-- Install the updated version to `/usr/local/bin/dcli`
+- **Build the Rust binary** with `cargo build --release`
+- Install the updated binary to `/usr/local/bin/dcli`
 - Show you what changed between versions
 
 **Example:**
@@ -343,12 +381,19 @@ This will:
 $ dcli self-update
 → Found dcli repository at: /home/user/dcli
 Current version: a1b2c3d
-→ Pulling latest changes...
-→ Installing updated dcli...
+→ Pulling latest changes from git...
+→ Building Rust binary with cargo...
+✓ Build completed successfully
+→ Installing updated dcli to /usr/local/bin...
 ✓ Update Complete!
 
 Changes: a1b2c3d → e4f5g6h
+
+To see what changed, run:
+  cd /home/user/dcli && git log --oneline a1b2c3d..e4f5g6h
 ```
+
+**Note:** The self-update command requires the Rust toolchain (cargo) to rebuild the binary. This is only needed when updating - normal usage requires no dependencies!
 
 ## Module System
 
@@ -872,6 +917,16 @@ hash -r  # Refresh shell's command cache
 
 Or restart your terminal.
 
+### Build fails during installation
+
+Make sure you have the Rust toolchain installed:
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source $HOME/.cargo/env
+```
+
+Then try the installation again.
+
 ### Sync fails with package conflicts
 
 Use pacman to resolve conflicts manually:
@@ -881,10 +936,23 @@ sudo pacman -S <conflicting-package>
 
 Then run `dcli sync` again.
 
-### Missing go-yq dependency
+### Self-update fails to build
 
+Ensure cargo is in your PATH:
 ```bash
-sudo pacman -S go-yq
+source $HOME/.cargo/env
+dcli self-update
+```
+
+### Backup commands fail
+
+Install either timeshift or snapper:
+```bash
+# For Timeshift
+sudo pacman -S timeshift
+
+# For Snapper
+sudo pacman -S snapper
 ```
 
 ## Architecture

@@ -52,9 +52,36 @@ if [ "$EUID" -eq 0 ]; then
   exit 1
 fi
 
-# Check if dcli script exists
-if [ ! -f "$SCRIPT_DIR/$SCRIPT_NAME" ]; then
-  echo -e "${RED}Error: dcli script not found in $SCRIPT_DIR${NC}" >&2
+# Check if dcli binary exists (Rust version)
+if [ ! -f "$SCRIPT_DIR/target/release/$SCRIPT_NAME" ]; then
+  echo -e "${YELLOW}Rust binary not found. Building from source...${NC}"
+  echo ""
+
+  # Check if cargo is installed
+  if ! command -v cargo &> /dev/null; then
+    echo -e "${RED}Error: cargo (Rust toolchain) not found${NC}" >&2
+    echo "Please install Rust: https://rustup.rs/" >&2
+    exit 1
+  fi
+
+  # Check if Cargo.toml exists
+  if [ ! -f "$SCRIPT_DIR/Cargo.toml" ]; then
+    echo -e "${RED}Error: Not a Rust project (Cargo.toml not found)${NC}" >&2
+    exit 1
+  fi
+
+  echo -e "${BLUE}Building dcli with cargo...${NC}"
+  if ! cargo build --release --manifest-path="$SCRIPT_DIR/Cargo.toml"; then
+    echo -e "${RED}Error: Failed to build dcli${NC}" >&2
+    exit 1
+  fi
+  echo -e "${GREEN}✓${NC} Build completed"
+  echo ""
+fi
+
+# Verify the binary exists now
+if [ ! -f "$SCRIPT_DIR/target/release/$SCRIPT_NAME" ]; then
+  echo -e "${RED}Error: dcli binary not found after build${NC}" >&2
   exit 1
 fi
 
@@ -71,8 +98,8 @@ fi
 
 # Install dcli
 echo -e "${BLUE}Installing dcli to $INSTALL_DIR...${NC}"
-if sudo cp "$SCRIPT_DIR/$SCRIPT_NAME" "$INSTALL_DIR/$SCRIPT_NAME"; then
-  echo -e "${GREEN}✓${NC} Copied dcli to $INSTALL_DIR"
+if sudo cp "$SCRIPT_DIR/target/release/$SCRIPT_NAME" "$INSTALL_DIR/$SCRIPT_NAME"; then
+  echo -e "${GREEN}✓${NC} Copied dcli binary to $INSTALL_DIR"
 else
   echo -e "${RED}Error: Failed to copy dcli${NC}" >&2
   exit 1
@@ -115,7 +142,7 @@ echo -e "${BLUE}Checking dependencies...${NC}"
 
 read aur_helper aur_helper_url <<< "$(get_aur_helper)"
 
-dependencies=("go-yq" "$aur_helper" "timeshift")
+dependencies=("$aur_helper" "timeshift")
 missing_deps=()
 installable_deps=()
 
@@ -128,7 +155,7 @@ for dep in "${dependencies[@]}"; do
 
     # Track which dependencies can be auto-installed
     case $dep in
-      go-yq|timeshift)
+      timeshift)
         installable_deps+=("$dep")
         ;;
     esac
@@ -140,9 +167,6 @@ if [ ${#missing_deps[@]} -gt 0 ]; then
   echo -e "${YELLOW}Missing dependencies:${NC}"
   for dep in "${missing_deps[@]}"; do
     case $dep in
-      go-yq)
-        echo "  • go-yq - Required for YAML parsing (REQUIRED)"
-        ;;
       "$aur_helper")
         echo "  • ${aur_helper} - AUR helper (optional, but recommended)"
         echo "    Install from: ${aur_helper_url}"
@@ -179,13 +203,6 @@ if [ ${#missing_deps[@]} -gt 0 ]; then
     fi
   fi
 
-  # Check if go-yq is still missing (it's required)
-  if printf '%s\n' "${missing_deps[@]}" | grep -q "^go-yq$"; then
-    echo ""
-    echo -e "${RED}Error: go-yq is required for dcli to function${NC}" >&2
-    echo "Please install it manually: sudo pacman -S go-yq" >&2
-    exit 1
-  fi
 fi
 
 echo ""
