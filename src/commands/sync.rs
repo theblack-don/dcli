@@ -331,12 +331,7 @@ pub fn run(
 
     // Create backup unless --no-backup
     if !no_backup && !json {
-        let spinner = crate::progress::create_spinner("Backup in progress...");
-        spinner.enable_steady_tick(std::time::Duration::from_millis(100));
-
         let result = create_backup("dcli sync autobackup");
-
-        spinner.finish_and_clear();
 
         if result.is_ok() {
             println!("{}", "✓ Backup created successfully".green());

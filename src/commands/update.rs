@@ -14,16 +14,11 @@ pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
 
     // Create backup unless --no-backup
     if !no_backup {
-        let spinner = crate::progress::create_spinner("Backup in progress...");
-        spinner.enable_steady_tick(std::time::Duration::from_millis(100));
-
         let result = create_backup();
 
         if result.is_ok() {
-            spinner.finish_and_clear();
             println!("{}", "✓ Backup created successfully".green());
         } else {
-            spinner.finish_and_clear();
             println!("{}", "⚠ Warning: Failed to create backup".yellow());
         }
 
