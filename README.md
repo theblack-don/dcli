@@ -26,14 +26,28 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS. **B
 
 **Required:**
 - Arch Linux or Arch-based distribution
-- Rust toolchain (cargo) - Only needed for building/updating, not for runtime
-  - Install with: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
+- **Rust toolchain (cargo)** - Only needed for building/updating, not for runtime
+  - The install script will offer to install Rust automatically if not found
+  - Or install manually: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
 
 **Optional (recommended):**
 - `paru` or `yay` - AUR helper for AUR package support
 - `timeshift` or `snapper` - For backup/snapshot functionality
 
-**Note:** Unlike the Bash version, the Rust version has **no runtime dependencies**. No need for `go-yq` or any other tools - it's a self-contained binary!
+**Note:** Unlike the Bash version, the Rust version has **no runtime dependencies**. No need for `go-yq`, `inetutils`, or any other tools - it's a self-contained binary!
+
+### Upgrading from Bash Version
+
+If you previously installed the bash-based version of dcli, you need to reinstall:
+
+```bash
+cd dcli
+git pull
+./install.sh
+# Answer 'y' when prompted to reinstall
+```
+
+The new Rust version is a drop-in replacement with the same commands and configuration files. Your existing `~/.config/arch-config/` will continue to work without changes.
 
 ### Install
 
@@ -44,11 +58,12 @@ cd dcli
 ```
 
 The installer will:
-1. Build the Rust binary with `cargo build --release` (if not already built)
-2. Copy the binary to `/usr/local/bin/dcli` (requires sudo)
-3. Set executable permissions
-4. Verify the installation
-5. Check for optional dependencies (AUR helper, backup tools)
+1. Check for Rust and offer to install it automatically if not found
+2. Build the Rust binary with `cargo build --release` (if not already built)
+3. Copy the binary to `/usr/local/bin/dcli` (requires sudo)
+4. Set executable permissions
+5. Verify the installation
+6. Check for optional dependencies (AUR helper, backup tools)
 
 ### Migrating from Bash Version to Rust Version
 
@@ -957,6 +972,19 @@ dcli sync
 
 ## Troubleshooting
 
+### "hostname: command not found" error
+
+If you see this error when running `dcli init` or `dcli repo clone`, you're running the old bash-based version of dcli. To fix:
+
+```bash
+cd dcli
+git pull
+./install.sh
+# Answer 'y' when prompted to reinstall
+```
+
+The new Rust version doesn't require the `hostname` command and has no runtime dependencies.
+
 ### dcli not found after installation
 
 Try:
@@ -966,15 +994,39 @@ hash -r  # Refresh shell's command cache
 
 Or restart your terminal.
 
-### Build fails during installation
+### "cargo (Rust toolchain) not found" error
 
-Make sure you have the Rust toolchain installed:
+The install script will offer to install Rust automatically. If you prefer to install manually:
+
 ```bash
+# Option 1: Install with rustup (recommended)
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source $HOME/.cargo/env
+./install.sh
+
+# Option 2: Install from Arch repos
+sudo pacman -S rust
+./install.sh
+```
+
+**Note:** If you just installed Rust, you may need to reload your shell environment:
+```bash
 source $HOME/.cargo/env
 ```
 
-Then try the installation again.
+### Build fails during installation
+
+If the build fails even with Rust installed, make sure cargo is in your PATH:
+```bash
+source $HOME/.cargo/env
+./install.sh
+```
+
+You can also try cleaning the build cache:
+```bash
+cargo clean
+./install.sh
+```
 
 ### Sync fails with package conflicts
 

@@ -60,8 +60,46 @@ if [ ! -f "$SCRIPT_DIR/target/release/$SCRIPT_NAME" ]; then
   # Check if cargo is installed
   if ! command -v cargo &> /dev/null; then
     echo -e "${RED}Error: cargo (Rust toolchain) not found${NC}" >&2
-    echo "Please install Rust: https://rustup.rs/" >&2
-    exit 1
+    echo ""
+    echo "dcli requires Rust to build. You have two options:" >&2
+    echo ""
+    echo "Option 1 - Install Rust with rustup (recommended):" >&2
+    echo "  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh" >&2
+    echo "  source \$HOME/.cargo/env" >&2
+    echo "  ./install.sh" >&2
+    echo ""
+    echo "Option 2 - Install Rust from Arch repos (may be older):" >&2
+    echo "  sudo pacman -S rust" >&2
+    echo "  ./install.sh" >&2
+    echo ""
+    read -p "Would you like to install Rust now with rustup? [Y/n] " -r
+    echo
+    if [[ ! $REPLY =~ ^[Nn]$ ]]; then
+      echo -e "${BLUE}Installing Rust...${NC}"
+      if curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y; then
+        echo ""
+        echo -e "${GREEN}✓${NC} Rust installed successfully"
+        echo -e "${BLUE}Loading Rust environment...${NC}"
+        source "$HOME/.cargo/env"
+
+        # Verify cargo is now available
+        if ! command -v cargo &> /dev/null; then
+          echo -e "${RED}Error: cargo still not found after installation${NC}" >&2
+          echo "Please restart your terminal and run ./install.sh again" >&2
+          exit 1
+        fi
+        echo -e "${GREEN}✓${NC} Rust is ready"
+        echo ""
+      else
+        echo -e "${RED}Error: Failed to install Rust${NC}" >&2
+        echo "Please install manually and try again" >&2
+        exit 1
+      fi
+    else
+      echo -e "${YELLOW}Installation cancelled${NC}"
+      echo "Install Rust and run ./install.sh again"
+      exit 1
+    fi
   fi
 
   # Check if Cargo.toml exists
@@ -88,6 +126,13 @@ fi
 # Check if dcli is already installed
 if [ -f "$INSTALL_DIR/$SCRIPT_NAME" ]; then
   echo -e "${YELLOW}Warning: dcli is already installed at $INSTALL_DIR/$SCRIPT_NAME${NC}"
+
+  # Check if it's the old bash version (will be a text file with shebang)
+  if head -n 1 "$INSTALL_DIR/$SCRIPT_NAME" 2>/dev/null | grep -q "^#!/"; then
+    echo -e "${YELLOW}⚠ Detected old bash-based version of dcli${NC}"
+    echo -e "${BLUE}This will be replaced with the new Rust-based version${NC}"
+  fi
+
   read -p "Do you want to reinstall? [y/N] " -n 1 -r
   echo
   if [[ ! $REPLY =~ ^[Yy]$ ]]; then

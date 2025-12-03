@@ -10,6 +10,9 @@ use crate::config::ConfigPaths;
 
 /// Initialize git repository for arch-config
 pub fn init(paths: &ConfigPaths) -> Result<()> {
+    // Check if git is installed before proceeding
+    check_git_installed()?;
+
     let config_dir = &paths.config_dir;
     env::set_current_dir(config_dir)
         .with_context(|| format!("Failed to change to directory: {}", config_dir.display()))?;
