@@ -14,9 +14,20 @@ pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
 
     // Create backup unless --no-backup
     if !no_backup {
-        println!();
-        println!("{} Creating backup before update...", "→".blue());
-        create_backup()?;
+        let spinner = crate::progress::create_spinner("Backup in progress...");
+        spinner.enable_steady_tick(std::time::Duration::from_millis(100));
+
+        let result = create_backup();
+
+        if result.is_ok() {
+            spinner.finish_and_clear();
+            println!("{}", "✓ Backup created successfully".green());
+        } else {
+            spinner.finish_and_clear();
+            println!("{}", "⚠ Warning: Failed to create backup".yellow());
+        }
+
+        result?;
         println!();
     }
 
@@ -79,10 +90,8 @@ pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
 
     // Build command with ignore list
     println!();
-    println!("{}", "Starting system update...".blue());
-    println!();
 
-    let mut args = vec!["--noconfirm", "-Syu"];
+    let mut args = vec!["-Syu"];
     let mut ignore_args = Vec::new();
 
     for pkg in &ignore_packages {
@@ -92,29 +101,21 @@ pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
     let ignore_refs: Vec<&str> = ignore_args.iter().map(|s| s.as_str()).collect();
     args.extend(&ignore_refs);
 
-    // Create spinner for the update process
-    let update_message = if !ignore_packages.is_empty() {
-        "Updating system packages (respecting version constraints)..."
-    } else {
-        "Updating system packages..."
-    };
-
-    let spinner = crate::progress::create_spinner(update_message);
-    spinner.enable_steady_tick(std::time::Duration::from_millis(100));
-
-    // Execute update with output redirected to null to hide pacman's progress
+    // Execute update with interactive mode to allow user to resolve conflicts
     let status = Command::new(&aur_helper)
         .args(&args)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
         .status()
         .context(format!("Failed to run {} -Syu", aur_helper))?;
 
     // Show completion message
+    println!();
     if status.success() {
-        spinner.finish_with_message("✓ System update complete!");
+        println!("{}", "✓ System update complete!".green());
     } else {
-        spinner.finish_with_message("⚠ System update completed with errors");
+        println!("{}", "⚠ System update completed with errors".yellow());
         anyhow::bail!("Update failed");
     }
 
@@ -152,19 +153,10 @@ fn create_backup() -> Result<()> {
     let backup_tool = detect_backup_tool();
 
     if backup_tool.is_none() {
-        println!(
-            "{}",
-            "Warning: No backup tool found (timeshift or snapper)".yellow()
-        );
-        println!("{}", "Skipping backup...".yellow());
-        return Ok(());
+        anyhow::bail!("No backup tool found (timeshift or snapper)");
     }
 
     let tool = backup_tool.unwrap();
-    let spinner = crate::progress::create_spinner(&format!(
-        "Creating {} snapshot (this may take a moment)...",
-        tool
-    ));
 
     let status = match tool.as_str() {
         "timeshift" => Command::new("sudo")
@@ -175,6 +167,8 @@ fn create_backup() -> Result<()> {
                 "dcli update autobackup",
                 "--scripted",
             ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
             .context("Failed to run timeshift")?,
         "snapper" => {
@@ -189,19 +183,17 @@ fn create_backup() -> Result<()> {
                     "-d",
                     "dcli update autobackup",
                 ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .status()
                 .context("Failed to run snapper")?
         }
         _ => return Ok(()),
     };
 
-    if status.success() {
-        spinner.finish_with_message("✓ Backup created successfully");
-    } else {
-        spinner.finish_with_message("⚠ Warning: Failed to create backup");
-        println!("{}", "Continuing anyway...".yellow());
+    if !status.success() {
+        anyhow::bail!("Backup creation failed");
     }
-    println!();
 
     Ok(())
 }

@@ -331,9 +331,19 @@ pub fn run(
 
     // Create backup unless --no-backup
     if !no_backup && !json {
-        println!();
-        println!("{}", "Creating backup...".blue());
-        create_backup("dcli sync autobackup")?;
+        let spinner = crate::progress::create_spinner("Backup in progress...");
+        spinner.enable_steady_tick(std::time::Duration::from_millis(100));
+
+        let result = create_backup("dcli sync autobackup");
+
+        spinner.finish_and_clear();
+
+        if result.is_ok() {
+            println!("{}", "✓ Backup created successfully".green());
+        } else {
+            println!("{}", "⚠ Warning: Failed to create backup".yellow());
+            println!("{}", "  Continuing without backup...".yellow());
+        }
     }
 
     // Execute sync operations
@@ -495,58 +505,32 @@ fn execute_sync(
     let mut all_installs = to_install.to_vec();
     all_installs.extend(to_upgrade.iter().cloned());
 
-    // Calculate total operations to determine if we need a spinner
-    let total_operations =
-        all_installs.len() + flatpak_to_install.len() + to_remove.len() + flatpak_to_remove.len();
-    let sync_spinner = if !json && total_operations > 0 {
-        let spinner = crate::progress::create_spinner("Syncing packages...");
-        spinner.enable_steady_tick(std::time::Duration::from_millis(100));
-        Some(spinner)
-    } else {
-        None
-    };
-
     if !all_installs.is_empty() {
-        if sync_spinner.is_some() {
-            // Install packages one by one to show individual progress
-            let aur_helper = find_aur_helper()?;
-            for package in all_installs.iter() {
-                let pkg_pb = crate::progress::create_package_progress_bar(package);
-                pkg_pb.enable_steady_tick(std::time::Duration::from_millis(100));
-                pkg_pb.set_position(0);
-
-                // Install single package
-                let install_args = vec!["--noconfirm", "-S", package.as_str()];
-
-                let result = execute_command(&aur_helper, &install_args, json, true);
-
-                if result.is_ok() {
-                    pkg_pb.set_position(100);
-                    pkg_pb.finish_with_message(format!("✓ {}", package));
-                } else {
-                    pkg_pb.finish_with_message(format!("✗ {} (failed)", package));
-                }
-            }
-        } else if !json {
+        if !json {
             println!();
-            println!(
-                "{}",
-                format!("Installing {} packages...", all_installs.len()).blue()
-            );
 
+            let aur_helper = find_aur_helper()?;
+            let mut install_args = vec!["-S"];
+            let package_refs: Vec<&str> = all_installs.iter().map(|s| s.as_str()).collect();
+            install_args.extend(package_refs);
+
+            execute_command(&aur_helper, &install_args, json, false)?;
+
+            println!();
+            println!("{}", "✓ Packages synced successfully".green());
+        } else {
             let aur_helper = find_aur_helper()?;
             let mut install_args = vec!["--noconfirm", "-S"];
             let package_refs: Vec<&str> = all_installs.iter().map(|s| s.as_str()).collect();
             install_args.extend(package_refs);
-            execute_command(&aur_helper, &install_args, json, false)?;
 
-            println!("{}", "Packages installed successfully".green());
+            execute_command(&aur_helper, &install_args, json, false)?;
         }
     }
 
     // Install flatpaks
     if !flatpak_to_install.is_empty() {
-        if !json && sync_spinner.is_none() {
+        if !json {
             println!();
             println!(
                 "{}",
@@ -555,22 +539,17 @@ fn execute_sync(
         }
 
         for pkg in flatpak_to_install {
-            execute_command(
-                "flatpak",
-                &["install", "-y", pkg],
-                json,
-                sync_spinner.is_some(),
-            )?;
+            execute_command("flatpak", &["install", "-y", pkg], json, false)?;
         }
 
-        if !json && sync_spinner.is_none() {
-            println!("{}", "Flatpaks installed successfully".green());
+        if !json {
+            println!("{}", "✓ Flatpaks installed successfully".green());
         }
     }
 
     // Remove packages
     if !to_remove.is_empty() {
-        if !json && sync_spinner.is_none() {
+        if !json {
             println!();
             println!("{}", "Removing packages...".blue());
         }
@@ -578,37 +557,27 @@ fn execute_sync(
         let mut remove_args: Vec<&str> = vec!["pacman", "-Rs", "--noconfirm"];
         remove_args.extend(to_remove.iter().map(|s| s.as_str()));
 
-        execute_command("sudo", &remove_args, json, sync_spinner.is_some())?;
+        execute_command("sudo", &remove_args, json, false)?;
 
-        if !json && sync_spinner.is_none() {
-            println!("{}", "Packages removed successfully".green());
+        if !json {
+            println!("{}", "✓ Packages removed successfully".green());
         }
     }
 
     // Remove flatpaks
     if !flatpak_to_remove.is_empty() {
-        if !json && sync_spinner.is_none() {
+        if !json {
             println!();
             println!("{}", "Removing flatpaks...".blue());
         }
 
         for pkg in flatpak_to_remove {
-            execute_command(
-                "flatpak",
-                &["uninstall", "-y", pkg],
-                json,
-                sync_spinner.is_some(),
-            )?;
+            execute_command("flatpak", &["uninstall", "-y", pkg], json, false)?;
         }
 
-        if !json && sync_spinner.is_none() {
-            println!("{}", "Flatpaks removed successfully".green());
+        if !json {
+            println!("{}", "✓ Flatpaks removed successfully".green());
         }
-    }
-
-    // Finish spinner
-    if let Some(spinner) = sync_spinner {
-        spinner.finish_and_clear();
     }
 
     Ok(())
@@ -767,6 +736,11 @@ fn execute_command(program: &str, args: &[&str], json: bool, suppress_output: bo
         // Suppress output in JSON mode or when showing progress bars
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::null());
+    } else {
+        // In interactive mode, inherit stdin/stdout/stderr to allow user interaction
+        cmd.stdin(std::process::Stdio::inherit());
+        cmd.stdout(std::process::Stdio::inherit());
+        cmd.stderr(std::process::Stdio::inherit());
     }
 
     let status = cmd
@@ -785,6 +759,8 @@ fn create_backup(message: &str) -> Result<()> {
     if which::which("timeshift").is_ok() {
         let status = std::process::Command::new("sudo")
             .args(["timeshift", "--create", "--comments", message, "--scripted"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
             .context("Failed to run timeshift")?;
 
@@ -794,6 +770,8 @@ fn create_backup(message: &str) -> Result<()> {
     } else if which::which("snapper").is_ok() {
         let status = std::process::Command::new("sudo")
             .args(["snapper", "create", "--description", message])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
             .context("Failed to run snapper")?;
 
@@ -801,10 +779,7 @@ fn create_backup(message: &str) -> Result<()> {
             anyhow::bail!("Snapper snapshot creation failed");
         }
     } else {
-        println!(
-            "{}",
-            "Warning: No backup tool found (timeshift/snapper)".yellow()
-        );
+        anyhow::bail!("No backup tool found (timeshift/snapper)");
     }
 
     Ok(())
