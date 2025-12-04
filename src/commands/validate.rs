@@ -262,6 +262,11 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                 .to_string();
             let base_name = path.file_stem().unwrap().to_string_lossy().to_string();
 
+            // Skip module.yaml files - they're part of directory modules, not standalone modules
+            if base_name == "module" {
+                continue;
+            }
+
             // Check YAML syntax
             match std::fs::read_to_string(path) {
                 Ok(content) => {

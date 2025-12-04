@@ -159,7 +159,14 @@ pub fn run() -> Result<()> {
         "Building Rust binary with cargo (this may take a minute)...",
     );
 
-    let build_status = Command::new("cargo")
+    // Find cargo executable (check common locations)
+    let cargo_cmd = if let Ok(cargo_path) = which::which("cargo") {
+        cargo_path.to_string_lossy().to_string()
+    } else {
+        "cargo".to_string() // Fallback to PATH
+    };
+
+    let build_status = Command::new(&cargo_cmd)
         .current_dir(&dcli_repo)
         .args(["build", "--release"])
         .status()
