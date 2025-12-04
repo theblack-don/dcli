@@ -611,13 +611,7 @@ pub fn validate_module(module: &ModuleStructure, module_name: &str) -> ModuleVal
                 );
             }
 
-            // Warn if dotfiles directory exists (not yet supported)
-            if dir.dotfiles_dir.is_some() {
-                result.warnings.push(
-                    "dotfiles/ directory found but dotfiles support is not yet implemented"
-                        .to_string(),
-                );
-            }
+            // Note: dotfiles/ directory is allowed - users can handle dotfiles in their post-install hooks
 
             // Validate no duplicate packages across all package files
             let mut seen = std::collections::HashSet::new();

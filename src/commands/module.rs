@@ -270,7 +270,23 @@ pub fn enable(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<()> 
             "{}",
             format!("✓ Enabled module '{}'", resolved_name).green()
         );
-        println!("Run 'dcli sync' to install packages");
+        println!();
+
+        // Prompt to sync
+        print!("Run sync now to install packages? [Y/n] ");
+        io::stdout().flush()?;
+
+        let mut input = String::new();
+        io::stdin().read_line(&mut input)?;
+        let input = input.trim().to_lowercase();
+
+        if input.is_empty() || input == "y" || input == "yes" {
+            println!();
+            // Run sync command
+            crate::commands::sync::run(paths, false, false, false, false, false, false)?;
+        } else {
+            println!("Skipped sync. Run 'dcli sync' later to install packages.");
+        }
     }
 
     Ok(())
