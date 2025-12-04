@@ -6,7 +6,6 @@ mod progress;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use colored::*;
 
 use config::ConfigPaths;
 

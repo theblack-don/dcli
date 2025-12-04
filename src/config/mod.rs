@@ -49,6 +49,7 @@ pub enum FlatpakScope {
 }
 
 impl FlatpakScope {
+    #[allow(dead_code)]
     pub fn as_flag(&self) -> &str {
         match self {
             FlatpakScope::User => "--user",
@@ -144,7 +145,7 @@ pub enum ConstraintType {
     Maximum,
 }
 
-/// Package list file (base.yaml, host files, modules)
+/// Package list file (base.yaml, host files, legacy modules)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageList {
     /// Description of the package list
@@ -168,8 +169,119 @@ pub struct PackageList {
     pub post_install_hook: Option<String>,
 }
 
+/// Module structure - can be either legacy (single file) or directory-based
+#[derive(Debug, Clone)]
+pub enum ModuleStructure {
+    /// Legacy format: single .yaml file with all content
+    Legacy { path: PathBuf, content: PackageList },
+    /// Directory format: module/ directory with module.yaml manifest
+    Directory(DirectoryModule),
+}
+
+impl ModuleStructure {
+    /// Get the description from either format
+    pub fn description(&self) -> &str {
+        match self {
+            ModuleStructure::Legacy { content, .. } => &content.description,
+            ModuleStructure::Directory(dir) => &dir.manifest.description,
+        }
+    }
+
+    /// Get conflicts from either format
+    pub fn conflicts(&self) -> &[String] {
+        match self {
+            ModuleStructure::Legacy { content, .. } => &content.conflicts,
+            ModuleStructure::Directory(dir) => &dir.manifest.conflicts,
+        }
+    }
+
+    /// Get post-install hook from either format
+    pub fn post_install_hook(&self) -> Option<&str> {
+        match self {
+            ModuleStructure::Legacy { content, .. } => content.post_install_hook.as_deref(),
+            ModuleStructure::Directory(dir) => dir.manifest.post_install_hook.as_deref(),
+        }
+    }
+
+    /// Get all packages from either format
+    pub fn packages(&self) -> Vec<PackageEntry> {
+        match self {
+            ModuleStructure::Legacy { content, .. } => content.packages.clone(),
+            ModuleStructure::Directory(dir) => {
+                // Merge packages from all package files
+                let mut all_packages = Vec::new();
+                for pkg_list in &dir.package_lists {
+                    all_packages.extend(pkg_list.packages.clone());
+                }
+                all_packages
+            }
+        }
+    }
+
+    /// Get the root directory for this module (for resolving relative paths)
+    pub fn root_dir(&self) -> PathBuf {
+        match self {
+            ModuleStructure::Legacy { path, .. } => {
+                // For legacy modules, use the parent directory
+                path.parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("."))
+            }
+            ModuleStructure::Directory(dir) => dir.root.clone(),
+        }
+    }
+
+    /// Check if this is a directory module
+    pub fn is_directory(&self) -> bool {
+        matches!(self, ModuleStructure::Directory(_))
+    }
+}
+
+/// Directory-based module structure
+#[derive(Debug, Clone)]
+pub struct DirectoryModule {
+    /// Root directory of the module
+    pub root: PathBuf,
+
+    /// Module manifest (module.yaml)
+    pub manifest: ModuleManifest,
+
+    /// Loaded package lists from all package YAML files
+    pub package_lists: Vec<PackageList>,
+
+    /// Package file paths (for reference)
+    pub package_file_paths: Vec<PathBuf>,
+
+    /// Scripts directory (if exists)
+    pub scripts_dir: Option<PathBuf>,
+
+    /// Dotfiles directory (if exists)
+    pub dotfiles_dir: Option<PathBuf>,
+}
+
+/// Module manifest (module.yaml in directory-based modules)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleManifest {
+    /// Description of the module
+    #[serde(default)]
+    pub description: String,
+
+    /// Conflicting modules
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+
+    /// Post-install hook script path (relative to module directory)
+    #[serde(default)]
+    pub post_install_hook: Option<String>,
+
+    /// Explicit list of package files to load (empty = auto-discover)
+    #[serde(default)]
+    pub package_files: Vec<String>,
+}
+
 /// State file tracking installed packages
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(dead_code)]
 pub struct StateFile {
     /// List of installed packages with versions
     #[serde(default)]
@@ -177,6 +289,7 @@ pub struct StateFile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(dead_code)]
 pub struct InstalledPackage {
     pub name: String,
 
@@ -187,12 +300,14 @@ pub struct InstalledPackage {
     pub r#type: PackageType,
 }
 
+#[allow(dead_code)]
 fn default_package_type() -> PackageType {
     PackageType::Pacman
 }
 
 /// Configuration paths
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct ConfigPaths {
     pub config_dir: PathBuf,
     pub config_file: PathBuf,
@@ -266,7 +381,7 @@ pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
     serde_yaml::from_str(&content).context("Failed to parse config.yaml")
 }
 
-/// Load a package list file (base, host, or module)
+/// Load a package list file (base, host, or legacy module)
 pub fn load_package_list<P: AsRef<Path>>(path: P) -> Result<PackageList> {
     let content = std::fs::read_to_string(path.as_ref())
         .context(format!("Failed to read package list: {:?}", path.as_ref()))?;
@@ -274,7 +389,267 @@ pub fn load_package_list<P: AsRef<Path>>(path: P) -> Result<PackageList> {
     serde_yaml::from_str(&content).context("Failed to parse package list YAML")
 }
 
+/// Load a module (detects legacy vs directory format automatically)
+pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
+    let path = path.as_ref();
+
+    if path.is_file() {
+        // Legacy format: single YAML file
+        let content = load_package_list(path)?;
+        Ok(ModuleStructure::Legacy {
+            path: path.to_path_buf(),
+            content,
+        })
+    } else if path.is_dir() {
+        // Directory format: load module.yaml manifest
+        let manifest_path = path.join("module.yaml");
+        if !manifest_path.exists() {
+            anyhow::bail!("Directory module must contain 'module.yaml': {:?}", path);
+        }
+
+        let manifest_content = std::fs::read_to_string(&manifest_path)
+            .context(format!("Failed to read module.yaml: {:?}", manifest_path))?;
+
+        let manifest: ModuleManifest =
+            serde_yaml::from_str(&manifest_content).context("Failed to parse module.yaml")?;
+
+        // Discover or load package files
+        let package_file_paths = if manifest.package_files.is_empty() {
+            // Auto-discover: find all *.yaml files except module.yaml
+            discover_package_files(path)?
+        } else {
+            // Use explicit list from manifest
+            manifest
+                .package_files
+                .iter()
+                .map(|f| path.join(f))
+                .collect()
+        };
+
+        // Load all package lists
+        let mut package_lists = Vec::new();
+        for pkg_path in &package_file_paths {
+            if !pkg_path.exists() {
+                anyhow::bail!("Package file not found: {:?}", pkg_path);
+            }
+            let pkg_list = load_package_list(pkg_path)?;
+            package_lists.push(pkg_list);
+        }
+
+        // Check for scripts and dotfiles directories
+        let scripts_dir = path.join("scripts");
+        let scripts_dir = if scripts_dir.exists() && scripts_dir.is_dir() {
+            Some(scripts_dir)
+        } else {
+            None
+        };
+
+        let dotfiles_dir = path.join("dotfiles");
+        let dotfiles_dir = if dotfiles_dir.exists() && dotfiles_dir.is_dir() {
+            Some(dotfiles_dir)
+        } else {
+            None
+        };
+
+        Ok(ModuleStructure::Directory(DirectoryModule {
+            root: path.to_path_buf(),
+            manifest,
+            package_lists,
+            package_file_paths,
+            scripts_dir,
+            dotfiles_dir,
+        }))
+    } else {
+        anyhow::bail!("Module path is neither a file nor directory: {:?}", path)
+    }
+}
+
+/// Discover package YAML files in a module directory (excludes module.yaml)
+fn discover_package_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+
+    for entry in std::fs::read_dir(dir).context(format!("Failed to read directory: {:?}", dir))? {
+        let entry = entry?;
+        let path = entry.path();
+
+        if path.is_file()
+            && path.extension().map(|s| s == "yaml").unwrap_or(false)
+            && path.file_name() != Some(std::ffi::OsStr::new("module.yaml"))
+        {
+            files.push(path);
+        }
+    }
+
+    files.sort();
+    Ok(files)
+}
+
+/// Validation result for modules
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct ModuleValidationResult {
+    pub module_name: String,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl ModuleValidationResult {
+    pub fn new(module_name: String) -> Self {
+        Self {
+            module_name,
+            errors: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn has_errors(&self) -> bool {
+        !self.errors.is_empty()
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.errors.is_empty() && self.warnings.is_empty()
+    }
+}
+
+/// Validate a module structure
+pub fn validate_module(module: &ModuleStructure, module_name: &str) -> ModuleValidationResult {
+    let mut result = ModuleValidationResult::new(module_name.to_string());
+
+    match module {
+        ModuleStructure::Legacy { content, .. } => {
+            // Validate legacy module
+            if content.description.is_empty() {
+                result
+                    .warnings
+                    .push("Module has no description".to_string());
+            }
+
+            // Empty post_install_hook is fine - just ignore it
+            // Only validate if hook is actually specified with a non-empty value
+            if let Some(hook) = &content.post_install_hook {
+                if !hook.is_empty() {
+                    // Hook is specified - for legacy modules, we can't validate the path
+                    // since it's resolved relative to config_dir at runtime
+                    // Just check that it's not obviously invalid
+                }
+            }
+
+            // Validate no duplicate packages
+            let mut seen = std::collections::HashSet::new();
+            for pkg in &content.packages {
+                let name = pkg.name();
+                if !seen.insert(name) {
+                    result.errors.push(format!("Duplicate package: {}", name));
+                }
+            }
+        }
+        ModuleStructure::Directory(dir) => {
+            // Validate directory module
+            if dir.manifest.description.is_empty() {
+                result
+                    .warnings
+                    .push("Module has no description".to_string());
+            }
+
+            // Validate package files exist and are non-empty
+            if dir.package_lists.is_empty() {
+                result
+                    .warnings
+                    .push("No package files found (module has no packages)".to_string());
+            }
+
+            // Check for empty package files
+            for (idx, pkg_list) in dir.package_lists.iter().enumerate() {
+                if pkg_list.packages.is_empty() {
+                    let file_name = dir
+                        .package_file_paths
+                        .get(idx)
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("unknown");
+                    result
+                        .warnings
+                        .push(format!("Package file '{}' is empty", file_name));
+                }
+            }
+
+            // Validate post-install hook exists if specified (non-empty)
+            if let Some(hook) = &dir.manifest.post_install_hook {
+                if !hook.is_empty() {
+                    // Hook is specified - validate it exists
+                    let hook_path = if Path::new(hook).is_absolute() {
+                        PathBuf::from(hook)
+                    } else {
+                        dir.root.join(hook)
+                    };
+
+                    if !hook_path.exists() {
+                        result.errors.push(format!(
+                            "post_install_hook script not found: {} (resolved to {:?})",
+                            hook, hook_path
+                        ));
+                    } else if !hook_path.is_file() {
+                        result
+                            .errors
+                            .push(format!("post_install_hook is not a file: {}", hook));
+                    }
+
+                    // If hook is in scripts/ subdirectory, ensure it's in our scripts dir
+                    if hook.starts_with("scripts/") && dir.scripts_dir.is_none() {
+                        result.errors.push(
+                            "post_install_hook references 'scripts/' but scripts directory doesn't exist".to_string()
+                        );
+                    }
+                }
+            }
+
+            // Warn if scripts directory exists but no hook
+            if dir.scripts_dir.is_some() && dir.manifest.post_install_hook.is_none() {
+                result.warnings.push(
+                    "scripts/ directory exists but no post_install_hook is configured".to_string(),
+                );
+            }
+
+            // Warn if dotfiles directory exists (not yet supported)
+            if dir.dotfiles_dir.is_some() {
+                result.warnings.push(
+                    "dotfiles/ directory found but dotfiles support is not yet implemented"
+                        .to_string(),
+                );
+            }
+
+            // Validate no duplicate packages across all package files
+            let mut seen = std::collections::HashSet::new();
+            for pkg_list in &dir.package_lists {
+                for pkg in &pkg_list.packages {
+                    let name = pkg.name();
+                    if !seen.insert(name) {
+                        result
+                            .errors
+                            .push(format!("Duplicate package across files: {}", name));
+                    }
+                }
+            }
+
+            // Validate package files in manifest actually exist
+            for specified_file in &dir.manifest.package_files {
+                let file_path = dir.root.join(specified_file);
+                if !file_path.exists() {
+                    result.errors.push(format!(
+                        "Package file specified in manifest not found: {}",
+                        specified_file
+                    ));
+                }
+            }
+        }
+    }
+
+    result
+}
+
 /// Load state file
+#[allow(dead_code)]
 pub fn load_state(paths: &ConfigPaths) -> Result<StateFile> {
     if !paths.state_file.exists() {
         return Ok(StateFile {
@@ -289,6 +664,7 @@ pub fn load_state(paths: &ConfigPaths) -> Result<StateFile> {
 }
 
 /// Save state file
+#[allow(dead_code)]
 pub fn save_state(paths: &ConfigPaths, state: &StateFile) -> Result<()> {
     std::fs::create_dir_all(&paths.state_dir).context("Failed to create state directory")?;
 

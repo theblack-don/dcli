@@ -28,26 +28,31 @@ pub fn run(paths: &ConfigPaths) -> Result<()> {
 
     // Create directory structure
     println!("{} Creating directory structure...", "→".blue());
-    
-    fs::create_dir_all(&paths.config_dir)
-        .context("Failed to create arch-config directory")?;
-    
-    fs::create_dir_all(&paths.packages_dir)
-        .context("Failed to create packages directory")?;
-    
+
+    fs::create_dir_all(&paths.config_dir).context("Failed to create arch-config directory")?;
+
+    fs::create_dir_all(&paths.packages_dir).context("Failed to create packages directory")?;
+
     fs::create_dir_all(paths.packages_dir.join("hosts"))
         .context("Failed to create packages/hosts directory")?;
-    
+
     fs::create_dir_all(&paths.modules_dir())
         .context("Failed to create packages/modules directory")?;
-    
-    fs::create_dir_all(&paths.state_dir)
-        .context("Failed to create state directory")?;
+
+    fs::create_dir_all(&paths.state_dir).context("Failed to create state directory")?;
 
     println!("  {} {}", "✓".green(), paths.config_dir.display());
     println!("  {} {}/packages", "✓".green(), paths.config_dir.display());
-    println!("  {} {}/packages/hosts", "✓".green(), paths.config_dir.display());
-    println!("  {} {}/packages/modules", "✓".green(), paths.config_dir.display());
+    println!(
+        "  {} {}/packages/hosts",
+        "✓".green(),
+        paths.config_dir.display()
+    );
+    println!(
+        "  {} {}/packages/modules",
+        "✓".green(),
+        paths.config_dir.display()
+    );
     println!("  {} {}/state", "✓".green(), paths.config_dir.display());
 
     // Create .gitignore for state directory
@@ -69,7 +74,7 @@ pub fn run(paths: &ConfigPaths) -> Result<()> {
     let config_file = paths.config_file.clone();
     if !config_file.exists() {
         println!("{} Creating config.yaml...", "→".blue());
-        
+
         let config_content = format!(
             r#"# Main configuration for dcli declarative package management
 # Edit this file to customize your system configuration
@@ -92,9 +97,8 @@ flatpak_scope: user
 "#,
             hostname
         );
-        
-        fs::write(&config_file, config_content)
-            .context("Failed to create config.yaml")?;
+
+        fs::write(&config_file, config_content).context("Failed to create config.yaml")?;
         println!("  {} config.yaml", "✓".green());
     } else {
         println!("  {} config.yaml already exists", "→".yellow());
@@ -104,27 +108,34 @@ flatpak_scope: user
     let base_file = paths.base_packages_file();
     if !base_file.exists() {
         println!("{} Creating packages/base.yaml...", "→".blue());
-        
+
         let base_content = r#"# Base packages installed on all systems
 # These packages are included regardless of host or modules
 
 description: Base system packages
 
 packages:
-  # Essential utilities
+  # Essential base system
   - base
   - base-devel
-  - linux
-  - linux-firmware
-  
+
+  # Kernel (uncomment the one you use)
+  # - linux              # Standard kernel
+  # - linux-zen          # Zen kernel (optimized for desktop)
+  # - linux-lts          # Long-term support kernel
+  # - linux-hardened     # Security-focused kernel
+
+  # Firmware (usually needed)
+  # - linux-firmware
+
   # Basic tools (uncomment as needed)
   # - git
   # - vim
+  # - neovim
   # - htop
 "#;
-        
-        fs::write(&base_file, base_content)
-            .context("Failed to create base.yaml")?;
+
+        fs::write(&base_file, base_content).context("Failed to create base.yaml")?;
         println!("  {} packages/base.yaml", "✓".green());
     } else {
         println!("  {} packages/base.yaml already exists", "→".yellow());
@@ -134,7 +145,7 @@ packages:
     let host_file = paths.host_packages_file(&hostname);
     if !host_file.exists() {
         println!("{} Creating host-specific configuration...", "→".blue());
-        
+
         print!("Describe this machine (e.g., 'Gaming Desktop'): ");
         io::stdout().flush()?;
         let mut machine_desc = String::new();
@@ -145,7 +156,7 @@ packages:
         } else {
             machine_desc.to_string()
         };
-        
+
         let host_content = format!(
             r#"# Host-specific packages for {}
 # {}
@@ -160,19 +171,22 @@ exclude: []
 "#,
             hostname, machine_desc, hostname
         );
-        
-        fs::write(&host_file, host_content)
-            .context("Failed to create host file")?;
+
+        fs::write(&host_file, host_content).context("Failed to create host file")?;
         println!("  {} packages/hosts/{}.yaml", "✓".green(), hostname);
     } else {
-        println!("  {} packages/hosts/{}.yaml already exists", "→".yellow(), hostname);
+        println!(
+            "  {} packages/hosts/{}.yaml already exists",
+            "→".yellow(),
+            hostname
+        );
     }
 
     // Create example module
     let example_module = paths.modules_dir().join("example.yaml");
     if !example_module.exists() {
         println!("{} Creating example module...", "→".blue());
-        
+
         let example_content = r#"# Example module template
 # Copy this to create new modules, or delete it
 
@@ -187,9 +201,8 @@ conflicts: []
 # Script to run after installing packages (optional)
 post_install_hook: ""
 "#;
-        
-        fs::write(&example_module, example_content)
-            .context("Failed to create example module")?;
+
+        fs::write(&example_module, example_content).context("Failed to create example module")?;
         println!("  {} packages/modules/example.yaml", "✓".green());
     }
 

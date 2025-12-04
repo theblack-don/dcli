@@ -2,9 +2,7 @@ use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
-use crate::config::{
-    Config, ConfigPaths, ConstraintType, InstalledPackage, PackageEntry, PackageList, PackageType,
-};
+use crate::config::{Config, ConfigPaths, ConstraintType, PackageEntry, PackageType};
 
 /// Represents a package with its metadata and version constraints
 #[derive(Debug, Clone)]
@@ -61,16 +59,31 @@ impl PackageManager {
             excluded.extend(host_list.exclude.iter().cloned());
         }
 
-        // 3. Load enabled module packages
+        // 3. Load enabled module packages (supports both legacy and directory modules)
         for module_name in &config.enabled_modules {
-            let module_file = self.paths.module_file(module_name);
-            if module_file.exists() {
-                let module_list = crate::config::load_package_list(&module_file)?;
-                for entry in &module_list.packages {
-                    packages.push(Package::from(entry));
-                }
+            // Try to find module as either file or directory
+            let modules_dir = self.paths.modules_dir();
+            let module_file = modules_dir.join(format!("{}.yaml", module_name));
+            let module_dir = modules_dir.join(module_name);
+
+            let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
+                module_dir
+            } else if module_file.exists() {
+                module_file
             } else {
-                log::warn!("Module '{}' not found at {:?}", module_name, module_file);
+                log::warn!("Module '{}' not found", module_name);
+                continue;
+            };
+
+            match crate::config::load_module(&module_path) {
+                Ok(module) => {
+                    for entry in module.packages() {
+                        packages.push(Package::from(&entry));
+                    }
+                }
+                Err(e) => {
+                    log::warn!("Failed to load module '{}': {}", module_name, e);
+                }
             }
         }
 
@@ -131,6 +144,7 @@ impl PackageManager {
     }
 
     /// Check if a package needs to be installed or updated
+    #[allow(dead_code)]
     pub fn check_package_status(
         &self,
         pkg: &Package,
@@ -192,6 +206,7 @@ impl PackageManager {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
 pub enum PackageStatus {
     Satisfied,
     NeedsInstall,
@@ -201,6 +216,7 @@ pub enum PackageStatus {
 
 /// Compare two version strings (simple implementation)
 /// Returns: -1 if v1 < v2, 0 if v1 == v2, 1 if v1 > v2
+#[allow(dead_code)]
 pub fn compare_versions(v1: &str, v2: &str) -> i32 {
     // Use vercmp from pacman if available, otherwise do simple comparison
     let output = Command::new("vercmp").args([v1, v2]).output();
@@ -225,6 +241,7 @@ pub fn compare_versions(v1: &str, v2: &str) -> i32 {
 
 /// Represents the sync plan (what needs to be done)
 #[derive(Debug, Default)]
+#[allow(dead_code)]
 pub struct SyncPlan {
     pub to_install: Vec<Package>,
     pub to_upgrade: Vec<Package>,
@@ -235,6 +252,7 @@ pub struct SyncPlan {
 }
 
 impl SyncPlan {
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.to_install.is_empty()
             && self.to_upgrade.is_empty()
@@ -244,6 +262,7 @@ impl SyncPlan {
             && self.flatpak_to_remove.is_empty()
     }
 
+    #[allow(dead_code)]
     pub fn summary(&self) -> String {
         let mut lines = Vec::new();
 

@@ -51,6 +51,29 @@ pub fn run(
     no_hooks: bool,
     json: bool,
 ) -> Result<()> {
+    // Pre-flight validation check (similar to NixOS rebuild)
+    if !json {
+        println!("{}", "Running pre-flight validation...".blue());
+    }
+
+    let validation_errors = run_preflight_validation(paths, json)?;
+
+    if validation_errors > 0 {
+        if !json {
+            println!();
+            println!("{}", "✗ Validation failed - refusing to sync".red().bold());
+            println!();
+            println!("Fix the errors above before running 'dcli sync'.");
+            println!("You can run 'dcli validate' to see detailed validation results.");
+        }
+        anyhow::bail!("Validation failed with {} error(s)", validation_errors);
+    }
+
+    if !json {
+        println!("{}", "✓ Validation passed".green());
+        println!();
+    }
+
     // Load configuration
     let config = load_config(paths)?;
     let pkg_manager = PackageManager::new(paths.clone());
@@ -583,33 +606,54 @@ fn run_post_install_hooks(
     config: &crate::config::Config,
     json: bool,
 ) -> Result<()> {
-    use crate::module::ModuleManager;
-
-    let module_manager = ModuleManager::new(paths.clone());
-    let all_modules = module_manager.list_modules()?;
-
-    let module_map: HashMap<String, _> = all_modules.iter().map(|m| (m.name.clone(), m)).collect();
+    use crate::config::load_module;
 
     let mut hooks_to_run = Vec::new();
     let mut skipped_count = 0;
 
     // First pass: check which hooks need to run
     for module_name in &config.enabled_modules {
-        if let Some(module_info) = module_map.get(module_name) {
-            if let Some(hook_script) = &module_info.post_install_hook {
-                let hook_path = paths.config_dir.join(hook_script);
+        // Load the module to get hook info and resolve paths correctly
+        let modules_dir = paths.modules_dir();
+        let module_file = modules_dir.join(format!("{}.yaml", module_name));
+        let module_dir = modules_dir.join(module_name);
 
-                // Skip if path doesn't exist or is a directory
-                if !hook_path.exists() || hook_path.is_dir() {
-                    continue;
-                }
+        let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
+            module_dir
+        } else if module_file.exists() {
+            module_file
+        } else {
+            continue;
+        };
 
-                // Check if hook has been executed
-                if check_hook_executed(paths, module_name, hook_script)? {
-                    skipped_count += 1;
-                } else {
-                    hooks_to_run.push((module_name.clone(), hook_path));
-                }
+        let module = match load_module(&module_path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+
+        if let Some(hook_script) = module.post_install_hook() {
+            // Resolve hook path relative to module root (for directory modules)
+            // or relative to config dir (for legacy modules)
+            let hook_path = if std::path::Path::new(hook_script).is_absolute() {
+                std::path::PathBuf::from(hook_script)
+            } else if module.is_directory() {
+                // For directory modules, resolve relative to module directory
+                module.root_dir().join(hook_script)
+            } else {
+                // For legacy modules, resolve relative to config directory
+                paths.config_dir.join(hook_script)
+            };
+
+            // Skip if path doesn't exist or is a directory
+            if !hook_path.exists() || hook_path.is_dir() {
+                continue;
+            }
+
+            // Check if hook has been executed
+            if check_hook_executed(paths, module_name, hook_script)? {
+                skipped_count += 1;
+            } else {
+                hooks_to_run.push((module_name.clone(), hook_path, hook_script.to_string()));
             }
         }
     }
@@ -626,7 +670,7 @@ fn run_post_install_hooks(
     }
 
     // Run hooks that need execution
-    for (module_name, hook_path) in hooks_to_run {
+    for (module_name, hook_path, hook_script) in hooks_to_run {
         if !json {
             println!();
             println!(
@@ -637,11 +681,7 @@ fn run_post_install_hooks(
 
         execute_command("sudo", &["bash", hook_path.to_str().unwrap()], json, false)?;
 
-        mark_hook_executed(
-            paths,
-            &module_name,
-            hook_path.strip_prefix(&paths.config_dir)?.to_str().unwrap(),
-        )?;
+        mark_hook_executed(paths, &module_name, &hook_script)?;
 
         if !json {
             println!("{}", "Post-install hook completed successfully".green());
@@ -781,6 +821,7 @@ fn create_backup(message: &str) -> Result<()> {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)]
 struct StatePackage {
     name: String,
     version: Option<String>,
@@ -1004,4 +1045,143 @@ fn mark_hook_executed(paths: &ConfigPaths, module: &str, hook_script: &str) -> R
     std::fs::write(&paths.hooks_state_file, content)?;
 
     Ok(())
+}
+
+/// Run pre-flight validation before sync (similar to NixOS rebuild)
+fn run_preflight_validation(paths: &ConfigPaths, json: bool) -> Result<usize> {
+    use crate::config::{load_module, validate_module};
+    use walkdir::WalkDir;
+
+    let mut total_errors = 0;
+    let mut total_warnings = 0;
+
+    // Load config to get enabled modules
+    let config = match load_config(paths) {
+        Ok(c) => c,
+        Err(e) => {
+            if !json {
+                println!("  {} Failed to load config: {}", "✗".red(), e);
+            }
+            return Ok(1); // Return 1 error
+        }
+    };
+
+    // Validate each enabled module
+    for module_name in &config.enabled_modules {
+        let modules_dir = paths.modules_dir();
+
+        // Try to find the module (file or directory)
+        let module_path = if module_name.contains('/') {
+            // Full path like "window-managers/hyprland"
+            let file_path = modules_dir.join(format!("{}.yaml", module_name));
+            let dir_path = modules_dir.join(module_name);
+
+            if file_path.exists() {
+                file_path
+            } else if dir_path.exists() {
+                dir_path
+            } else {
+                if !json {
+                    println!("  {} Module not found: {}", "✗".red(), module_name);
+                }
+                total_errors += 1;
+                continue;
+            }
+        } else {
+            // Short name - search for it
+            let mut found = None;
+
+            // First try direct file
+            let direct_file = modules_dir.join(format!("{}.yaml", module_name));
+            if direct_file.exists() {
+                found = Some(direct_file);
+            } else {
+                // Try direct directory
+                let direct_dir = modules_dir.join(module_name);
+                if direct_dir.exists() && direct_dir.is_dir() {
+                    found = Some(direct_dir);
+                } else {
+                    // Search subdirectories
+                    for entry in WalkDir::new(&modules_dir)
+                        .max_depth(3)
+                        .into_iter()
+                        .filter_map(|e| e.ok())
+                    {
+                        let path = entry.path();
+                        if path.is_file()
+                            && path.file_stem().and_then(|s| s.to_str()) == Some(module_name)
+                            && path.extension().map(|s| s == "yaml").unwrap_or(false)
+                        {
+                            found = Some(path.to_path_buf());
+                            break;
+                        } else if path.is_dir()
+                            && path.file_name().and_then(|s| s.to_str()) == Some(module_name)
+                        {
+                            found = Some(path.to_path_buf());
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if let Some(p) = found {
+                p
+            } else {
+                if !json {
+                    println!("  {} Module not found: {}", "✗".red(), module_name);
+                }
+                total_errors += 1;
+                continue;
+            }
+        };
+
+        // Load and validate the module
+        match load_module(&module_path) {
+            Ok(module) => {
+                let validation = validate_module(&module, module_name);
+
+                if !validation.is_clean() {
+                    if !json {
+                        // Print module name
+                        if module.is_directory() {
+                            println!("  {} Module '{}' (directory):", "→".blue(), module_name);
+                        } else {
+                            println!("  {} Module '{}' (legacy):", "→".blue(), module_name);
+                        }
+
+                        // Print errors
+                        for error in &validation.errors {
+                            println!("    {} {}", "✗".red(), error);
+                        }
+
+                        // Print warnings
+                        for warning in &validation.warnings {
+                            println!("    {} {}", "⚠".yellow(), warning);
+                        }
+                    }
+
+                    total_errors += validation.errors.len();
+                    total_warnings += validation.warnings.len();
+                }
+            }
+            Err(e) => {
+                if !json {
+                    println!(
+                        "  {} Failed to load module '{}': {}",
+                        "✗".red(),
+                        module_name,
+                        e
+                    );
+                }
+                total_errors += 1;
+            }
+        }
+    }
+
+    if !json && total_warnings > 0 && total_errors == 0 {
+        println!();
+        println!("  {} {} warning(s) found", "⚠".yellow(), total_warnings);
+    }
+
+    Ok(total_errors)
 }
