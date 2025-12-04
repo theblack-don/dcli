@@ -137,7 +137,9 @@ This creates `~/.config/arch-config/` with:
 Want to start with a pre-configured setup? Use the bootstrap option:
 
 ```bash
-dcli init -bd
+dcli init -b
+# or
+dcli init --bd
 ```
 
 This will:
@@ -867,7 +869,8 @@ cd dcli
 ./install.sh
 
 # Bootstrap from BlackDon's pre-configured setup
-dcli init -bd
+dcli init -b
+# or: dcli init --bd
 
 # Enable gaming modules (already created in BlackDon's config!)
 dcli module list                # See all available modules
