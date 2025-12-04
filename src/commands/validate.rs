@@ -402,12 +402,22 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                 let mut all_exist = true;
                 for module in &config.enabled_modules {
                     let module_file = modules_dir.join(format!("{}.yaml", module));
-                    if !module_file.exists() {
+                    let module_dir = modules_dir.join(module);
+
+                    // Check for either legacy file or directory module
+                    let exists = module_file.exists()
+                        || (module_dir.exists() && module_dir.join("module.yaml").exists());
+
+                    if !exists {
                         errors += 1;
                         all_exist = false;
                         if !json {
                             println!("  {} Enabled module not found: {}", "✗".red(), module);
-                            println!("      Expected: {}", module_file.display());
+                            println!(
+                                "      Expected: {} or {}/module.yaml",
+                                module_file.display(),
+                                module_dir.display()
+                            );
                         }
                     }
                 }
