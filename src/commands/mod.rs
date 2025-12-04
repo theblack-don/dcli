@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod init;
 pub mod merge;
 pub mod module;
 pub mod repo;

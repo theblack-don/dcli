@@ -24,6 +24,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Initialize arch-config directory structure
+    Init,
+
     /// Install a package with pacman
     Install {
         /// Package name
@@ -201,6 +204,9 @@ fn main() -> Result<()> {
     let paths = ConfigPaths::new()?;
 
     match cli.command {
+        Commands::Init => {
+            commands::init::run(&paths)?;
+        }
         Commands::Install { package } => {
             commands::simple::install(&package)?;
         }
