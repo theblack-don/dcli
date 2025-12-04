@@ -211,7 +211,7 @@ fn main() -> Result<()> {
             commands::init::run(&paths, bd)?;
         }
         Commands::Install { package } => {
-            commands::simple::install(&package)?;
+            commands::simple::install(&package, &paths)?;
         }
         Commands::Remove { package } => {
             commands::simple::remove(&package)?;

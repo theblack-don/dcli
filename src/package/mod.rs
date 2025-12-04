@@ -37,7 +37,6 @@ impl PackageManager {
     /// Get all declared packages from base, host, modules, and additional packages
     pub fn get_declared_packages(&self, config: &Config) -> Result<Vec<Package>> {
         let mut packages = Vec::new();
-        let mut seen = HashSet::new();
         let mut excluded = HashSet::new();
 
         // 1. Load base packages
@@ -93,15 +92,38 @@ impl PackageManager {
         }
 
         // Remove duplicates and excluded packages
-        let mut unique_packages = Vec::new();
+        // When duplicates exist, prefer the one with the most specific version constraint
+        let mut unique_packages: HashMap<String, Package> = HashMap::new();
+
         for pkg in packages {
-            if !excluded.contains(&pkg.name) && !seen.contains(&pkg.name) {
-                seen.insert(pkg.name.clone());
-                unique_packages.push(pkg);
+            if excluded.contains(&pkg.name) {
+                continue;
+            }
+
+            if let Some(existing) = unique_packages.get(&pkg.name) {
+                // If this package has a more specific constraint, replace the existing one
+                let replace = match (&existing.constraint_type, &pkg.constraint_type) {
+                    // Latest is least specific, always replace it
+                    (ConstraintType::Latest, _) => true,
+                    // Minimum is more specific than Latest, but less than Exact/Maximum
+                    (ConstraintType::Minimum, ConstraintType::Exact | ConstraintType::Maximum) => {
+                        true
+                    }
+                    // If both are the same constraint type, prefer the one with a version
+                    (_, _) if existing.version.is_none() && pkg.version.is_some() => true,
+                    // Otherwise keep the existing one
+                    _ => false,
+                };
+
+                if replace {
+                    unique_packages.insert(pkg.name.clone(), pkg);
+                }
+            } else {
+                unique_packages.insert(pkg.name.clone(), pkg);
             }
         }
 
-        Ok(unique_packages)
+        Ok(unique_packages.into_values().collect())
     }
 
     /// Get installed pacman packages with versions
