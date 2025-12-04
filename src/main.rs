@@ -24,7 +24,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Initialize arch-config directory structure
-    Init,
+    Init {
+        /// Bootstrap from BlackDon's config
+        #[arg(short = 'b', long = "bd")]
+        bd: bool,
+    },
 
     /// Install a package with pacman
     Install {
@@ -203,8 +207,8 @@ fn main() -> Result<()> {
     let paths = ConfigPaths::new()?;
 
     match cli.command {
-        Commands::Init => {
-            commands::init::run(&paths)?;
+        Commands::Init { bd } => {
+            commands::init::run(&paths, bd)?;
         }
         Commands::Install { package } => {
             commands::simple::install(&package)?;

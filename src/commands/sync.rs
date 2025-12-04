@@ -390,7 +390,13 @@ pub fn run(
         None
     };
 
-    update_state_file(paths, &declared)?;
+    if let Err(e) = update_state_file(paths, &declared) {
+        if let Some(spinner) = state_spinner {
+            spinner.finish_and_clear();
+        }
+        eprintln!("Error updating state file: {}", e);
+        return Err(e);
+    }
 
     if let Some(spinner) = state_spinner {
         spinner.finish_and_clear();
@@ -650,10 +656,10 @@ fn run_post_install_hooks(
             }
 
             // Check if hook has been executed
-            if check_hook_executed(paths, module_name, hook_script)? {
+            if check_hook_executed(paths, module_name, &hook_path)? {
                 skipped_count += 1;
             } else {
-                hooks_to_run.push((module_name.clone(), hook_path, hook_script.to_string()));
+                hooks_to_run.push((module_name.clone(), hook_path));
             }
         }
     }
@@ -670,7 +676,7 @@ fn run_post_install_hooks(
     }
 
     // Run hooks that need execution
-    for (module_name, hook_path, hook_script) in hooks_to_run {
+    for (module_name, hook_path) in hooks_to_run {
         if !json {
             println!();
             println!(
@@ -681,7 +687,7 @@ fn run_post_install_hooks(
 
         execute_command("sudo", &["bash", hook_path.to_str().unwrap()], json, false)?;
 
-        mark_hook_executed(paths, &module_name, &hook_script)?;
+        mark_hook_executed(paths, &module_name, &hook_path)?;
 
         if !json {
             println!("{}", "Post-install hook completed successfully".green());
@@ -880,8 +886,16 @@ fn update_state_file(paths: &ConfigPaths, declared: &[Package]) -> Result<()> {
     use chrono::Utc;
     use std::io::Write as _;
 
-    let mut file =
-        std::fs::File::create(&paths.state_file).context("Failed to create state file")?;
+    // Ensure state directory exists
+    std::fs::create_dir_all(&paths.state_dir).context(format!(
+        "Failed to create state directory: {:?}",
+        paths.state_dir
+    ))?;
+
+    let mut file = std::fs::File::create(&paths.state_file).context(format!(
+        "Failed to create state file: {:?}",
+        paths.state_file
+    ))?;
 
     writeln!(
         file,
@@ -894,11 +908,11 @@ fn update_state_file(paths: &ConfigPaths, declared: &[Package]) -> Result<()> {
     for pkg in declared {
         writeln!(file, "  - name: {}", pkg.name)?;
 
-        // Get current version
+        // Get current version (don't fail if we can't get it)
         let version = if pkg.package_type == PackageType::Flatpak {
-            get_flatpak_version(&pkg.name)?
+            get_flatpak_version(&pkg.name).unwrap_or(None)
         } else {
-            get_package_version(&pkg.name)?
+            get_package_version(&pkg.name).unwrap_or(None)
         };
 
         if let Some(ver) = version {
@@ -955,7 +969,11 @@ fn get_flatpak_version(package: &str) -> Result<Option<String>> {
     }
 }
 
-fn check_hook_executed(paths: &ConfigPaths, module: &str, hook_script: &str) -> Result<bool> {
+fn check_hook_executed(
+    paths: &ConfigPaths,
+    module: &str,
+    hook_path: &std::path::PathBuf,
+) -> Result<bool> {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
@@ -967,8 +985,7 @@ fn check_hook_executed(paths: &ConfigPaths, module: &str, hook_script: &str) -> 
     let yaml: serde_yaml::Value = serde_yaml::from_str(&content)?;
 
     // Get current hash of script
-    let script_path = paths.config_dir.join(hook_script);
-    let script_content = std::fs::read_to_string(&script_path)?;
+    let script_content = std::fs::read_to_string(hook_path)?;
     let mut hasher = DefaultHasher::new();
     script_content.hash(&mut hasher);
     let current_hash = hasher.finish().to_string();
@@ -997,14 +1014,17 @@ fn check_hook_executed(paths: &ConfigPaths, module: &str, hook_script: &str) -> 
     Ok(false)
 }
 
-fn mark_hook_executed(paths: &ConfigPaths, module: &str, hook_script: &str) -> Result<()> {
+fn mark_hook_executed(
+    paths: &ConfigPaths,
+    module: &str,
+    hook_path: &std::path::PathBuf,
+) -> Result<()> {
     use chrono::Utc;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
     // Get hash of script
-    let script_path = paths.config_dir.join(hook_script);
-    let script_content = std::fs::read_to_string(&script_path)?;
+    let script_content = std::fs::read_to_string(hook_path)?;
     let mut hasher = DefaultHasher::new();
     script_content.hash(&mut hasher);
     let script_hash = hasher.finish().to_string();
@@ -1031,7 +1051,7 @@ fn mark_hook_executed(paths: &ConfigPaths, module: &str, hook_script: &str) -> R
         // Add new entry
         let new_hook = serde_yaml::to_value(&serde_json::json!({
             "module": module,
-            "script": hook_script,
+            "script": hook_path.to_string_lossy().to_string(),
             "script_hash": script_hash,
             "executed_at": timestamp,
         }))?;
