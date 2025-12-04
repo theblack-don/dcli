@@ -490,3 +490,167 @@ fn save_config(paths: &ConfigPaths, config: &crate::config::Config) -> Result<()
     std::fs::write(&paths.config_file, yaml).context("Failed to write config file")?;
     Ok(())
 }
+
+pub fn run_hook(paths: &ConfigPaths, module_name: &str) -> Result<()> {
+    use crate::config::load_module;
+    use std::process::Command;
+
+    let config = load_config(paths)?;
+    let module_manager = ModuleManager::new(paths.clone());
+
+    // Resolve module path
+    let resolved_name = module_manager.resolve_module_path(module_name)?;
+
+    // Check if module is enabled
+    if !config.enabled_modules.contains(&resolved_name) {
+        println!(
+            "{}",
+            format!("Module '{}' is not enabled", resolved_name).yellow()
+        );
+        return Ok(());
+    }
+
+    // Find and load the module
+    let modules_dir = paths.modules_dir();
+    let module_file = modules_dir.join(format!("{}.yaml", resolved_name));
+    let module_dir = modules_dir.join(&resolved_name);
+
+    let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
+        module_dir
+    } else if module_file.exists() {
+        module_file
+    } else {
+        anyhow::bail!("Module '{}' not found", resolved_name);
+    };
+
+    let module = load_module(&module_path)?;
+
+    // Get the hook script
+    let hook_script = match module.post_install_hook() {
+        Some(script) if !script.is_empty() => script,
+        _ => {
+            println!(
+                "{}",
+                format!("Module '{}' has no post-install hook", resolved_name).yellow()
+            );
+            return Ok(());
+        }
+    };
+
+    // Resolve hook path
+    let hook_path = module.root_dir().join(hook_script);
+
+    if !hook_path.exists() {
+        anyhow::bail!("Hook script not found: {}", hook_path.display());
+    }
+
+    println!(
+        "{}",
+        format!("Running post-install hook for '{}'...", resolved_name).blue()
+    );
+    println!("Script: {}", hook_path.display());
+    println!();
+
+    // Execute the hook
+    let status = Command::new("sudo")
+        .args(["bash", hook_path.to_str().unwrap()])
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .status()
+        .context("Failed to execute hook script")?;
+
+    if status.success() {
+        println!();
+        println!("{}", "✓ Hook executed successfully".green());
+    } else {
+        anyhow::bail!("Hook script failed with exit code: {:?}", status.code());
+    }
+
+    Ok(())
+}
+
+pub fn run_hook_interactive(paths: &ConfigPaths) -> Result<()> {
+    use crate::config::load_module;
+
+    let config = load_config(paths)?;
+
+    if config.enabled_modules.is_empty() {
+        println!("{}", "No modules are currently enabled".yellow());
+        return Ok(());
+    }
+
+    // Find modules with hooks
+    let modules_dir = paths.modules_dir();
+    let mut modules_with_hooks = Vec::new();
+
+    for module_name in &config.enabled_modules {
+        let module_file = modules_dir.join(format!("{}.yaml", module_name));
+        let module_dir = modules_dir.join(module_name);
+
+        let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
+            module_dir
+        } else if module_file.exists() {
+            module_file
+        } else {
+            continue;
+        };
+
+        match load_module(&module_path) {
+            Ok(module) => {
+                if let Some(hook) = module.post_install_hook() {
+                    if !hook.is_empty() {
+                        modules_with_hooks.push((module_name.clone(), hook.to_string()));
+                    }
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+
+    if modules_with_hooks.is_empty() {
+        println!("{}", "No enabled modules have post-install hooks".yellow());
+        return Ok(());
+    }
+
+    println!(
+        "{}",
+        "=== Modules with Post-Install Hooks ===".blue().bold()
+    );
+    println!();
+    println!("Select a module to run its hook:");
+    println!();
+
+    for (i, (module_name, hook_script)) in modules_with_hooks.iter().enumerate() {
+        println!("  {}) {}", format!("{}", i + 1).cyan(), module_name);
+        println!("     Script: {}", hook_script);
+        println!();
+    }
+
+    print!("Selection (or 'q' to quit): ");
+    io::stdout().flush()?;
+
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+
+    let input = input.trim();
+    if input == "q" || input.is_empty() {
+        println!("{}", "Cancelled".yellow());
+        return Ok(());
+    }
+
+    // Parse selection
+    if let Ok(sel) = input.parse::<usize>() {
+        if sel > 0 && sel <= modules_with_hooks.len() {
+            let (module_name, _) = &modules_with_hooks[sel - 1];
+            println!();
+            run_hook(paths, module_name)?;
+        } else {
+            println!("{}", "Invalid selection".red());
+        }
+    } else {
+        println!("{}", "Invalid input".red());
+    }
+
+    Ok(())
+}

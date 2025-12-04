@@ -197,6 +197,12 @@ enum ModuleAction {
         /// Module name or path
         name: Option<String>,
     },
+
+    /// Run a module's post-install hook
+    RunHook {
+        /// Module name or path (if not provided, shows interactive list)
+        name: Option<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -235,6 +241,13 @@ fn main() -> Result<()> {
                     commands::module::disable(&paths, &name, cli.json)?;
                 } else {
                     commands::module::disable_interactive(&paths)?;
+                }
+            }
+            ModuleAction::RunHook { name } => {
+                if let Some(name) = name {
+                    commands::module::run_hook(&paths, &name)?;
+                } else {
+                    commands::module::run_hook_interactive(&paths)?;
                 }
             }
         },
