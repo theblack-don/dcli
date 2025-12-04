@@ -256,6 +256,7 @@ pub struct DirectoryModule {
     pub scripts_dir: Option<PathBuf>,
 
     /// Dotfiles directory (if exists)
+    #[allow(dead_code)]
     pub dotfiles_dir: Option<PathBuf>,
 }
 
