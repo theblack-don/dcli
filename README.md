@@ -22,6 +22,10 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS. **B
 - **Zero Runtime Dependencies**: Self-contained Rust binary with no external dependencies required
 ## Installation
 
+> **⚠️ ALPHA SOFTWARE DISCLAIMER**
+> 
+> dcli is currently in alpha stage. While it has been tested extensively, use at your own risk. Always maintain backups of your system before performing major operations. The author is not responsible for any system issues, data loss, or problems that may arise from using this tool. By using dcli, you accept full responsibility for your system's state and any changes made to it.
+
 ### Prerequisites
 
 **Required:**
