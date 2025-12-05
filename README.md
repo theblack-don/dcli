@@ -40,19 +40,6 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS. **B
 
 **Note:** Unlike the Bash version, the Rust version has **no runtime dependencies**. No need for `go-yq`, `inetutils`, or any other tools - it's a self-contained binary!
 
-### Upgrading from Bash Version
-
-If you previously installed the bash-based version of dcli, you need to reinstall:
-
-```bash
-cd dcli
-git pull
-./install.sh
-# Answer 'y' when prompted to reinstall
-```
-
-The new Rust version is a drop-in replacement with the same commands and configuration files. Your existing `~/.config/arch-config/` will continue to work without changes.
-
 ### Install
 
 ```bash
