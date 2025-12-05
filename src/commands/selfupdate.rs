@@ -192,8 +192,15 @@ pub fn run() -> Result<()> {
         anyhow::bail!("Built binary not found at: {}", binary_path.display());
     }
 
+    // Use install command which handles replacing running binaries better than cp
     let install_status = Command::new("sudo")
-        .args(["cp", &binary_path.to_string_lossy(), "/usr/local/bin/dcli"])
+        .args([
+            "install",
+            "-m",
+            "755",
+            &binary_path.to_string_lossy(),
+            "/usr/local/bin/dcli",
+        ])
         .status()
         .context("Failed to install binary")?;
 
@@ -202,18 +209,6 @@ pub fn run() -> Result<()> {
     }
 
     println!("{} Installed to /usr/local/bin/dcli", "✓".green());
-
-    // Set permissions
-    let chmod_status = Command::new("sudo")
-        .args(["chmod", "+x", "/usr/local/bin/dcli"])
-        .status()
-        .context("Failed to set permissions")?;
-
-    if !chmod_status.success() {
-        anyhow::bail!("Failed to set executable permissions");
-    }
-
-    println!("{} Set executable permissions", "✓".green());
 
     // Success message
     println!();
