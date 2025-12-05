@@ -7,7 +7,7 @@ use std::process::Command;
 
 /// Find the dcli git repository
 fn find_dcli_repo() -> Option<PathBuf> {
-    // Check DCLI_REPO_PATH environment variable
+    // Check DCLI_REPO_PATH environment variable first
     if let Ok(path) = env::var("DCLI_REPO_PATH") {
         let repo_path = PathBuf::from(path);
         if repo_path.join(".git").exists() {
