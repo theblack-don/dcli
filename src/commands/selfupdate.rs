@@ -154,17 +154,60 @@ pub fn run() -> Result<()> {
     println!("{} {}", "New version:".blue(), new_commit);
     println!();
 
+    // Check if cargo is installed
+    let cargo_cmd = if let Ok(cargo_path) = which::which("cargo") {
+        cargo_path.to_string_lossy().to_string()
+    } else {
+        println!("{}", "Error: cargo (Rust toolchain) not found".red());
+        println!();
+        println!("dcli self-update requires Rust to build from source.");
+        println!();
+        println!("Would you like to install Rust now with rustup? [Y/n]");
+        print!("> ");
+        io::stdout().flush()?;
+
+        let mut input = String::new();
+        io::stdin().read_line(&mut input)?;
+
+        if input.trim().is_empty() || input.trim().eq_ignore_ascii_case("y") {
+            println!();
+            println!("{}", "Installing Rust with rustup...".blue());
+
+            let rustup_status = Command::new("sh")
+                .args([
+                    "-c",
+                    "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y",
+                ])
+                .status()
+                .context("Failed to run rustup installer")?;
+
+            if !rustup_status.success() {
+                anyhow::bail!(
+                    "Failed to install Rust. Please install manually: https://rustup.rs/"
+                );
+            }
+
+            println!("{}", "✓ Rust installed successfully".green());
+            println!();
+            println!(
+                "{}",
+                "Please restart your terminal and run 'dcli self-update' again.".yellow()
+            );
+            println!("Or run: source $HOME/.cargo/env && dcli self-update");
+            return Ok(());
+        } else {
+            println!(
+                "{}",
+                "Installation cancelled. Please install Rust manually: https://rustup.rs/".yellow()
+            );
+            return Ok(());
+        }
+    };
+
     // Build the Rust binary
     let build_spinner = crate::progress::create_spinner(
         "Building Rust binary with cargo (this may take a minute)...",
     );
-
-    // Find cargo executable (check common locations)
-    let cargo_cmd = if let Ok(cargo_path) = which::which("cargo") {
-        cargo_path.to_string_lossy().to_string()
-    } else {
-        "cargo".to_string() // Fallback to PATH
-    };
 
     let build_status = Command::new(&cargo_cmd)
         .current_dir(&dcli_repo)
