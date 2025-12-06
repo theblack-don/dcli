@@ -1,4 +1,6 @@
 pub mod backup;
+pub mod find;
+pub mod hooks;
 pub mod init;
 pub mod merge;
 pub mod module;

@@ -150,10 +150,36 @@ Perfect for users who want to:
 ```bash
 dcli update                    # Update system
 dcli update --no-backup        # Update system without Timeshift backup
+dcli find <package>            # Find where a package is defined in your arch-config
 dcli <package-name>            # Search for package
 dcli install <package>         # Install package
 dcli remove <package>          # Remove package
 ```
+
+### Finding Packages in Your Config
+
+As your arch-config grows, it can be hard to remember where you defined a package. Use the `find` command to locate it:
+
+```bash
+dcli find vim                  # Find where 'vim' is defined
+dcli find firefox --json       # JSON output for scripting
+```
+
+**Example output:**
+```
+$ dcli find steam
+
+✓ Found 'steam' in 1 location(s):
+
+  → Module: gaming
+    File: /home/user/.config/arch-config/packages/modules/gaming.yaml
+```
+
+The find command searches through:
+- Base packages (`packages/base.yaml`)
+- Host-specific packages (`packages/hosts/{hostname}.yaml`)
+- All enabled modules
+- Additional packages in `config.yaml`
 
 ### Declarative Package Management
 
@@ -392,6 +418,205 @@ post_install_hook: scripts/my-setup.sh
 The hook script receives sudo privileges and runs from the arch-config directory.
 
 **Hook Execution Tracking**: Post-install hooks are tracked with SHA256 hashes to ensure they run only once. If you modify a hook script, it will automatically re-run on the next sync. This prevents unnecessary re-execution while ensuring updates are applied.
+
+## Hook Management
+
+dcli provides comprehensive control over when and how post-install hooks execute, giving you fine-grained control through both interactive prompts and declarative configuration.
+
+### Interactive Hook Prompts
+
+During `dcli sync`, you'll be prompted before running each post-install hook:
+
+```
+Post-install hook for module 'gaming'
+  Script: /home/user/.config/arch-config/scripts/setup-gaming.sh
+
+Run this hook? [Y/n/s] (Y=yes, n=no this time, s=skip permanently):
+```
+
+**Response options:**
+- **Y** or Enter: Run the hook this time (default)
+- **n**: Skip this time, but ask again on next sync
+- **s**: Skip permanently - mark as "don't run" in state file
+
+This is especially useful when:
+- Reconfiguring modules that have already been set up
+- Testing changes without running potentially destructive scripts
+- You want to manually run a hook later
+
+### Hook Management Commands
+
+```bash
+dcli hooks list                 # Show all hooks and their status
+dcli hooks skip <module>        # Mark a hook as permanently skipped
+dcli hooks reset <module>       # Reset hook to "not run" state
+dcli hooks run <module>         # Manually run a module's hook
+```
+
+**Example workflow:**
+```bash
+# List all hooks and their status
+$ dcli hooks list
+=== Post-Install Hooks Status ===
+
+✓ Executed gaming
+  Script: /home/user/.config/arch-config/scripts/setup-gaming.sh
+  Last run: 2025-12-02T10:30:00+00:00
+
+○ Not Run development
+  Script: /home/user/.config/arch-config/scripts/install-dev-tools.sh
+
+⊘ Skipped window-managers/hyprland
+  Script: /home/user/.config/arch-config/scripts/install-hypr-dotfiles.sh
+
+# Skip a hook permanently
+$ dcli hooks skip gaming
+✓ Marked hook for module 'gaming' as skipped - will not run during sync
+
+# Reset a hook to run on next sync
+$ dcli hooks reset gaming
+✓ Reset hook for module 'gaming' - will run on next sync
+
+# Manually run a hook with confirmation
+$ dcli hooks run development
+Post-install hook for module 'development'
+  Script: /home/user/.config/arch-config/scripts/install-dev-tools.sh
+
+Run this hook? [Y/n]:
+```
+
+### Declarative Hook Behavior
+
+Control hook execution declaratively in your module YAML files with the `hook_behavior` field:
+
+```yaml
+description: Gaming packages and setup
+
+packages:
+  - steam
+  - lutris
+  - gamemode
+
+post_install_hook: scripts/setup-gaming.sh
+hook_behavior: ask  # Controls when/how the hook runs
+```
+
+**Available behaviors:**
+
+| Behavior | Description | Use Case |
+|----------|-------------|----------|
+| `ask` | Prompt user before running (default) | Most hooks - gives user control |
+| `always` | Always run, no questions asked | Idempotent scripts that should run every sync |
+| `once` | Run once without prompting | Initial setup scripts |
+| `skip` | Never run this hook | Deprecated or optional hooks |
+
+**Examples:**
+
+```yaml
+# Example 1: Always-run hook for keeping dotfiles in sync
+description: Hyprland window manager
+
+packages:
+  - hyprland
+  - waybar
+
+post_install_hook: scripts/sync-hypr-dotfiles.sh
+hook_behavior: always  # Run every sync to keep dotfiles updated
+```
+
+```yaml
+# Example 2: One-time setup hook
+description: Development environment
+
+packages:
+  - neovim
+  - rust
+  - nodejs
+
+post_install_hook: scripts/setup-dev-environment.sh
+hook_behavior: once  # Only runs once, automatically marks as complete
+```
+
+```yaml
+# Example 3: Disabled hook (kept for reference)
+description: Legacy module
+
+packages:
+  - some-package
+
+post_install_hook: scripts/old-setup.sh
+hook_behavior: skip  # Hook is disabled, won't run
+```
+
+### Hook State Tracking
+
+Hooks are tracked in `~/.config/arch-config/state/hooks-executed.yaml`:
+
+```yaml
+hooks:
+- module: gaming
+  status: executed
+  script_hash: '12345678901234567890'
+  executed_at: 2025-12-02T10:30:00+00:00
+- module: development
+  status: not_run
+- module: window-managers/hyprland
+  status: skipped
+```
+
+**Status values:**
+- `executed`: Hook has been run successfully
+- `not_run`: Hook has never been run
+- `skipped`: Hook is permanently skipped
+
+**Automatic re-execution:** If you modify a hook script, dcli detects the change via hash comparison and automatically re-runs it on the next sync.
+
+### Hook Behavior Priority
+
+When determining whether to run a hook, dcli uses this priority order:
+
+1. **YAML `hook_behavior: always`** → Always runs, overrides everything
+2. **YAML `hook_behavior: skip`** → Never runs (unless overridden by `always`)
+3. **State file `status: skipped`** → Don't run (set by `dcli hooks skip`)
+4. **YAML `hook_behavior: once`** → Run once without asking
+5. **YAML `hook_behavior: ask`** (default) → Prompt the user
+6. **Modified script** → Always prompts, even if previously executed
+
+### Best Practices
+
+**For module authors:**
+- Use `hook_behavior: ask` (default) for most hooks - gives users control
+- Use `hook_behavior: always` only for truly idempotent scripts
+- Use `hook_behavior: once` for initial setup that shouldn't repeat
+- Write idempotent hooks when possible (safe to run multiple times)
+
+**For users:**
+- Use `dcli hooks list` to see what will run before syncing
+- Use `dcli hooks skip` to disable hooks you don't need
+- Use `dcli hooks reset` to re-run hooks after manual changes
+- Review hook scripts before running with `Y` during prompts
+
+**Example idempotent hook:**
+```bash
+#!/bin/bash
+# scripts/setup-gaming.sh - Safe to run multiple times
+
+# Create directories if they don't exist
+mkdir -p ~/.config/steam
+mkdir -p ~/.local/share/lutris
+
+# Copy config only if different
+if ! diff -q gaming.conf ~/.config/steam/gaming.conf &>/dev/null; then
+    cp gaming.conf ~/.config/steam/gaming.conf
+    echo "Updated Steam configuration"
+fi
+
+# Enable systemd service if not already enabled
+if ! systemctl --user is-enabled gamemode &>/dev/null; then
+    systemctl --user enable --now gamemode
+    echo "Enabled gamemode service"
+fi
+```
 
 ## Flatpak Support
 

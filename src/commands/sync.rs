@@ -3,6 +3,7 @@ use colored::*;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 use crate::config::{load_config, ConfigPaths, FlatpakScope, PackageType};
 use crate::package::{Package, PackageManager};
@@ -396,7 +397,7 @@ fn run_post_install_hooks(
 ) -> Result<()> {
     use crate::config::load_module;
 
-    let mut hooks_to_run = Vec::new();
+    let mut hooks_to_run: Vec<(String, PathBuf, String)> = Vec::new(); // (module_name, hook_path, behavior)
     let mut skipped_count = 0;
 
     // First pass: check which hooks need to run
@@ -437,11 +438,46 @@ fn run_post_install_hooks(
                 continue;
             }
 
-            // Check if hook has been executed
-            if check_hook_executed(paths, module_name, &hook_path)? {
-                skipped_count += 1;
-            } else {
-                hooks_to_run.push((module_name.clone(), hook_path));
+            let hook_behavior = module.hook_behavior();
+
+            // Check hook status
+            match check_hook_status(paths, module_name, &hook_path)? {
+                HookStatus::Executed => {
+                    // If behavior is "always", still run it
+                    if hook_behavior == "always" {
+                        hooks_to_run.push((
+                            module_name.clone(),
+                            hook_path,
+                            hook_behavior.to_string(),
+                        ));
+                    } else {
+                        skipped_count += 1;
+                    }
+                }
+                HookStatus::Skipped => {
+                    // If behavior is "always", override skip
+                    if hook_behavior == "always" {
+                        hooks_to_run.push((
+                            module_name.clone(),
+                            hook_path,
+                            hook_behavior.to_string(),
+                        ));
+                    } else {
+                        skipped_count += 1;
+                    }
+                }
+                HookStatus::Modified | HookStatus::NotRun => {
+                    // If behavior is "skip", don't run
+                    if hook_behavior != "skip" {
+                        hooks_to_run.push((
+                            module_name.clone(),
+                            hook_path,
+                            hook_behavior.to_string(),
+                        ));
+                    } else {
+                        skipped_count += 1;
+                    }
+                }
             }
         }
     }
@@ -450,21 +486,100 @@ fn run_post_install_hooks(
     if !json && skipped_count > 0 {
         println!();
         println!(
-            "{} {} post-install hook{} already completed",
+            "{} {} post-install hook{} already completed or skipped",
             "✓".green(),
             skipped_count,
             if skipped_count == 1 { "" } else { "s" }
         );
     }
 
-    // Run hooks that need execution
-    for (module_name, hook_path) in hooks_to_run {
-        if !json {
-            println!();
-            println!(
-                "{}",
-                format!("Running post-install hook for '{}'...", module_name).blue()
-            );
+    // Run hooks that need execution with interactive prompts
+    for (module_name, hook_path, behavior) in hooks_to_run {
+        // Handle behavior
+        let should_run = if behavior == "always" {
+            // Always run, no prompt
+            if !json {
+                println!();
+                println!(
+                    "{}",
+                    format!(
+                        "Post-install hook for module '{}' (always run)",
+                        module_name
+                    )
+                    .blue()
+                    .bold()
+                );
+                println!("  Script: {}", hook_path.display().to_string().dimmed());
+                println!();
+                println!("{}", "Executing hook...".blue());
+            }
+            true
+        } else if behavior == "once" {
+            // Run once without asking
+            if !json {
+                println!();
+                println!(
+                    "{}",
+                    format!("Post-install hook for module '{}' (run once)", module_name)
+                        .blue()
+                        .bold()
+                );
+                println!("  Script: {}", hook_path.display().to_string().dimmed());
+                println!();
+                println!("{}", "Executing hook...".blue());
+            }
+            true
+        } else if behavior == "ask" || behavior.is_empty() {
+            // Ask user
+            if json {
+                // In JSON mode, skip asking and just run
+                true
+            } else {
+                println!();
+                println!(
+                    "{}",
+                    format!("Post-install hook for module '{}'", module_name)
+                        .blue()
+                        .bold()
+                );
+                println!("  Script: {}", hook_path.display().to_string().dimmed());
+                println!();
+                print!("Run this hook? [Y/n/s] (Y=yes, n=no this time, s=skip permanently): ");
+                io::stdout().flush()?;
+
+                let mut input = String::new();
+                io::stdin().read_line(&mut input)?;
+                let choice = input.trim().to_lowercase();
+
+                match choice.as_str() {
+                    "n" => {
+                        println!("{}", "Skipping this time".yellow());
+                        false
+                    }
+                    "s" => {
+                        println!("{}", "Marking as permanently skipped".yellow());
+                        // Mark as skipped in state file
+                        mark_hook_skipped(paths, &module_name)?;
+                        false
+                    }
+                    "" | "y" => {
+                        println!();
+                        println!("{}", "Executing hook...".blue());
+                        true
+                    }
+                    _ => {
+                        println!("{}", "Invalid choice, skipping".yellow());
+                        false
+                    }
+                }
+            }
+        } else {
+            // Unknown behavior, default to true
+            true
+        };
+
+        if !should_run {
+            continue;
         }
 
         execute_command("sudo", &["bash", hook_path.to_str().unwrap()], json, false)?;
@@ -472,7 +587,7 @@ fn run_post_install_hooks(
         mark_hook_executed(paths, &module_name, &hook_path)?;
 
         if !json {
-            println!("{}", "Post-install hook completed successfully".green());
+            println!("{}", "✓ Hook completed successfully".green());
         }
     }
 
@@ -691,16 +806,23 @@ fn get_flatpak_version(package: &str) -> Result<Option<String>> {
     }
 }
 
-fn check_hook_executed(
+enum HookStatus {
+    NotRun,
+    Executed,
+    Skipped,
+    Modified, // Hook exists but script has been modified
+}
+
+fn check_hook_status(
     paths: &ConfigPaths,
     module: &str,
     hook_path: &std::path::PathBuf,
-) -> Result<bool> {
+) -> Result<HookStatus> {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
     if !paths.hooks_state_file.exists() {
-        return Ok(false);
+        return Ok(HookStatus::NotRun);
     }
 
     let content = std::fs::read_to_string(&paths.hooks_state_file)?;
@@ -712,7 +834,7 @@ fn check_hook_executed(
     script_content.hash(&mut hasher);
     let current_hash = hasher.finish().to_string();
 
-    // Check stored hash
+    // Check stored hash and status
     if let Some(hooks) = yaml.get("hooks").and_then(|v| v.as_sequence()) {
         for hook in hooks {
             if let Some(hook_map) = hook.as_mapping() {
@@ -722,21 +844,71 @@ fn check_hook_executed(
                     .unwrap_or("");
 
                 if stored_module == module {
+                    let status = hook_map
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("executed");
+
+                    // If marked as skipped, always return skipped
+                    if status == "skipped" {
+                        return Ok(HookStatus::Skipped);
+                    }
+
                     let stored_hash = hook_map
                         .get("script_hash")
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
 
-                    return Ok(stored_hash == current_hash);
+                    // If executed, check if script has been modified
+                    if stored_hash == current_hash {
+                        return Ok(HookStatus::Executed);
+                    } else {
+                        return Ok(HookStatus::Modified);
+                    }
                 }
             }
         }
     }
 
-    Ok(false)
+    Ok(HookStatus::NotRun)
 }
 
-fn mark_hook_executed(
+fn mark_hook_skipped(paths: &ConfigPaths, module: &str) -> Result<()> {
+    // Initialize or load hooks state file
+    let mut yaml: serde_yaml::Value = if paths.hooks_state_file.exists() {
+        let content = std::fs::read_to_string(&paths.hooks_state_file)?;
+        serde_yaml::from_str(&content)?
+    } else {
+        serde_yaml::from_str("hooks: []")?
+    };
+
+    // Remove existing entry for this module
+    if let Some(hooks) = yaml.get_mut("hooks").and_then(|v| v.as_sequence_mut()) {
+        hooks.retain(|hook| {
+            hook.get("module")
+                .and_then(|v| v.as_str())
+                .map(|m| m != module)
+                .unwrap_or(true)
+        });
+
+        // Add new entry with skipped status
+        let new_hook = serde_yaml::to_value(&serde_json::json!({
+            "module": module,
+            "status": "skipped",
+        }))?;
+
+        hooks.push(new_hook);
+    }
+
+    // Write back to file
+    std::fs::create_dir_all(paths.state_dir.as_path())?;
+    let content = serde_yaml::to_string(&yaml)?;
+    std::fs::write(&paths.hooks_state_file, content)?;
+
+    Ok(())
+}
+
+pub fn mark_hook_executed(
     paths: &ConfigPaths,
     module: &str,
     hook_path: &std::path::PathBuf,
@@ -776,6 +948,7 @@ fn mark_hook_executed(
             "script": hook_path.to_string_lossy().to_string(),
             "script_hash": script_hash,
             "executed_at": timestamp,
+            "status": "executed",
         }))?;
 
         hooks.push(new_hook);

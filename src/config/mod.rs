@@ -131,6 +131,10 @@ pub struct PackageList {
     /// Post-install hook script path (only in modules)
     #[serde(default)]
     pub post_install_hook: Option<String>,
+
+    /// Hook behavior: "ask" (default), "always", "skip", "once" (only in modules)
+    #[serde(default = "default_hook_behavior")]
+    pub hook_behavior: String,
 }
 
 /// Module structure - can be either legacy (single file) or directory-based
@@ -164,6 +168,14 @@ impl ModuleStructure {
         match self {
             ModuleStructure::Legacy { content, .. } => content.post_install_hook.as_deref(),
             ModuleStructure::Directory(dir) => dir.manifest.post_install_hook.as_deref(),
+        }
+    }
+
+    /// Get hook behavior from either format
+    pub fn hook_behavior(&self) -> &str {
+        match self {
+            ModuleStructure::Legacy { content, .. } => &content.hook_behavior,
+            ModuleStructure::Directory(dir) => &dir.manifest.hook_behavior,
         }
     }
 
@@ -239,9 +251,17 @@ pub struct ModuleManifest {
     #[serde(default)]
     pub post_install_hook: Option<String>,
 
+    /// Hook behavior: "ask" (default), "always", "skip", "once"
+    #[serde(default = "default_hook_behavior")]
+    pub hook_behavior: String,
+
     /// Explicit list of package files to load (empty = auto-discover)
     #[serde(default)]
     pub package_files: Vec<String>,
+}
+
+fn default_hook_behavior() -> String {
+    "ask".to_string()
 }
 
 /// State file tracking installed packages

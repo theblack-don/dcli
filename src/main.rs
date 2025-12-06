@@ -88,11 +88,23 @@ enum Commands {
         dry_run: bool,
     },
 
+    /// Find where a package is defined in your arch-config
+    Find {
+        /// Package name to search for
+        package: String,
+    },
+
     /// Validate arch-config structure and modules
     Validate {
         /// Also check if packages exist in repos (slower)
         #[arg(long)]
         check_packages: bool,
+    },
+
+    /// Post-install hook management
+    Hooks {
+        #[command(subcommand)]
+        action: HooksAction,
     },
 
     /// Git repository management
@@ -134,6 +146,30 @@ enum BackupAction {
 
     /// Check backup configuration
     Check,
+}
+
+#[derive(Subcommand)]
+enum HooksAction {
+    /// List all hooks and their execution status
+    List,
+
+    /// Reset a hook to "not run" state (will run on next sync)
+    Reset {
+        /// Module name
+        module: String,
+    },
+
+    /// Skip a hook permanently (mark as "don't run")
+    Skip {
+        /// Module name
+        module: String,
+    },
+
+    /// Manually run a module's post-install hook
+    Run {
+        /// Module name
+        module: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -230,6 +266,9 @@ fn main() -> Result<()> {
         Commands::Merge { dry_run } => {
             commands::merge::run(&paths, dry_run)?;
         }
+        Commands::Find { package } => {
+            commands::find::run(&paths, &package, cli.json)?;
+        }
         Commands::Sync {
             dry_run,
             prune,
@@ -242,6 +281,20 @@ fn main() -> Result<()> {
         Commands::Validate { check_packages } => {
             commands::validate::run(&paths, check_packages, cli.json)?;
         }
+        Commands::Hooks { action } => match action {
+            HooksAction::List => {
+                commands::hooks::list(&paths, cli.json)?;
+            }
+            HooksAction::Reset { module } => {
+                commands::hooks::reset(&paths, &module)?;
+            }
+            HooksAction::Skip { module } => {
+                commands::hooks::skip(&paths, &module)?;
+            }
+            HooksAction::Run { module } => {
+                commands::hooks::run(&paths, &module)?;
+            }
+        },
         Commands::Repo { action } => match action {
             RepoAction::Init => {
                 commands::repo::init(&paths)?;

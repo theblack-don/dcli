@@ -1,0 +1,145 @@
+use anyhow::Result;
+use colored::*;
+use serde::Serialize;
+use std::path::PathBuf;
+
+use crate::config::{load_config, load_package_list, ConfigPaths};
+
+#[derive(Serialize)]
+struct FindOutput {
+    package: String,
+    found: bool,
+    locations: Vec<PackageLocation>,
+}
+
+#[derive(Serialize)]
+struct PackageLocation {
+    source: String,
+    file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    module: Option<String>,
+}
+
+pub fn run(paths: &ConfigPaths, package_name: &str, json: bool) -> Result<()> {
+    let config = load_config(paths)?;
+    let mut locations = Vec::new();
+
+    // 1. Search in base.yaml
+    let base_file = paths.base_packages_file();
+    if base_file.exists() {
+        if package_in_file(&base_file, package_name)? {
+            locations.push(PackageLocation {
+                source: "base".to_string(),
+                file: base_file.display().to_string(),
+                module: None,
+            });
+        }
+    }
+
+    // 2. Search in host-specific file
+    let host_file = paths.host_packages_file(&config.host);
+    if host_file.exists() {
+        if package_in_file(&host_file, package_name)? {
+            locations.push(PackageLocation {
+                source: format!("host ({})", config.host),
+                file: host_file.display().to_string(),
+                module: None,
+            });
+        }
+    }
+
+    // 3. Search in enabled modules
+    for module_name in &config.enabled_modules {
+        let modules_dir = paths.modules_dir();
+        let module_file = modules_dir.join(format!("{}.yaml", module_name));
+        let module_dir = modules_dir.join(module_name);
+
+        let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
+            module_dir.join("module.yaml")
+        } else if module_file.exists() {
+            module_file
+        } else {
+            continue;
+        };
+
+        if package_in_file(&module_path, package_name)? {
+            locations.push(PackageLocation {
+                source: "module".to_string(),
+                file: module_path.display().to_string(),
+                module: Some(module_name.clone()),
+            });
+        }
+    }
+
+    // 4. Search in additional_packages in config.yaml
+    for entry in &config.additional_packages {
+        if entry.name() == package_name {
+            locations.push(PackageLocation {
+                source: "additional_packages".to_string(),
+                file: paths.config_file.display().to_string(),
+                module: None,
+            });
+            break;
+        }
+    }
+
+    // Output results
+    if json {
+        let output = FindOutput {
+            package: package_name.to_string(),
+            found: !locations.is_empty(),
+            locations,
+        };
+        println!("{}", serde_json::to_string_pretty(&output)?);
+    } else {
+        if locations.is_empty() {
+            println!(
+                "{} Package '{}' not found in arch-config",
+                "✗".red(),
+                package_name.yellow()
+            );
+            println!();
+            println!("The package is not declared in:");
+            println!("  • Base packages");
+            println!("  • Host-specific packages");
+            println!("  • Enabled modules");
+            println!("  • Additional packages");
+        } else {
+            println!(
+                "{} Found '{}' in {} location(s):",
+                "✓".green(),
+                package_name.yellow(),
+                locations.len()
+            );
+            println!();
+
+            for loc in &locations {
+                match &loc.module {
+                    Some(module) => {
+                        println!("  {} Module: {}", "→".blue(), module.cyan());
+                    }
+                    None => {
+                        println!("  {} Source: {}", "→".blue(), loc.source.cyan());
+                    }
+                }
+                println!("    File: {}", loc.file.dimmed());
+                println!();
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Check if a package is defined in a file
+fn package_in_file(file_path: &PathBuf, package_name: &str) -> Result<bool> {
+    let pkg_list = load_package_list(file_path)?;
+
+    for entry in &pkg_list.packages {
+        if entry.name() == package_name {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
