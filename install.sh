@@ -80,8 +80,11 @@ if [ ! -f "$SCRIPT_DIR/target/release/$SCRIPT_NAME" ]; then
         echo ""
         echo -e "${GREEN}✓${NC} Rust installed successfully"
         echo -e "${BLUE}Loading Rust environment...${NC}"
-        source "$HOME/.cargo/env"
-
+        if [ -f "$HOME/.cargo/env" ]; then
+            source "$HOME/.cargo/env"
+          else
+            source "$HOME/.local/share/cargo/env"
+        fi
         # Verify cargo is now available
         if ! command -v cargo &> /dev/null; then
           echo -e "${RED}Error: cargo still not found after installation${NC}" >&2
