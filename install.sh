@@ -80,7 +80,7 @@ if [ ! -f "$SCRIPT_DIR/target/release/$SCRIPT_NAME" ]; then
         echo ""
         echo -e "${GREEN}✓${NC} Rust installed successfully"
         echo -e "${BLUE}Loading Rust environment...${NC}"
-        if [ ! -d "$HOME/.cargo/env" ]; then
+        if [ -f "$HOME/.cargo/env" ]; then
             source "$HOME/.cargo/env"
           else
             source "$HOME/.local/share/cargo/env"
