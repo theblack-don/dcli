@@ -58,18 +58,16 @@ impl FlatpakScope {
     }
 }
 
-/// Package entry that can be either a simple string or an object with version constraints
+/// Package entry that can be either a simple string or an object with type specification
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PackageEntry {
     /// Simple package name (e.g., "vim")
     Simple(String),
 
-    /// Package with version constraint
-    WithVersion {
+    /// Package with explicit type
+    WithType {
         name: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        version: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         r#type: Option<PackageType>,
     },
@@ -86,14 +84,7 @@ impl PackageEntry {
                     name
                 }
             }
-            PackageEntry::WithVersion { name, .. } => name,
-        }
-    }
-
-    pub fn version(&self) -> Option<&str> {
-        match self {
-            PackageEntry::Simple(_) => None,
-            PackageEntry::WithVersion { version, .. } => version.as_deref(),
+            PackageEntry::WithType { name, .. } => name,
         }
     }
 
@@ -106,27 +97,8 @@ impl PackageEntry {
                     PackageType::Pacman
                 }
             }
-            PackageEntry::WithVersion { r#type, .. } => {
-                r#type.clone().unwrap_or(PackageType::Pacman)
-            }
+            PackageEntry::WithType { r#type, .. } => r#type.clone().unwrap_or(PackageType::Pacman),
         }
-    }
-
-    pub fn constraint_type(&self) -> ConstraintType {
-        match self.version() {
-            None => ConstraintType::Latest,
-            Some(v) if v.starts_with(">=") => ConstraintType::Minimum,
-            Some(v) if v.starts_with('<') => ConstraintType::Maximum,
-            Some(_) => ConstraintType::Exact,
-        }
-    }
-
-    pub fn version_stripped(&self) -> Option<String> {
-        self.version().map(|v| {
-            v.trim_start_matches(">=")
-                .trim_start_matches('<')
-                .to_string()
-        })
     }
 }
 
@@ -135,14 +107,6 @@ impl PackageEntry {
 pub enum PackageType {
     Pacman,
     Flatpak,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConstraintType {
-    Latest,
-    Exact,
-    Minimum,
-    Maximum,
 }
 
 /// Package list file (base.yaml, host files, legacy modules)
@@ -316,7 +280,6 @@ pub struct ConfigPaths {
     pub state_dir: PathBuf,
     pub state_file: PathBuf,
     pub hooks_state_file: PathBuf,
-    pub lockfile: PathBuf,
 }
 
 impl ConfigPaths {
@@ -334,7 +297,6 @@ impl ConfigPaths {
         let state_dir = config_dir.join("state");
         let state_file = state_dir.join("installed.yaml");
         let hooks_state_file = state_dir.join("hooks-executed.yaml");
-        let lockfile = state_dir.join("locked-versions.yaml");
 
         Ok(Self {
             config_dir,
@@ -343,7 +305,6 @@ impl ConfigPaths {
             state_dir,
             state_file,
             hooks_state_file,
-            lockfile,
         })
     }
 
@@ -677,7 +638,6 @@ mod tests {
         let entry = PackageEntry::Simple("vim".to_string());
         assert_eq!(entry.name(), "vim");
         assert_eq!(entry.package_type(), PackageType::Pacman);
-        assert_eq!(entry.constraint_type(), ConstraintType::Latest);
     }
 
     #[test]
@@ -688,24 +648,12 @@ mod tests {
     }
 
     #[test]
-    fn test_package_entry_with_version() {
-        let entry = PackageEntry::WithVersion {
+    fn test_package_entry_with_type() {
+        let entry = PackageEntry::WithType {
             name: "vim".to_string(),
-            version: Some("9.0.1234-1".to_string()),
-            r#type: None,
+            r#type: Some(PackageType::Pacman),
         };
         assert_eq!(entry.name(), "vim");
-        assert_eq!(entry.constraint_type(), ConstraintType::Exact);
-    }
-
-    #[test]
-    fn test_package_entry_minimum_version() {
-        let entry = PackageEntry::WithVersion {
-            name: "git".to_string(),
-            version: Some(">=2.40.0-1".to_string()),
-            r#type: None,
-        };
-        assert_eq!(entry.constraint_type(), ConstraintType::Minimum);
-        assert_eq!(entry.version_stripped(), Some("2.40.0-1".to_string()));
+        assert_eq!(entry.package_type(), PackageType::Pacman);
     }
 }

@@ -6,10 +6,6 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS. **B
 
 - **Declarative Package Management**: Define your packages in YAML files and sync your system to match
 - **Flatpak Support**: Seamlessly manage flatpak applications alongside pacman packages
-- **Version Pinning (NixOS-Inspired)**: Pin packages to specific versions for reproducibility
-- **Lockfile Generation**: Generate lockfiles like NixOS flake.lock to track exact package versions  
-- **Smart System Updates**: `dcli update` respects version constraints automatically
-- **Interactive Downgrades**: Safely downgrade packages with local cache and Arch Archive support
 - **Module System**: Organize packages into reusable modules (gaming, development, etc.)
 - **Host-Specific Configurations**: Maintain different package sets per machine
 - **Automatic Backups**: Integrates with Timeshift/Snapper for automatic snapshots before changes (skip with `--no-backup`)
@@ -151,118 +147,8 @@ Perfect for users who want to:
 
 ### Package Management Commands
 
-### Version Pinning (NixOS-Inspired)
-
-dcli supports NixOS-style version pinning for reproducible package management.
-
-#### Pin Packages to Specific Versions
-
 ```bash
-dcli pin vim 9.0.1234-1         # Pin to specific version
-dcli pin firefox                # Pin to currently installed version
-dcli unpin vim                  # Remove version constraint
-```
-
-#### Package Syntax with Version Constraints
-
-Simple format (always latest):
-```yaml
-packages:
-  - vim
-  - git
-  - firefox
-```
-
-Object format with version constraints:
-```yaml
-packages:
-  - name: vim
-    version: "9.0.1234-1"           # Exact version
-  - name: git  
-    version: ">=2.40.0-1"           # Minimum version
-  - name: curl
-    version: "<8.0.0-1"             # Maximum version
-  - firefox                         # Mix with simple format
-```
-
-#### Generate Lockfile
-
-Create a lockfile to track exact versions (like NixOS flake.lock):
-
-```bash
-dcli lock                           # Generates state/locked-versions.yaml
-git add state/locked-versions.yaml
-git commit -m "Lock package versions"
-```
-
-#### Check Version Status
-
-```bash
-dcli versions firefox               # Show installed, available, and cached versions
-dcli outdated                       # Show packages not meeting constraints
-```
-
-#### Safe System Updates
-
-`dcli update` automatically respects version constraints:
-
-```bash
-dcli update   # Updates all packages EXCEPT pinned ones
-```
-
-**Example:**
-```
-$ dcli update
-
-Checking for version constraints...
-
-The following packages have version constraints and will NOT be updated:
-  • linux (6.6.1.arch1-1)
-  • nvidia (545.29.06-1)
-
-These packages are pinned. Use 'dcli unpin <package>' to allow updates.
-
-Running system update (respecting version constraints)...
-```
-
-#### Constraint Behavior
-
-| Constraint | Example | Update Behavior |
-|-----------|---------|----------------|
-| Exact | `version: "1.2.3-1"` | ❌ Excluded |
-| Maximum | `version: "<2.0.0-1"` | ❌ Excluded |
-| Minimum | `version: ">=1.0.0-1"` | ✅ Can update |
-| None | Just package name | ✅ Updated normally |
-
-#### Downgrades
-
-When `dcli sync` detects packages need downgrading:
-
-1. Shows packages with current → target versions
-2. Prompts: select all, none, or specific packages
-3. Attempts local cache first (`/var/cache/pacman/pkg/`)
-4. Falls back to Arch Linux Archive
-5. Skips if version unavailable
-
-**Example workflow:**
-```bash
-# Pin critical packages
-dcli pin linux 6.6.1.arch1-1
-dcli pin nvidia 545.29.06-1
-
-# Update safely - pinned packages stay at specified versions
-dcli update
-
-# Generate lockfile after testing
-dcli lock
-git add state/locked-versions.yaml
-git commit -m "Lock working configuration"
-```
-
-
-
-```bash
-dcli update                    # Update system (respects version constraints)
+dcli update                    # Update system
 dcli update --no-backup        # Update system without Timeshift backup
 dcli <package-name>            # Search for package
 dcli install <package>         # Install package
@@ -636,10 +522,6 @@ Or search from the command line:
 ```bash
 flatpak search spotify
 ```
-
-### Version Pinning
-
-Flatpak version pinning is not currently supported - flatpaks always install the latest available version. This feature may be added in future releases.
 
 ### Troubleshooting Flatpaks
 

@@ -2,10 +2,9 @@ use anyhow::{Context, Result};
 use colored::*;
 use std::process::Command;
 
-use crate::config::{load_config, ConfigPaths, ConstraintType};
-use crate::package::PackageManager;
+use crate::config::ConfigPaths;
 
-pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
+pub fn run(_paths: &ConfigPaths, no_backup: bool) -> Result<()> {
     // Detect AUR helper
     let aur_helper = detect_aur_helper()?;
 
@@ -26,75 +25,8 @@ pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
         println!();
     }
 
-    let spinner = crate::progress::create_spinner("Checking for version constraints...");
-
-    let config = load_config(paths)?;
-    let pkg_manager = PackageManager::new(paths.clone());
-    let declared = pkg_manager.get_declared_packages(&config)?;
-
-    // Collect packages with exact version pins or maximum constraints
-    let mut ignore_packages = Vec::new();
-    let installed = pkg_manager.get_installed_pacman_packages()?;
-
-    for pkg in &declared {
-        // Only check pacman packages
-        if !matches!(pkg.package_type, crate::config::PackageType::Pacman) {
-            continue;
-        }
-
-        // Ignore packages with exact pins or maximum constraints during update
-        match pkg.constraint_type {
-            ConstraintType::Exact | ConstraintType::Maximum => {
-                if pkg.version.is_some() {
-                    ignore_packages.push(pkg.name.clone());
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // Display what will be ignored
-    spinner.finish_and_clear();
-
-    if !ignore_packages.is_empty() {
-        println!();
-        println!(
-            "{}",
-            "The following packages have version constraints and will NOT be updated:".yellow()
-        );
-        for pkg in &ignore_packages {
-            if let Some(version) = installed.get(pkg) {
-                println!("  {} ({})", pkg, version);
-            } else {
-                println!("  {}", pkg);
-            }
-        }
-        println!();
-        println!(
-            "{}",
-            "These packages are pinned. Use 'dcli unpin <package>' to allow updates.".blue()
-        );
-        println!();
-    } else {
-        println!(
-            "{}",
-            "No version constraints found. All packages will be updated.".green()
-        );
-        println!();
-    }
-
-    // Build command with ignore list
-    println!();
-
-    let mut args = vec!["-Syu"];
-    let mut ignore_args = Vec::new();
-
-    for pkg in &ignore_packages {
-        ignore_args.push(format!("--ignore={}", pkg));
-    }
-
-    let ignore_refs: Vec<&str> = ignore_args.iter().map(|s| s.as_str()).collect();
-    args.extend(&ignore_refs);
+    // Run system update
+    let args = vec!["-Syu"];
 
     // Execute update with interactive mode to allow user to resolve conflicts
     let status = Command::new(&aur_helper)

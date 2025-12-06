@@ -88,33 +88,6 @@ enum Commands {
         dry_run: bool,
     },
 
-    /// Version pinning commands
-    Pin {
-        /// Package name
-        package: String,
-
-        /// Version to pin (current if omitted)
-        version: Option<String>,
-    },
-
-    /// Remove version constraint
-    Unpin {
-        /// Package name
-        package: String,
-    },
-
-    /// Generate lockfile with current package versions
-    Lock,
-
-    /// Show version information for a package
-    Versions {
-        /// Package name
-        package: String,
-    },
-
-    /// Show packages that don't match version constraints
-    Outdated,
-
     /// Validate arch-config structure and modules
     Validate {
         /// Also check if packages exist in repos (slower)
@@ -265,21 +238,6 @@ fn main() -> Result<()> {
             no_hooks,
         } => {
             commands::sync::run(&paths, dry_run, prune, force, no_backup, no_hooks, cli.json)?;
-        }
-        Commands::Pin { package, version } => {
-            commands::version::pin(&paths, &package, version.as_deref(), cli.json)?;
-        }
-        Commands::Unpin { package } => {
-            commands::version::unpin(&paths, &package, cli.json)?;
-        }
-        Commands::Lock => {
-            commands::version::lock(&paths, cli.json)?;
-        }
-        Commands::Versions { package } => {
-            commands::version::versions(&paths, &package, cli.json)?;
-        }
-        Commands::Outdated => {
-            commands::version::outdated(&paths, cli.json)?;
         }
         Commands::Validate { check_packages } => {
             commands::validate::run(&paths, check_packages, cli.json)?;

@@ -11,7 +11,6 @@ struct StatusOutput {
     enabled_modules: Vec<String>,
     declared_packages: PackageStats,
     installed_packages: InstalledStats,
-    version_constraints: ConstraintStats,
 }
 
 #[derive(Serialize)]
@@ -34,11 +33,6 @@ struct InstalledStats {
     pacman: usize,
 }
 
-#[derive(Serialize)]
-struct ConstraintStats {
-    pinned: usize,
-}
-
 pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
     // Load configuration
     let config = load_config(paths)?;
@@ -58,12 +52,6 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
 
     // Check installed packages
     let installed = pkg_manager.get_installed_pacman_packages()?;
-
-    // Count packages with version constraints
-    let pinned_count = declared
-        .iter()
-        .filter(|p| !matches!(p.constraint_type, crate::config::ConstraintType::Latest))
-        .count();
 
     if json {
         // Output JSON format
@@ -86,9 +74,6 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
             },
             installed_packages: InstalledStats {
                 pacman: installed.len(),
-            },
-            version_constraints: ConstraintStats {
-                pinned: pinned_count,
             },
         };
         println!("{}", serde_json::to_string_pretty(&output)?);
@@ -138,12 +123,6 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
 
         println!("{}", "Installed packages:".cyan().bold());
         println!("  Pacman packages: {}", installed.len().to_string().green());
-
-        if pinned_count > 0 {
-            println!();
-            println!("{}", "Version constraints:".cyan().bold());
-            println!("  Pinned packages: {}", pinned_count.to_string().yellow());
-        }
     }
 
     Ok(())

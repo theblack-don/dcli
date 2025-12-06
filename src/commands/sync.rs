@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
-use crate::config::{load_config, ConfigPaths, ConstraintType, FlatpakScope, PackageType};
+use crate::config::{load_config, ConfigPaths, FlatpakScope, PackageType};
 use crate::package::{Package, PackageManager};
 
 #[derive(Serialize)]
@@ -18,8 +18,6 @@ struct SyncOutput {
 #[derive(Serialize)]
 struct SyncSummary {
     to_install: usize,
-    to_upgrade: usize,
-    to_downgrade: usize,
     to_remove: usize,
     flatpak_to_install: usize,
     flatpak_to_remove: usize,
@@ -28,18 +26,9 @@ struct SyncSummary {
 #[derive(Serialize)]
 struct SyncActions {
     install: Vec<String>,
-    upgrade: Vec<String>,
-    downgrade: Vec<DowngradeInfo>,
     remove: Vec<String>,
     flatpak_install: Vec<String>,
     flatpak_remove: Vec<String>,
-}
-
-#[derive(Serialize, Clone)]
-struct DowngradeInfo {
-    package: String,
-    current_version: String,
-    target_version: String,
 }
 
 pub fn run(
@@ -103,8 +92,6 @@ pub fn run(
 
     // Build sync plan
     let mut to_install: Vec<String> = Vec::new();
-    let mut to_upgrade: Vec<String> = Vec::new();
-    let mut to_downgrade: Vec<DowngradeInfo> = Vec::new();
     let mut flatpak_to_install: Vec<String> = Vec::new();
 
     for pkg in &declared {
@@ -115,58 +102,9 @@ pub fn run(
                 }
             }
             PackageType::Pacman => {
-                if let Some(installed_ver) = installed_pacman_map.get(&pkg.name) {
-                    // Package installed, check version constraints
-                    match &pkg.constraint_type {
-                        ConstraintType::Latest => {
-                            // No action needed
-                        }
-                        ConstraintType::Exact if pkg.version.is_some() => {
-                            let target_ver = pkg.version.as_ref().unwrap();
-                            if installed_ver != target_ver {
-                                let cmp = compare_versions(installed_ver, target_ver)?;
-                                if cmp > 0 {
-                                    // Need to downgrade
-                                    to_downgrade.push(DowngradeInfo {
-                                        package: pkg.name.clone(),
-                                        current_version: installed_ver.clone(),
-                                        target_version: target_ver.clone(),
-                                    });
-                                } else {
-                                    // Need to upgrade
-                                    to_upgrade.push(format!("{}={}", pkg.name, target_ver));
-                                }
-                            }
-                        }
-                        ConstraintType::Minimum if pkg.version.is_some() => {
-                            let target_ver = pkg.version.as_ref().unwrap();
-                            let cmp = compare_versions(installed_ver, target_ver)?;
-                            if cmp < 0 {
-                                // Need to upgrade
-                                to_upgrade.push(format!("{}={}", pkg.name, target_ver));
-                            }
-                        }
-                        ConstraintType::Maximum if pkg.version.is_some() => {
-                            let target_ver = pkg.version.as_ref().unwrap();
-                            let cmp = compare_versions(installed_ver, target_ver)?;
-                            if cmp >= 0 {
-                                // Need to downgrade
-                                to_downgrade.push(DowngradeInfo {
-                                    package: pkg.name.clone(),
-                                    current_version: installed_ver.clone(),
-                                    target_version: target_ver.clone(),
-                                });
-                            }
-                        }
-                        _ => {}
-                    }
-                } else {
+                if !installed_pacman_map.contains_key(&pkg.name) {
                     // Package not installed
-                    if pkg.constraint_type == ConstraintType::Exact && pkg.version.is_some() {
-                        to_install.push(format!("{}={}", pkg.name, pkg.version.as_ref().unwrap()));
-                    } else {
-                        to_install.push(pkg.name.clone());
-                    }
+                    to_install.push(pkg.name.clone());
                 }
             }
         }
@@ -208,16 +146,12 @@ pub fn run(
             dry_run,
             summary: SyncSummary {
                 to_install: to_install.len(),
-                to_upgrade: to_upgrade.len(),
-                to_downgrade: to_downgrade.len(),
                 to_remove: to_remove.len(),
                 flatpak_to_install: flatpak_to_install.len(),
                 flatpak_to_remove: flatpak_to_remove.len(),
             },
             actions: SyncActions {
                 install: to_install.clone(),
-                upgrade: to_upgrade.clone(),
-                downgrade: to_downgrade.clone(),
                 remove: to_remove.clone(),
                 flatpak_install: flatpak_to_install.clone(),
                 flatpak_remove: flatpak_to_remove.clone(),
@@ -239,18 +173,6 @@ pub fn run(
                 format!("Packages to install: {}", to_install.len()).green()
             );
         }
-        if !to_upgrade.is_empty() {
-            println!(
-                "{}",
-                format!("Packages to upgrade: {}", to_upgrade.len()).blue()
-            );
-        }
-        if !to_downgrade.is_empty() {
-            println!(
-                "{}",
-                format!("Packages to downgrade: {}", to_downgrade.len()).yellow()
-            );
-        }
         if !flatpak_to_install.is_empty() {
             println!(
                 "{}",
@@ -264,25 +186,6 @@ pub fn run(
             println!("{}", "Packages to install:".green());
             for pkg in &to_install {
                 println!("  {}", pkg);
-            }
-        }
-
-        if !to_upgrade.is_empty() {
-            println!();
-            println!("{}", "Packages to upgrade:".blue());
-            for pkg in &to_upgrade {
-                println!("  {}", pkg);
-            }
-        }
-
-        if !to_downgrade.is_empty() {
-            println!();
-            println!("{}", "Packages requiring downgrade:".yellow());
-            for info in &to_downgrade {
-                println!(
-                    "  {}: {} -> {}",
-                    info.package, info.current_version, info.target_version
-                );
             }
         }
 
@@ -312,8 +215,6 @@ pub fn run(
 
         // Check if nothing to do
         if to_install.is_empty()
-            && to_upgrade.is_empty()
-            && to_downgrade.is_empty()
             && to_remove.is_empty()
             && flatpak_to_install.is_empty()
             && flatpak_to_remove.is_empty()
@@ -329,13 +230,6 @@ pub fn run(
             return Ok(());
         }
     }
-
-    // Handle downgrades interactively
-    let selected_downgrades = if !to_downgrade.is_empty() && !json {
-        handle_downgrade_selection(&to_downgrade, force)?
-    } else {
-        to_downgrade.clone()
-    };
 
     // Confirm unless --force or --json
     if !force && !json {
@@ -368,8 +262,6 @@ pub fn run(
     execute_sync(
         paths,
         &to_install,
-        &to_upgrade,
-        &selected_downgrades,
         &to_remove,
         &flatpak_to_install,
         &flatpak_to_remove,
@@ -410,132 +302,22 @@ pub fn run(
     Ok(())
 }
 
-fn handle_downgrade_selection(
-    downgrades: &[DowngradeInfo],
-    force: bool,
-) -> Result<Vec<DowngradeInfo>> {
-    println!();
-    println!("{}", "⚠ Downgrade Confirmation".yellow());
-    println!("The following packages need to be downgraded to meet version constraints:");
-    println!();
-
-    for (i, info) in downgrades.iter().enumerate() {
-        println!(
-            "  [{}] {}: {} → {}",
-            i + 1,
-            info.package,
-            info.current_version,
-            info.target_version
-        );
-    }
-
-    if force {
-        return Ok(downgrades.to_vec());
-    }
-
-    println!();
-    println!("Select packages to downgrade:");
-    println!("  [a] All packages");
-    println!("  [n] None (skip downgrades)");
-    println!("  [1,2,3] Specific packages (comma-separated)");
-    print!("Choice: ");
-    io::stdout().flush()?;
-
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-
-    let choice = input.trim();
-
-    match choice.to_lowercase().as_str() {
-        "a" => Ok(downgrades.to_vec()),
-        "n" => {
-            println!("{}", "Skipping all downgrades".yellow());
-            Ok(Vec::new())
-        }
-        _ => {
-            let mut selected = Vec::new();
-            for num_str in choice.split(',') {
-                if let Ok(num) = num_str.trim().parse::<usize>() {
-                    if num > 0 && num <= downgrades.len() {
-                        selected.push(downgrades[num - 1].clone());
-                    }
-                }
-            }
-            Ok(selected)
-        }
-    }
-}
-
 fn execute_sync(
     _paths: &ConfigPaths,
     to_install: &[String],
-    to_upgrade: &[String],
-    to_downgrade: &[DowngradeInfo],
     to_remove: &[String],
     flatpak_to_install: &[String],
     flatpak_to_remove: &[String],
     json: bool,
 ) -> Result<()> {
-    // Process downgrades first
-    if !to_downgrade.is_empty() {
-        if !json {
-            println!();
-            println!("{}", "Processing downgrades...".blue());
-        }
-
-        for info in to_downgrade {
-            if !json {
-                println!(
-                    "{} Downgrading {} to {}...",
-                    "→".blue(),
-                    info.package,
-                    info.target_version
-                );
-            }
-
-            // Try to downgrade using pacman
-            // First, try local cache
-            if let Ok(cache_file) = find_in_cache(&info.package, &info.target_version) {
-                if !json {
-                    println!("  Using cached package: {}", cache_file);
-                }
-                execute_command(
-                    "sudo",
-                    &["pacman", "-U", "--noconfirm", &cache_file],
-                    json,
-                    false,
-                )?;
-            } else {
-                // Try Arch Archive
-                let archive_url = build_archive_url(&info.package, &info.target_version);
-                if !json {
-                    println!("  Downloading from Arch Archive...");
-                }
-                execute_command(
-                    "sudo",
-                    &["pacman", "-U", "--noconfirm", &archive_url],
-                    json,
-                    false,
-                )?;
-            }
-
-            if !json {
-                println!("  {} Downgraded successfully", "✓".green());
-            }
-        }
-    }
-
-    // Install and upgrade packages
-    let mut all_installs = to_install.to_vec();
-    all_installs.extend(to_upgrade.iter().cloned());
-
-    if !all_installs.is_empty() {
+    // Install packages
+    if !to_install.is_empty() {
         if !json {
             println!();
 
             let aur_helper = find_aur_helper()?;
             let mut install_args = vec!["-S"];
-            let package_refs: Vec<&str> = all_installs.iter().map(|s| s.as_str()).collect();
+            let package_refs: Vec<&str> = to_install.iter().map(|s| s.as_str()).collect();
             install_args.extend(package_refs);
 
             execute_command(&aur_helper, &install_args, json, false)?;
@@ -545,7 +327,7 @@ fn execute_sync(
         } else {
             let aur_helper = find_aur_helper()?;
             let mut install_args = vec!["--noconfirm", "-S"];
-            let package_refs: Vec<&str> = all_installs.iter().map(|s| s.as_str()).collect();
+            let package_refs: Vec<&str> = to_install.iter().map(|s| s.as_str()).collect();
             install_args.extend(package_refs);
 
             execute_command(&aur_helper, &install_args, json, false)?;
@@ -698,66 +480,6 @@ fn run_post_install_hooks(
 }
 
 // Helper functions
-
-fn compare_versions(v1: &str, v2: &str) -> Result<i32> {
-    let output = std::process::Command::new("vercmp")
-        .arg(v1)
-        .arg(v2)
-        .output()
-        .context("Failed to run vercmp")?;
-
-    if !output.status.success() {
-        anyhow::bail!("vercmp failed");
-    }
-
-    let result = String::from_utf8_lossy(&output.stdout);
-    result
-        .trim()
-        .parse::<i32>()
-        .context("Failed to parse vercmp output")
-}
-
-fn find_in_cache(package: &str, version: &str) -> Result<String> {
-    // Look for package in /var/cache/pacman/pkg/
-    let cache_dir = std::path::Path::new("/var/cache/pacman/pkg");
-
-    // Pattern: packagename-version-*.pkg.tar.*
-    let pattern = format!("{}-{}-*.pkg.tar.*", package, version);
-
-    for entry in std::fs::read_dir(cache_dir)? {
-        let entry = entry?;
-        let filename = entry.file_name();
-        let filename_str = filename.to_string_lossy();
-
-        if glob_match(&pattern, &filename_str) {
-            return Ok(entry.path().to_string_lossy().to_string());
-        }
-    }
-
-    anyhow::bail!("Package not found in cache")
-}
-
-fn glob_match(pattern: &str, text: &str) -> bool {
-    // Simple glob matching
-    let re_pattern = pattern.replace(".", "\\.").replace("*", ".*");
-
-    if let Ok(re) = regex::Regex::new(&format!("^{}$", re_pattern)) {
-        re.is_match(text)
-    } else {
-        false
-    }
-}
-
-fn build_archive_url(package: &str, version: &str) -> String {
-    // Arch Archive URL format
-    format!(
-        "https://archive.archlinux.org/packages/{}/{}/{}-{}-x86_64.pkg.tar.zst",
-        &package[0..1],
-        package,
-        package,
-        version
-    )
-}
 
 fn find_aur_helper() -> Result<String> {
     if which::which("paru").is_ok() {

@@ -2,14 +2,12 @@ use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
-use crate::config::{Config, ConfigPaths, ConstraintType, PackageEntry, PackageType};
+use crate::config::{Config, ConfigPaths, PackageEntry, PackageType};
 
-/// Represents a package with its metadata and version constraints
+/// Represents a package with its metadata
 #[derive(Debug, Clone)]
 pub struct Package {
     pub name: String,
-    pub version: Option<String>,
-    pub constraint_type: ConstraintType,
     pub package_type: PackageType,
 }
 
@@ -17,8 +15,6 @@ impl From<&PackageEntry> for Package {
     fn from(entry: &PackageEntry) -> Self {
         Self {
             name: entry.name().to_string(),
-            version: entry.version_stripped(),
-            constraint_type: entry.constraint_type(),
             package_type: entry.package_type(),
         }
     }
@@ -92,7 +88,6 @@ impl PackageManager {
         }
 
         // Remove duplicates and excluded packages
-        // When duplicates exist, prefer the one with the most specific version constraint
         let mut unique_packages: HashMap<String, Package> = HashMap::new();
 
         for pkg in packages {
@@ -100,27 +95,8 @@ impl PackageManager {
                 continue;
             }
 
-            if let Some(existing) = unique_packages.get(&pkg.name) {
-                // If this package has a more specific constraint, replace the existing one
-                let replace = match (&existing.constraint_type, &pkg.constraint_type) {
-                    // Latest is least specific, always replace it
-                    (ConstraintType::Latest, _) => true,
-                    // Minimum is more specific than Latest, but less than Exact/Maximum
-                    (ConstraintType::Minimum, ConstraintType::Exact | ConstraintType::Maximum) => {
-                        true
-                    }
-                    // If both are the same constraint type, prefer the one with a version
-                    (_, _) if existing.version.is_none() && pkg.version.is_some() => true,
-                    // Otherwise keep the existing one
-                    _ => false,
-                };
-
-                if replace {
-                    unique_packages.insert(pkg.name.clone(), pkg);
-                }
-            } else {
-                unique_packages.insert(pkg.name.clone(), pkg);
-            }
+            // Simply use the last occurrence (allows later definitions to override earlier ones)
+            unique_packages.insert(pkg.name.clone(), pkg);
         }
 
         Ok(unique_packages.into_values().collect())
@@ -165,7 +141,7 @@ impl PackageManager {
         }
     }
 
-    /// Check if a package needs to be installed or updated
+    /// Check if a package needs to be installed
     #[allow(dead_code)]
     pub fn check_package_status(
         &self,
@@ -174,50 +150,8 @@ impl PackageManager {
     ) -> PackageStatus {
         match &pkg.package_type {
             PackageType::Pacman => {
-                if let Some(installed_ver) = installed.get(&pkg.name) {
-                    if let Some(required_ver) = &pkg.version {
-                        match pkg.constraint_type {
-                            ConstraintType::Latest => PackageStatus::Satisfied,
-                            ConstraintType::Exact => {
-                                if installed_ver == required_ver {
-                                    PackageStatus::Satisfied
-                                } else {
-                                    let cmp = compare_versions(installed_ver, required_ver);
-                                    if cmp > 0 {
-                                        PackageStatus::NeedsDowngrade {
-                                            current: installed_ver.clone(),
-                                            target: required_ver.clone(),
-                                        }
-                                    } else {
-                                        PackageStatus::NeedsUpgrade {
-                                            target: required_ver.clone(),
-                                        }
-                                    }
-                                }
-                            }
-                            ConstraintType::Minimum => {
-                                if compare_versions(installed_ver, required_ver) < 0 {
-                                    PackageStatus::NeedsUpgrade {
-                                        target: required_ver.clone(),
-                                    }
-                                } else {
-                                    PackageStatus::Satisfied
-                                }
-                            }
-                            ConstraintType::Maximum => {
-                                if compare_versions(installed_ver, required_ver) >= 0 {
-                                    PackageStatus::NeedsDowngrade {
-                                        current: installed_ver.clone(),
-                                        target: required_ver.clone(),
-                                    }
-                                } else {
-                                    PackageStatus::Satisfied
-                                }
-                            }
-                        }
-                    } else {
-                        PackageStatus::Satisfied
-                    }
+                if installed.contains_key(&pkg.name) {
+                    PackageStatus::Satisfied
                 } else {
                     PackageStatus::NeedsInstall
                 }
@@ -232,8 +166,6 @@ impl PackageManager {
 pub enum PackageStatus {
     Satisfied,
     NeedsInstall,
-    NeedsUpgrade { target: String },
-    NeedsDowngrade { current: String, target: String },
 }
 
 /// Compare two version strings (simple implementation)
@@ -266,8 +198,6 @@ pub fn compare_versions(v1: &str, v2: &str) -> i32 {
 #[allow(dead_code)]
 pub struct SyncPlan {
     pub to_install: Vec<Package>,
-    pub to_upgrade: Vec<Package>,
-    pub to_downgrade: Vec<(Package, String)>, // (package, current_version)
     pub to_remove: Vec<String>,
     pub flatpak_to_install: Vec<String>,
     pub flatpak_to_remove: Vec<String>,
@@ -277,8 +207,6 @@ impl SyncPlan {
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.to_install.is_empty()
-            && self.to_upgrade.is_empty()
-            && self.to_downgrade.is_empty()
             && self.to_remove.is_empty()
             && self.flatpak_to_install.is_empty()
             && self.flatpak_to_remove.is_empty()
@@ -290,15 +218,6 @@ impl SyncPlan {
 
         if !self.to_install.is_empty() {
             lines.push(format!("Packages to install: {}", self.to_install.len()));
-        }
-        if !self.to_upgrade.is_empty() {
-            lines.push(format!("Packages to upgrade: {}", self.to_upgrade.len()));
-        }
-        if !self.to_downgrade.is_empty() {
-            lines.push(format!(
-                "Packages to downgrade: {}",
-                self.to_downgrade.len()
-            ));
         }
         if !self.flatpak_to_install.is_empty() {
             lines.push(format!(
