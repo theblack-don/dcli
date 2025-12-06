@@ -46,14 +46,34 @@ pub fn list(paths: &ConfigPaths, json: bool) -> Result<()> {
 
         match load_module(&module_path) {
             Ok(module) => {
-                if let Some(hook_path) = module.post_install_hook() {
-                    let full_hook_path = paths.config_dir.join(hook_path);
+                if let Some(hook_script) = module.post_install_hook() {
+                    // Skip empty hook paths
+                    if hook_script.is_empty() {
+                        continue;
+                    }
+
+                    // Resolve hook path relative to module root (for directory modules)
+                    // or relative to config dir (for legacy modules)
+                    let hook_path = if std::path::Path::new(hook_script).is_absolute() {
+                        std::path::PathBuf::from(hook_script)
+                    } else if module.is_directory() {
+                        // For directory modules, resolve relative to module directory
+                        module.root_dir().join(hook_script)
+                    } else {
+                        // For legacy modules, resolve relative to config directory
+                        paths.config_dir.join(hook_script)
+                    };
+
+                    // Skip if path doesn't exist or is a directory
+                    if !hook_path.exists() || hook_path.is_dir() {
+                        continue;
+                    }
 
                     let status_info = hooks_state.get(module_name);
 
                     hooks.push(HookStatus {
                         module: module_name.clone(),
-                        script: Some(full_hook_path.display().to_string()),
+                        script: Some(hook_path.display().to_string()),
                         status: status_info
                             .map(|s| s.status.clone())
                             .unwrap_or_else(|| "not_run".to_string()),
