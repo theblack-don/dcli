@@ -129,9 +129,8 @@ enum Commands {
     /// Update dcli from git repository
     SelfUpdate,
 
-    /// Search for a package (fallback for unknown commands)
-    #[command(external_subcommand)]
-    Search(Vec<String>),
+    /// Search for packages with interactive TUI
+    Search,
 }
 
 #[derive(Subcommand)]
@@ -333,13 +332,8 @@ fn main() -> Result<()> {
         Commands::SelfUpdate => {
             commands::selfupdate::run()?;
         }
-        Commands::Search(args) => {
-            if let Some(package) = args.first() {
-                commands::simple::search(package)?;
-            } else {
-                eprintln!("Error: No package name provided");
-                std::process::exit(1);
-            }
+        Commands::Search => {
+            commands::search::run(&paths)?;
         }
     }
 

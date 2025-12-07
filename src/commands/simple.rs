@@ -117,27 +117,3 @@ pub fn remove(package: &str) -> Result<()> {
         anyhow::bail!("Failed to remove package: {}", package);
     }
 }
-
-/// Search for a package using AUR helper
-pub fn search(package: &str) -> Result<()> {
-    // Detect AUR helper
-    let aur_helper = if which::which("paru").is_ok() {
-        "paru"
-    } else if which::which("yay").is_ok() {
-        "yay"
-    } else {
-        anyhow::bail!("No AUR helper found. Please install paru or yay.");
-    };
-
-    println!("{} Searching for package: {}", "→".blue(), package.cyan());
-    println!("{} Using AUR helper: {}", "→".blue(), aur_helper.green());
-    println!();
-
-    let status = Command::new(aur_helper).arg(package).status()?;
-
-    if !status.success() {
-        anyhow::bail!("Search failed");
-    }
-
-    Ok(())
-}

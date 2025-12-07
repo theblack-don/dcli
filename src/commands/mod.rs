@@ -5,6 +5,7 @@ pub mod init;
 pub mod merge;
 pub mod module;
 pub mod repo;
+pub mod search;
 pub mod selfupdate;
 pub mod simple;
 pub mod status;
