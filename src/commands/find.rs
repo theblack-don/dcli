@@ -4,11 +4,13 @@ use serde::Serialize;
 use std::path::PathBuf;
 
 use crate::config::{load_config, load_package_list, ConfigPaths};
+use crate::package::PackageManager;
 
 #[derive(Serialize)]
 struct FindOutput {
     package: String,
     found: bool,
+    installed: bool,
     locations: Vec<PackageLocation>,
 }
 
@@ -23,6 +25,19 @@ struct PackageLocation {
 pub fn run(paths: &ConfigPaths, package_name: &str, json: bool) -> Result<()> {
     let config = load_config(paths)?;
     let mut locations = Vec::new();
+
+    // Check if package is installed (check both pacman and flatpak)
+    let pm = PackageManager::new(paths.clone());
+    let installed_pacman = pm.get_installed_pacman_packages().unwrap_or_default();
+
+    let flatpak_scope = match &config.flatpak_scope {
+        crate::config::FlatpakScope::User => "--user",
+        crate::config::FlatpakScope::System => "--system",
+    };
+    let installed_flatpaks = pm.get_installed_flatpaks(flatpak_scope).unwrap_or_default();
+
+    let is_installed = installed_pacman.contains_key(package_name)
+        || installed_flatpaks.contains(&package_name.to_string());
 
     // 1. Search in base.yaml
     let base_file = paths.base_packages_file();
@@ -88,6 +103,7 @@ pub fn run(paths: &ConfigPaths, package_name: &str, json: bool) -> Result<()> {
         let output = FindOutput {
             package: package_name.to_string(),
             found: !locations.is_empty(),
+            installed: is_installed,
             locations,
         };
         println!("{}", serde_json::to_string_pretty(&output)?);
@@ -105,11 +121,18 @@ pub fn run(paths: &ConfigPaths, package_name: &str, json: bool) -> Result<()> {
             println!("  • Enabled modules");
             println!("  • Additional packages");
         } else {
+            let status = if is_installed {
+                format!("{} Installed", "✓".green())
+            } else {
+                format!("{} Not Installed", "○".yellow())
+            };
+
             println!(
-                "{} Found '{}' in {} location(s):",
+                "{} Found '{}' in {} location(s): {}",
                 "✓".green(),
                 package_name.yellow(),
-                locations.len()
+                locations.len(),
+                status
             );
             println!();
 
