@@ -1,5 +1,6 @@
 mod commands;
 mod config;
+mod dotfiles;
 mod module;
 mod package;
 mod progress;

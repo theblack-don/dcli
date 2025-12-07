@@ -140,6 +140,12 @@ pub fn run(
         }
     }
 
+    // Check if there are package changes
+    let no_package_changes = to_install.is_empty()
+        && to_remove.is_empty()
+        && flatpak_to_install.is_empty()
+        && flatpak_to_remove.is_empty();
+
     // Display summary
     if json {
         let output = SyncOutput {
@@ -214,60 +220,68 @@ pub fn run(
             }
         }
 
-        // Check if nothing to do
-        if to_install.is_empty()
-            && to_remove.is_empty()
-            && flatpak_to_install.is_empty()
-            && flatpak_to_remove.is_empty()
-        {
+        // Check if nothing to do (for packages only)
+        if no_package_changes {
             println!();
-            println!("{}", "System is already in sync!".green());
-            return Ok(());
+            println!("{}", "Packages are already in sync!".green());
         }
 
         if dry_run {
             println!();
             println!("{}", "Dry run - no changes made".blue());
+            // Still run dotfiles sync in dry-run to show what would happen
+            // (dotfiles sync doesn't have dry-run support yet, so skip for now)
             return Ok(());
         }
     }
 
-    // Confirm unless --force or --json
-    if !force && !json {
-        println!();
-        print!("Apply these changes? [y/N] ");
-        io::stdout().flush()?;
+    // Only do package operations if there are changes
+    if !no_package_changes {
+        // Confirm unless --force or --json
+        if !force && !json {
+            println!();
+            print!("Apply these changes? [y/N] ");
+            io::stdout().flush()?;
 
-        let mut input = String::new();
-        io::stdin().read_line(&mut input)?;
+            let mut input = String::new();
+            io::stdin().read_line(&mut input)?;
 
-        if !input.trim().eq_ignore_ascii_case("y") {
-            println!("{}", "Cancelled".yellow());
-            return Ok(());
+            if !input.trim().eq_ignore_ascii_case("y") {
+                println!("{}", "Cancelled".yellow());
+                return Ok(());
+            }
         }
+
+        // Create backup unless --no-backup
+        if !no_backup && !json {
+            let result = create_backup("dcli sync autobackup");
+
+            if result.is_ok() {
+                println!("{}", "✓ Backup created successfully".green());
+            } else {
+                println!("{}", "⚠ Warning: Failed to create backup".yellow());
+                println!("{}", "  Continuing without backup...".yellow());
+            }
+        }
+
+        // Execute sync operations
+        execute_sync(
+            paths,
+            &to_install,
+            &to_remove,
+            &flatpak_to_install,
+            &flatpak_to_remove,
+            json,
+        )?;
     }
 
-    // Create backup unless --no-backup
-    if !no_backup && !json {
-        let result = create_backup("dcli sync autobackup");
+    // Sync dotfiles (create symlinks)
+    crate::dotfiles::sync_dotfiles(paths, &config, json)?;
 
-        if result.is_ok() {
-            println!("{}", "✓ Backup created successfully".green());
-        } else {
-            println!("{}", "⚠ Warning: Failed to create backup".yellow());
-            println!("{}", "  Continuing without backup...".yellow());
-        }
+    // Prune old dotfiles if needed
+    if should_prune {
+        crate::dotfiles::prune_dotfiles(paths, &config, json)?;
     }
-
-    // Execute sync operations
-    execute_sync(
-        paths,
-        &to_install,
-        &to_remove,
-        &flatpak_to_install,
-        &flatpak_to_remove,
-        json,
-    )?;
 
     // Run post-install hooks
     if !no_hooks {
