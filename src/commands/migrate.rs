@@ -161,26 +161,66 @@ fn create_backup(config_dir: &Path) -> Result<PathBuf> {
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
-    fs::create_dir_all(dst)?;
+    fs::create_dir_all(dst).context(format!("Failed to create directory: {}", dst.display()))?;
 
-    for entry in fs::read_dir(src)? {
+    for entry in
+        fs::read_dir(src).context(format!("Failed to read directory: {}", src.display()))?
+    {
         let entry = entry?;
-        let file_type = entry.file_type()?;
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
 
-        if file_type.is_dir() {
-            // Skip backup directories
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("arch-config.backup")
-            {
+        // Skip backup directories
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("arch-config.backup")
+        {
+            continue;
+        }
+
+        // Handle symlinks, directories, and files
+        let metadata = match src_path.symlink_metadata() {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("Warning: Skipping {} - {}", src_path.display(), e);
                 continue;
             }
+        };
+
+        if metadata.is_symlink() {
+            // Copy symlink as-is
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs as unix_fs;
+                let link_target = match fs::read_link(&src_path) {
+                    Ok(target) => target,
+                    Err(e) => {
+                        eprintln!("Warning: Skipping symlink {} - {}", src_path.display(), e);
+                        continue;
+                    }
+                };
+                if let Err(e) = unix_fs::symlink(&link_target, &dst_path) {
+                    eprintln!(
+                        "Warning: Failed to copy symlink {} - {}",
+                        src_path.display(),
+                        e
+                    );
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                eprintln!(
+                    "Warning: Skipping symlink {} (not supported on this platform)",
+                    src_path.display()
+                );
+            }
+        } else if metadata.is_dir() {
             copy_dir_recursive(&src_path, &dst_path)?;
         } else {
-            fs::copy(&src_path, &dst_path)?;
+            if let Err(e) = fs::copy(&src_path, &dst_path) {
+                eprintln!("Warning: Failed to copy {} - {}", src_path.display(), e);
+            }
         }
     }
 
