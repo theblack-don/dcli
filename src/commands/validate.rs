@@ -117,20 +117,17 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
         }
     }
 
-    // 3. Check packages directory structure
+    // 3. Check packages directory structure (old structure - now optional)
     if !json {
         println!("{} Checking packages directory structure...", "→".blue());
     }
     if !paths.packages_dir.exists() {
-        errors += 1;
-        if json {
-            checks.push(json!({
-                "check": "packages_dir",
-                "status": "error",
-                "message": "packages directory not found"
-            }));
-        } else {
-            println!("  {} packages directory not found", "✗".red());
+        // This is OK for new structure - just inform user
+        if !json {
+            println!(
+                "  {} packages directory not found (using new structure)",
+                "✓".green()
+            );
         }
     } else {
         if !json {
@@ -190,7 +187,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
         }
 
         // Check hosts directory
-        let hosts_dir = paths.packages_dir.join("hosts");
+        let hosts_dir = paths.hosts_dir();
         if hosts_dir.exists() {
             if !json {
                 println!("  {} hosts directory exists", "✓".green());
@@ -217,7 +214,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     if !json {
         println!("{} Checking modules directory...", "→".blue());
     }
-    let modules_dir = paths.packages_dir.join("modules");
+    let modules_dir = paths.modules_dir();
     if !modules_dir.exists() {
         errors += 1;
         if json {

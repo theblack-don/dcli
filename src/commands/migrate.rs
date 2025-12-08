@@ -229,20 +229,52 @@ fn migrate_structure(paths: &ConfigPaths, old_packages_dir: &Path, hostname: &st
     let config_content = fs::read_to_string(&paths.config_file)?;
     let config: serde_yaml::Value = serde_yaml::from_str(&config_content)?;
 
-    // 5. Create full host config file
+    // 5. Create or update host config file
     let host_file = new_hosts.join(format!("{}.yaml", hostname));
 
-    if !host_file.exists() {
-        // Convert old config.yaml to host config
+    // Check if host file needs to be updated (old format or doesn't exist)
+    let needs_update = if host_file.exists() {
+        // Check if it's in old format (missing 'host' field)
+        match fs::read_to_string(&host_file) {
+            Ok(content) => {
+                match serde_yaml::from_str::<serde_yaml::Value>(&content) {
+                    Ok(yaml) => yaml.get("host").is_none(), // Old format if missing 'host' field
+                    Err(_) => true,                         // Invalid YAML, needs update
+                }
+            }
+            Err(_) => true, // Can't read, needs update
+        }
+    } else {
+        true // Doesn't exist, needs creation
+    };
+
+    if needs_update {
+        // Read existing host file if it exists (to preserve packages)
+        let existing_host_yaml = if host_file.exists() {
+            fs::read_to_string(&host_file)
+                .ok()
+                .and_then(|content| serde_yaml::from_str::<serde_yaml::Value>(&content).ok())
+        } else {
+            None
+        };
+
+        // Convert old config.yaml to host config, merging with existing host file
         let default_description = format!("{} configuration", hostname);
-        let description = config
-            .get("description")
+        let description = existing_host_yaml
+            .as_ref()
+            .and_then(|y| y.get("description"))
             .and_then(|d| d.as_str())
+            .or_else(|| config.get("description").and_then(|d| d.as_str()))
             .unwrap_or(&default_description);
 
-        // Extract enabled_modules as YAML list (proper formatting)
+        // Extract enabled_modules (prefer config.yaml, fallback to existing host file)
         let enabled_modules_raw = config
             .get("enabled_modules")
+            .or_else(|| {
+                existing_host_yaml
+                    .as_ref()
+                    .and_then(|y| y.get("enabled_modules"))
+            })
             .and_then(|m| m.as_sequence())
             .map(|seq| {
                 seq.iter()
@@ -259,9 +291,11 @@ fn migrate_structure(paths: &ConfigPaths, old_packages_dir: &Path, hostname: &st
             format!("\n{}", enabled_modules_raw)
         };
 
-        // Extract additional_packages (or packages field from host file)
-        let packages_raw = config
-            .get("additional_packages")
+        // Extract packages (prefer existing host file, fallback to config.yaml)
+        let packages_raw = existing_host_yaml
+            .as_ref()
+            .and_then(|y| y.get("packages"))
+            .or_else(|| config.get("additional_packages"))
             .or_else(|| config.get("packages"))
             .and_then(|p| p.as_sequence())
             .map(|seq| {
@@ -338,7 +372,21 @@ snapper_config: {}
         );
 
         fs::write(&host_file, host_content)?;
-        println!("  {} Created hosts/{}.yaml", "✓".green(), hostname);
+        if existing_host_yaml.is_some() {
+            println!(
+                "  {} Updated hosts/{}.yaml to new format",
+                "✓".green(),
+                hostname
+            );
+        } else {
+            println!("  {} Created hosts/{}.yaml", "✓".green(), hostname);
+        }
+    } else {
+        println!(
+            "  {} hosts/{}.yaml already in new format",
+            "✓".green(),
+            hostname
+        );
     }
 
     // 6. Convert config.yaml to pointer

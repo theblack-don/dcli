@@ -32,7 +32,7 @@ pub struct BackedUpDotfile {
 }
 
 /// Sync dotfiles from all enabled modules
-pub fn sync_dotfiles(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()> {
+pub fn sync_dotfiles(paths: &ConfigPaths, config: &Config, force: bool, json: bool) -> Result<()> {
     if !json {
         println!();
         println!("{}", "Syncing dotfiles...".blue());
@@ -110,18 +110,19 @@ pub fn sync_dotfiles(paths: &ConfigPaths, config: &Config, json: bool) -> Result
                 b.target == target.to_string_lossy().to_string() && b.module == *module_name
             });
 
-            // Handle existing target
-            if target.exists() {
+            // Handle existing target (including broken symlinks)
+            // Note: target.exists() returns false for broken symlinks, so we check is_symlink() first
+            if target.is_symlink() || target.exists() {
                 // Check if it's already a symlink pointing to our source
                 if target.is_symlink() {
                     if let Ok(link_target) = fs::read_link(&target) {
-                        if link_target == source {
-                            // Already correctly linked, skip
+                        if link_target == source && !force {
+                            // Already correctly linked, skip (unless force is enabled)
                             continue;
                         }
                     }
 
-                    // Symlink exists but points elsewhere, remove it
+                    // Symlink exists but points elsewhere (or force is enabled), remove it
                     fs::remove_file(&target)
                         .context(format!("Failed to remove old symlink: {:?}", target))?;
                 } else {

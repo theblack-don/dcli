@@ -283,7 +283,7 @@ pub fn enable(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<()> 
         if input.is_empty() || input == "y" || input == "yes" {
             println!();
             // Run sync command
-            crate::commands::sync::run(paths, false, false, false, false, false, false)?;
+            crate::commands::sync::run(paths, false, false, false, false, false, false, false)?;
         } else {
             println!("Skipped sync. Run 'dcli sync' later to install packages.");
         }

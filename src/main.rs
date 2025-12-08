@@ -67,6 +67,10 @@ enum Commands {
         /// Skip post-install hooks
         #[arg(long)]
         no_hooks: bool,
+
+        /// Force re-sync dotfiles even if already synced
+        #[arg(long)]
+        force_dotfiles: bool,
     },
 
     /// Module management commands
@@ -285,8 +289,18 @@ fn main() -> Result<()> {
             force,
             no_backup,
             no_hooks,
+            force_dotfiles,
         } => {
-            commands::sync::run(&paths, dry_run, prune, force, no_backup, no_hooks, cli.json)?;
+            commands::sync::run(
+                &paths,
+                dry_run,
+                prune,
+                force,
+                no_backup,
+                no_hooks,
+                force_dotfiles,
+                cli.json,
+            )?;
         }
         Commands::Validate { check_packages } => {
             commands::validate::run(&paths, check_packages, cli.json)?;

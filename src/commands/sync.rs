@@ -39,6 +39,7 @@ pub fn run(
     force: bool,
     no_backup: bool,
     no_hooks: bool,
+    force_dotfiles: bool,
     json: bool,
 ) -> Result<()> {
     // Pre-flight validation check (similar to NixOS rebuild)
@@ -276,7 +277,7 @@ pub fn run(
     }
 
     // Sync dotfiles (create symlinks)
-    crate::dotfiles::sync_dotfiles(paths, &config, json)?;
+    crate::dotfiles::sync_dotfiles(paths, &config, force_dotfiles, json)?;
 
     // Prune old dotfiles if needed
     if should_prune {
