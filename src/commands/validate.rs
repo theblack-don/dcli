@@ -267,6 +267,14 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                 continue;
             }
 
+            // Skip any YAML files that are inside a directory module
+            // (i.e., if there's a module.yaml in the same directory)
+            if let Some(parent) = path.parent() {
+                if parent != modules_dir && parent.join("module.yaml").exists() {
+                    continue;
+                }
+            }
+
             // Check YAML syntax
             match std::fs::read_to_string(path) {
                 Ok(content) => {

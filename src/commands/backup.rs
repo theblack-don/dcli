@@ -148,6 +148,13 @@ pub fn list(paths: &ConfigPaths) -> Result<()> {
 pub fn restore(paths: &ConfigPaths, snapshot: Option<String>) -> Result<()> {
     let backup_tool = get_backup_tool(paths)?;
 
+    // If no snapshot provided, show interactive selection with fzf
+    let snapshot = if snapshot.is_none() {
+        Some(select_snapshot_interactive(&backup_tool, paths)?)
+    } else {
+        snapshot
+    };
+
     match backup_tool.as_str() {
         "timeshift" => {
             let mut args = vec!["timeshift", "--restore"];
@@ -203,6 +210,92 @@ pub fn restore(paths: &ConfigPaths, snapshot: Option<String>) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Interactive snapshot selection with fzf
+fn select_snapshot_interactive(backup_tool: &str, _paths: &ConfigPaths) -> Result<String> {
+    use anyhow::Context;
+    use std::process::Stdio;
+
+    // Check if fzf is installed
+    if which::which("fzf").is_err() {
+        anyhow::bail!("fzf is not installed. Please install fzf or provide a snapshot ID.");
+    }
+
+    // Get snapshot list based on backup tool
+    let list_output = match backup_tool {
+        "timeshift" => {
+            let output = Command::new("sudo")
+                .args(["timeshift", "--list", "--scripted"])
+                .output()?;
+            String::from_utf8(output.stdout)?
+        }
+        "snapper" => {
+            let config = get_snapper_config();
+            let output = Command::new("sudo")
+                .args(["snapper", "-c", &config, "list"])
+                .output()?;
+            String::from_utf8(output.stdout)?
+        }
+        _ => anyhow::bail!("Unknown backup tool: {}", backup_tool),
+    };
+
+    if list_output.trim().is_empty() {
+        anyhow::bail!("No snapshots found");
+    }
+
+    // Run fzf with snapshot list
+    let mut fzf = Command::new("fzf")
+        .args([
+            "--header=→ Select snapshot to restore\nℹ Use arrow keys to select, ENTER to confirm",
+            "--prompt=Select snapshot > ",
+            "--height=100%",
+            "--border=rounded",
+            "--border-label= dcli restore ",
+            "--border-label-pos=2",
+            "--color=border:blue,label:cyan",
+            "--no-multi",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+
+    {
+        let stdin = fzf.stdin.as_mut().context("Failed to open fzf stdin")?;
+        use std::io::Write;
+        write!(stdin, "{}", list_output)?;
+    }
+
+    let output = fzf.wait_with_output()?;
+
+    if !output.status.success() {
+        anyhow::bail!("Snapshot selection cancelled");
+    }
+
+    let selected = String::from_utf8(output.stdout)?.trim().to_string();
+
+    if selected.is_empty() {
+        anyhow::bail!("No snapshot selected");
+    }
+
+    // Extract snapshot ID from the selected line
+    let snapshot_id = match backup_tool {
+        "timeshift" => {
+            // Timeshift format: snapshot name is the first field
+            selected.split_whitespace().next().unwrap_or("").to_string()
+        }
+        "snapper" => {
+            // Snapper format: ID is the first column (after skipping header)
+            selected.split_whitespace().next().unwrap_or("").to_string()
+        }
+        _ => selected,
+    };
+
+    if snapshot_id.is_empty() {
+        anyhow::bail!("Failed to parse snapshot ID");
+    }
+
+    Ok(snapshot_id)
 }
 
 /// Delete a backup snapshot

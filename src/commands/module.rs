@@ -342,6 +342,15 @@ pub fn disable(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<()>
 }
 
 pub fn enable_interactive(paths: &ConfigPaths) -> Result<()> {
+    use std::process::{Command, Stdio};
+
+    // Check if fzf is installed
+    if which::which("fzf").is_err() {
+        anyhow::bail!(
+            "fzf is not installed. Please install fzf to use interactive module selection."
+        );
+    }
+
     let config = load_config(paths)?;
     let module_manager = ModuleManager::new(paths.clone());
     let all_modules = module_manager.list_modules()?;
@@ -357,61 +366,114 @@ pub fn enable_interactive(paths: &ConfigPaths) -> Result<()> {
         return Ok(());
     }
 
-    println!("{}", "=== Select Modules to Enable ===".blue().bold());
-    println!();
-    println!("Enter the numbers of modules to enable (comma or space separated):");
-    println!();
+    // Build preview command that shows the YAML file contents
+    let modules_dir = paths.modules_dir();
+    let preview_cmd = format!(
+        r#"[ -f '{}/{{1}}.yaml' ] && cat '{}/{{1}}.yaml' || cat '{}/{{1}}/module.yaml' 2>/dev/null || echo 'Module file not found'"#,
+        modules_dir.display(),
+        modules_dir.display(),
+        modules_dir.display()
+    );
 
-    for (i, module) in disabled.iter().enumerate() {
-        println!("  {}) {}", format!("{}", i + 1).cyan(), module.name);
-        println!("     {}", module.description);
-        println!();
-    }
+    // Run fzf
+    let mut fzf = Command::new("fzf")
+        .args([
+            "--multi",
+            "--preview",
+            &preview_cmd,
+            "--preview-window=right:40%:wrap",
+            "--header=→ Select modules to enable\nℹ Use TAB to select multiple modules, ENTER to confirm",
+            "--prompt=Select modules > ",
+            "--height=100%",
+            "--border=rounded",
+            "--border-label= dcli module enable ",
+            "--border-label-pos=2",
+            "--color=border:blue,label:cyan",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("Failed to run fzf")?;
 
-    print!("Selection (or 'q' to quit): ");
-    io::stdout().flush()?;
-
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-
-    let input = input.trim();
-    if input == "q" || input.is_empty() {
-        println!("{}", "Cancelled".yellow());
-        return Ok(());
-    }
-
-    // Parse selection
-    let selections: Vec<usize> = input
-        .replace(',', " ")
-        .split_whitespace()
-        .filter_map(|s| s.parse().ok())
-        .collect();
-
-    let mut enabled_count = 0;
-    for sel in selections {
-        if sel > 0 && sel <= disabled.len() {
-            let module = &disabled[sel - 1];
-            if let Err(e) = enable(paths, &module.name, false) {
-                eprintln!(
-                    "{}",
-                    format!("Failed to enable '{}': {}", module.name, e).red()
-                );
-            } else {
-                enabled_count += 1;
-            }
+    // Write module list to fzf
+    {
+        let stdin = fzf.stdin.as_mut().context("Failed to open fzf stdin")?;
+        for module in &disabled {
+            writeln!(stdin, "{}", module.name)?;
         }
     }
 
+    let output = fzf.wait_with_output().context("Failed to wait for fzf")?;
+
+    if !output.status.success() {
+        println!("{} Selection cancelled", "✗".yellow());
+        return Ok(());
+    }
+
+    let selected = String::from_utf8(output.stdout)
+        .context("Failed to parse fzf output")?
+        .trim()
+        .to_string();
+
+    if selected.is_empty() {
+        println!("{} No modules selected", "✗".yellow());
+        return Ok(());
+    }
+
+    let module_names: Vec<&str> = selected.lines().collect();
+
+    println!();
+    println!(
+        "{} Enabling {} module(s)...",
+        "→".blue(),
+        module_names.len()
+    );
+    println!();
+
+    let mut enabled_count = 0;
+    let mut failed_count = 0;
+
+    for module_name in &module_names {
+        println!("{} Enabling: {}", "→".blue(), module_name.green());
+
+        if let Err(e) = enable(paths, module_name, false) {
+            failed_count += 1;
+            eprintln!("{} Failed to enable: {} - {}", "✗".red(), module_name, e);
+        } else {
+            enabled_count += 1;
+        }
+    }
+
+    println!();
     if enabled_count > 0 {
-        println!();
-        println!("{}", format!("Enabled {} module(s)", enabled_count).green());
+        println!(
+            "{} Successfully enabled {} module(s)",
+            "✓".green(),
+            enabled_count
+        );
         println!("Run 'dcli sync' to install packages");
+    }
+    if failed_count > 0 {
+        println!(
+            "{} {} module(s) failed to enable",
+            "✗".yellow(),
+            failed_count
+        );
     }
 
     Ok(())
 }
 
 pub fn disable_interactive(paths: &ConfigPaths) -> Result<()> {
+    use std::process::{Command, Stdio};
+
+    // Check if fzf is installed
+    if which::which("fzf").is_err() {
+        anyhow::bail!(
+            "fzf is not installed. Please install fzf to use interactive module selection."
+        );
+    }
+
     let config = load_config(paths)?;
 
     if config.enabled_modules.is_empty() {
@@ -419,67 +481,99 @@ pub fn disable_interactive(paths: &ConfigPaths) -> Result<()> {
         return Ok(());
     }
 
-    let module_manager = ModuleManager::new(paths.clone());
-    let all_modules = module_manager.list_modules()?;
+    // Build preview command that shows the YAML file contents
+    let modules_dir = paths.modules_dir();
+    let preview_cmd = format!(
+        r#"[ -f '{}/{{1}}.yaml' ] && cat '{}/{{1}}.yaml' || cat '{}/{{1}}/module.yaml' 2>/dev/null || echo 'Module file not found'"#,
+        modules_dir.display(),
+        modules_dir.display(),
+        modules_dir.display()
+    );
 
-    // Build a map for quick lookups
-    let module_map: std::collections::HashMap<_, _> =
-        all_modules.iter().map(|m| (m.name.clone(), m)).collect();
+    // Run fzf
+    let mut fzf = Command::new("fzf")
+        .args([
+            "--multi",
+            "--preview",
+            &preview_cmd,
+            "--preview-window=right:40%:wrap",
+            "--header=→ Select modules to disable\nℹ Use TAB to select multiple modules, ENTER to confirm",
+            "--prompt=Select modules > ",
+            "--height=100%",
+            "--border=rounded",
+            "--border-label= dcli module disable ",
+            "--border-label-pos=2",
+            "--color=border:blue,label:cyan",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("Failed to run fzf")?;
 
-    println!("{}", "=== Select Modules to Disable ===".blue().bold());
-    println!();
-    println!("Enter the numbers of modules to disable (comma or space separated):");
-    println!();
-
-    for (i, module_name) in config.enabled_modules.iter().enumerate() {
-        println!("  {}) {}", format!("{}", i + 1).cyan(), module_name);
-        if let Some(module) = module_map.get(module_name) {
-            println!("     {}", module.description);
+    // Write enabled modules to fzf
+    {
+        let stdin = fzf.stdin.as_mut().context("Failed to open fzf stdin")?;
+        for module_name in &config.enabled_modules {
+            writeln!(stdin, "{}", module_name)?;
         }
-        println!();
     }
 
-    print!("Selection (or 'q' to quit): ");
-    io::stdout().flush()?;
+    let output = fzf.wait_with_output().context("Failed to wait for fzf")?;
 
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-
-    let input = input.trim();
-    if input == "q" || input.is_empty() {
-        println!("{}", "Cancelled".yellow());
+    if !output.status.success() {
+        println!("{} Selection cancelled", "✗".yellow());
         return Ok(());
     }
 
-    // Parse selection
-    let selections: Vec<usize> = input
-        .replace(',', " ")
-        .split_whitespace()
-        .filter_map(|s| s.parse().ok())
-        .collect();
+    let selected = String::from_utf8(output.stdout)
+        .context("Failed to parse fzf output")?
+        .trim()
+        .to_string();
+
+    if selected.is_empty() {
+        println!("{} No modules selected", "✗".yellow());
+        return Ok(());
+    }
+
+    let module_names: Vec<&str> = selected.lines().collect();
+
+    println!();
+    println!(
+        "{} Disabling {} module(s)...",
+        "→".blue(),
+        module_names.len()
+    );
+    println!();
 
     let mut disabled_count = 0;
-    for sel in selections {
-        if sel > 0 && sel <= config.enabled_modules.len() {
-            let module_name = &config.enabled_modules[sel - 1];
-            if let Err(e) = disable(paths, module_name, false) {
-                eprintln!(
-                    "{}",
-                    format!("Failed to disable '{}': {}", module_name, e).red()
-                );
-            } else {
-                disabled_count += 1;
-            }
+    let mut failed_count = 0;
+
+    for module_name in &module_names {
+        println!("{} Disabling: {}", "→".blue(), module_name.yellow());
+
+        if let Err(e) = disable(paths, module_name, false) {
+            failed_count += 1;
+            eprintln!("{} Failed to disable: {} - {}", "✗".red(), module_name, e);
+        } else {
+            disabled_count += 1;
         }
     }
 
+    println!();
     if disabled_count > 0 {
-        println!();
         println!(
-            "{}",
-            format!("Disabled {} module(s)", disabled_count).green()
+            "{} Successfully disabled {} module(s)",
+            "✓".green(),
+            disabled_count
         );
         println!("Run 'dcli sync --prune' to remove packages");
+    }
+    if failed_count > 0 {
+        println!(
+            "{} {} module(s) failed to disable",
+            "✗".yellow(),
+            failed_count
+        );
     }
 
     Ok(())
@@ -572,6 +666,14 @@ pub fn run_hook(paths: &ConfigPaths, module_name: &str) -> Result<()> {
 
 pub fn run_hook_interactive(paths: &ConfigPaths) -> Result<()> {
     use crate::config::load_module;
+    use std::process::{Command, Stdio};
+
+    // Check if fzf is installed
+    if which::which("fzf").is_err() {
+        anyhow::bail!(
+            "fzf is not installed. Please install fzf to use interactive hook selection."
+        );
+    }
 
     let config = load_config(paths)?;
 
@@ -613,44 +715,67 @@ pub fn run_hook_interactive(paths: &ConfigPaths) -> Result<()> {
         return Ok(());
     }
 
-    println!(
-        "{}",
-        "=== Modules with Post-Install Hooks ===".blue().bold()
-    );
-    println!();
-    println!("Select a module to run its hook:");
-    println!();
+    // Build a simple preview that just shows module and script info
+    // Create a temp file with module:script mappings
+    use tempfile::NamedTempFile;
+    let mut temp_file = NamedTempFile::new().context("Failed to create temp file")?;
+    for (name, script) in &modules_with_hooks {
+        writeln!(temp_file, "{}:{}", name, script)?;
+    }
+    temp_file.flush()?;
 
-    for (i, (module_name, hook_script)) in modules_with_hooks.iter().enumerate() {
-        println!("  {}) {}", format!("{}", i + 1).cyan(), module_name);
-        println!("     Script: {}", hook_script);
-        println!();
+    let preview_cmd = format!(
+        r#"grep '^{{1}}:' {} | cut -d: -f2- | sed 's/^/Hook script: /'"#,
+        temp_file.path().display()
+    );
+
+    // Run fzf
+    let mut fzf = Command::new("fzf")
+        .args([
+            "--preview",
+            &preview_cmd,
+            "--preview-window=right:40%:wrap",
+            "--header=→ Select module to run hook\nℹ Use arrow keys to select, ENTER to confirm",
+            "--prompt=Select module > ",
+            "--height=100%",
+            "--border=rounded",
+            "--border-label= dcli hooks run ",
+            "--border-label-pos=2",
+            "--color=border:blue,label:cyan",
+            "--no-multi",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("Failed to run fzf")?;
+
+    // Write module names to fzf
+    {
+        let stdin = fzf.stdin.as_mut().context("Failed to open fzf stdin")?;
+        for (module_name, _) in &modules_with_hooks {
+            writeln!(stdin, "{}", module_name)?;
+        }
     }
 
-    print!("Selection (or 'q' to quit): ");
-    io::stdout().flush()?;
+    let output = fzf.wait_with_output().context("Failed to wait for fzf")?;
 
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-
-    let input = input.trim();
-    if input == "q" || input.is_empty() {
-        println!("{}", "Cancelled".yellow());
+    if !output.status.success() {
+        println!("{} Selection cancelled", "✗".yellow());
         return Ok(());
     }
 
-    // Parse selection
-    if let Ok(sel) = input.parse::<usize>() {
-        if sel > 0 && sel <= modules_with_hooks.len() {
-            let (module_name, _) = &modules_with_hooks[sel - 1];
-            println!();
-            run_hook(paths, module_name)?;
-        } else {
-            println!("{}", "Invalid selection".red());
-        }
-    } else {
-        println!("{}", "Invalid input".red());
+    let selected = String::from_utf8(output.stdout)
+        .context("Failed to parse fzf output")?
+        .trim()
+        .to_string();
+
+    if selected.is_empty() {
+        println!("{} No module selected", "✗".yellow());
+        return Ok(());
     }
+
+    println!();
+    run_hook(paths, &selected)?;
 
     Ok(())
 }

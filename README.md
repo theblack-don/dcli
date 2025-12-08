@@ -4,6 +4,7 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS. **B
 
 ## Features
 
+- **Interactive TUI Interface**: Beautiful fzf-powered interfaces for package search, module management, snapshots, and hooks
 - **Declarative Package Management**: Define your packages in YAML files and sync your system to match
 - **Flatpak Support**: Seamlessly manage flatpak applications alongside pacman packages
 - **Module System**: Organize packages into reusable modules (gaming, development, etc.)
@@ -16,6 +17,27 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS. **B
 - **Self-Updating**: Update dcli itself with a single command
 - **Package Management Shortcuts**: Quick wrappers around pacman and AUR helpers
 - **Zero Runtime Dependencies**: Self-contained Rust binary with no external dependencies required
+
+### ✨ Interactive TUI Features
+
+dcli provides beautiful, intuitive TUI interfaces powered by `fzf` for common operations:
+
+| Command | Description | Features |
+|---------|-------------|----------|
+| `dcli search` | Search and install packages | Multi-select, live preview, AUR support |
+| `dcli module enable` | Enable modules interactively | Multi-select, YAML preview |
+| `dcli module disable` | Disable modules interactively | Multi-select, YAML preview |
+| `dcli restore` | Select snapshot to restore | Browse snapshots, works with Timeshift/Snapper |
+| `dcli hooks run` | Run post-install hooks | Browse hooks, preview script paths |
+
+All TUI interfaces feature:
+- 🎨 Consistent blue borders with cyan labels
+- ⌨️ TAB for multi-select (where applicable)
+- 🔍 Real-time search/filtering
+- 📄 Live preview panes
+- ⚡ Keyboard-driven workflow
+
+**Optional dependency:** Install `fzf` to enable TUI features: `sudo pacman -S fzf`
 ## Installation
 
 > **⚠️ ALPHA SOFTWARE DISCLAIMER**
@@ -148,13 +170,37 @@ Perfect for users who want to:
 ### Package Management Commands
 
 ```bash
-dcli update                    # Update system
-dcli update --no-backup        # Update system without Timeshift backup
-dcli find <package>            # Find where a package is defined in your arch-config
-dcli <package-name>            # Search for package
-dcli install <package>         # Install package
+dcli search                    # Interactive package search with fzf (TUI)
+dcli install <package>         # Install package and add to config
 dcli remove <package>          # Remove package
+dcli update                    # Update system
+dcli update --no-backup        # Update system without backup
+dcli find <package>            # Find where a package is defined in your arch-config
 ```
+
+#### Interactive Package Search
+
+The `dcli search` command provides a beautiful TUI interface powered by fzf:
+
+```bash
+dcli search
+```
+
+**Features:**
+- 🔍 Search through all available packages (official repos + AUR)
+- 📦 Live preview showing package details
+- ✨ Multi-select with TAB key
+- 🎨 Blue border with cyan title
+- ⚡ Automatically installs selected packages using `dcli install`
+
+**Example workflow:**
+1. Run `dcli search`
+2. Type to filter packages (e.g., "firefox", "steam", "neovim")
+3. Press TAB to select multiple packages
+4. Press ENTER to install all selected packages
+5. Each package is added to your host configuration automatically
+
+**Requirements:** `fzf` and `paru` must be installed
 
 ### Finding Packages in Your Config
 
@@ -241,9 +287,36 @@ post_install_hook: ""
 
 ```bash
 dcli module list                # Show all modules and their status
-dcli module enable gaming       # Enable gaming module
-dcli module disable gaming      # Disable gaming module
+dcli module enable              # Interactive module selection (TUI)
+dcli module enable gaming       # Enable specific module
+dcli module disable             # Interactive module selection (TUI)
+dcli module disable gaming      # Disable specific module
 ```
+
+**Interactive Module Selection:**
+
+When you run `dcli module enable` or `dcli module disable` without specifying a module name, dcli launches an interactive TUI powered by fzf:
+
+```bash
+dcli module enable   # Select modules to enable
+dcli module disable  # Select modules to disable
+```
+
+**Features:**
+- 📋 Browse all available/enabled modules
+- 📄 Live preview showing module YAML contents
+- ✨ Multi-select with TAB key
+- 🎨 Blue border with cyan title
+- 🔍 Type to filter modules by name
+
+**Example workflow:**
+1. Run `dcli module enable`
+2. Browse through available modules
+3. Press TAB to select multiple modules (e.g., "gaming", "development")
+4. View module details in the preview pane
+5. Press ENTER to enable all selected modules
+
+**Requirements:** `fzf` must be installed
 
 #### Sync Packages
 
@@ -307,9 +380,30 @@ dcli backup                     # Create snapshot
 dcli backup list                # List snapshots
 dcli backup check               # Check backup configuration
 dcli backup delete <snapshot>   # Delete a snapshot
-dcli restore                    # Restore snapshot (interactive)
+dcli restore                    # Interactive snapshot selection (TUI)
 dcli restore <snapshot>         # Restore specific snapshot
 ```
+
+**Interactive Snapshot Selection:**
+
+When you run `dcli restore` without specifying a snapshot, dcli launches an interactive TUI:
+
+```bash
+dcli restore
+```
+
+**Features:**
+- 📸 Browse all available snapshots
+- 📅 See snapshot dates and descriptions
+- 🎨 Blue border with cyan title
+- ⚡ Works with both Timeshift and Snapper
+
+**Example:**
+1. Run `dcli restore`
+2. Browse snapshots with arrow keys
+3. Press ENTER to select and restore
+
+**Requirements:** `fzf` must be installed
 
 **Timeshift Example:**
 ```
@@ -450,8 +544,31 @@ This is especially useful when:
 dcli hooks list                 # Show all hooks and their status
 dcli hooks skip <module>        # Mark a hook as permanently skipped
 dcli hooks reset <module>       # Reset hook to "not run" state
-dcli hooks run <module>         # Manually run a module's hook
+dcli hooks run                  # Interactive hook selection (TUI)
+dcli hooks run <module>         # Manually run a specific module's hook
 ```
+
+**Interactive Hook Selection:**
+
+When you run `dcli hooks run` without specifying a module, dcli launches an interactive TUI:
+
+```bash
+dcli hooks run
+```
+
+**Features:**
+- 🔧 Browse all modules with post-install hooks
+- 📄 Live preview showing hook script path
+- 🎨 Blue border with cyan title
+- ⚡ Automatically runs selected hook with confirmation
+
+**Example:**
+1. Run `dcli hooks run`
+2. Browse modules with arrow keys
+3. Preview shows the hook script location
+4. Press ENTER to select and run
+
+**Requirements:** `fzf` must be installed
 
 **Example workflow:**
 ```bash
