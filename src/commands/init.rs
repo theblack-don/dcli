@@ -496,9 +496,28 @@ fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<()
                 continue;
             }
             copy_dir_recursive(&src_path, &dst_path)?;
+        } else if file_type.is_symlink() {
+            // Handle symlinks - read the link and recreate it
+            match fs::read_link(&src_path) {
+                Ok(link_target) => {
+                    // Try to create the symlink, but don't fail if it errors
+                    // (broken symlinks are common in dotfiles)
+                    let _ = std::os::unix::fs::symlink(&link_target, &dst_path);
+                }
+                Err(_) => {
+                    // Skip broken symlinks
+                    continue;
+                }
+            }
         } else {
-            fs::copy(&src_path, &dst_path)
-                .with_context(|| format!("Failed to copy file: {}", src_path.display()))?;
+            // Regular file - copy it
+            match fs::copy(&src_path, &dst_path) {
+                Ok(_) => {}
+                Err(e) => {
+                    // Log warning but continue with other files
+                    eprintln!("Warning: Failed to copy {}: {}", src_path.display(), e);
+                }
+            }
         }
     }
 
