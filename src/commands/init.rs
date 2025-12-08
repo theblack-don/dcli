@@ -315,21 +315,32 @@ fn bootstrap_blackdon_config(paths: &ConfigPaths) -> Result<()> {
     // Create arch-config directory
     fs::create_dir_all(&paths.config_dir).context("Failed to create arch-config directory")?;
 
-    // Copy all contents except .git and packages/hosts/
+    // Copy all contents except .git, using NEW directory structure
     println!("{} Copying configuration files...", "→".blue());
 
-    // Copy packages directory structure but exclude hosts
-    let packages_src = temp_path.join("packages");
-    if packages_src.exists() {
-        copy_dir_recursive(&packages_src, &paths.packages_dir)?;
+    // NEW STRUCTURE: Copy modules/ directly to root level
+    let modules_src = temp_path.join("modules");
+    let packages_modules_src = temp_path.join("packages").join("modules");
 
-        // Remove and recreate hosts directory
-        let hosts_dir = paths.packages_dir.join("hosts");
-        if hosts_dir.exists() {
-            fs::remove_dir_all(&hosts_dir).context("Failed to remove hosts directory")?;
-        }
-        fs::create_dir_all(&hosts_dir).context("Failed to create hosts directory")?;
+    // Try new location first, fall back to old location
+    if modules_src.exists() {
+        let dest_modules = paths.config_dir.join("modules");
+        copy_dir_recursive(&modules_src, &dest_modules)?;
+        println!("  {} modules/", "✓".green());
+    } else if packages_modules_src.exists() {
+        let dest_modules = paths.config_dir.join("modules");
+        copy_dir_recursive(&packages_modules_src, &dest_modules)?;
+        println!("  {} modules/", "✓".green());
+    } else {
+        // Create empty modules directory if neither exists
+        fs::create_dir_all(paths.config_dir.join("modules"))?;
+        println!("  {} modules/ (empty)", "✓".green());
     }
+
+    // NEW STRUCTURE: Create empty hosts/ directory (don't copy from repo)
+    let hosts_dir = paths.config_dir.join("hosts");
+    fs::create_dir_all(&hosts_dir).context("Failed to create hosts directory")?;
+    println!("  {} hosts/", "✓".green());
 
     // Copy other directories
     for dir_name in &[
@@ -368,54 +379,70 @@ fn bootstrap_blackdon_config(paths: &ConfigPaths) -> Result<()> {
         hostname.green()
     );
 
-    // Create new config.yaml for this machine
+    // Get machine description
+    print!("Describe this machine (e.g., 'Gaming Desktop', 'Work Laptop'): ");
+    io::stdout().flush()?;
+    let mut machine_desc = String::new();
+    io::stdin().read_line(&mut machine_desc)?;
+    let machine_desc = machine_desc.trim();
+    let machine_desc = if machine_desc.is_empty() {
+        format!("Configuration for {}", hostname)
+    } else {
+        machine_desc.to_string()
+    };
+
+    // Create config.yaml as POINTER file (NEW format)
     let config_content = format!(
-        r#"# Main configuration for dcli declarative package management
+        r#"# dcli configuration pointer
+# This file points to the active host configuration
+# The full configuration lives in hosts/{}.yaml
 # Bootstrapped from BlackDon's configuration
-# Edit this file to customize your system configuration
 
-# Hostname of this machine
+# Active host
 host: {}
-
-# List of enabled modules
-# Enable modules with: dcli module enable <module-name>
-enabled_modules: []
-
-# Additional packages not in any module
-additional_packages: []
-
-# Automatically remove unmanaged packages during sync
-auto_prune: false
-
-# Flatpak installation scope: "user" (default) or "system"
-flatpak_scope: user
-"#,
-        hostname
-    );
-
-    fs::write(&paths.config_file, config_content).context("Failed to create config.yaml")?;
-    println!("{} Created config.yaml", "✓".green());
-
-    // Create host-specific package file
-    println!("{} Creating host-specific package file...", "→".blue());
-
-    let host_content = format!(
-        r#"# Host-specific packages for {}
-# Add packages unique to this machine (drivers, hardware-specific tools, etc.)
-description: Packages specific to {}
-
-# Packages to install on this host
-packages: []
-
-# Packages to exclude from base or modules on this host
-exclude: []
 "#,
         hostname, hostname
     );
 
-    let host_file = paths.host_packages_file(&hostname);
+    fs::write(&paths.config_file, config_content).context("Failed to create config.yaml")?;
+    println!("{} Created config.yaml (pointer)", "✓".green());
+
+    // Create host-specific FULL configuration file (NEW format)
+    println!("{} Creating host configuration...", "→".blue());
+
+    let host_content = format!(
+        r#"# Host configuration for {}
+# {}
+# Bootstrapped from BlackDon's configuration
+
+host: {}
+description: {}
+
+# Import shared configurations (optional)
+# Example:
+# import:
+#   - hosts/shared/laptop-common.yaml
+
+# Enabled modules
+enabled_modules: []
+
+# Host-specific packages
+packages: []
+
+# Exclude packages from base or modules
+exclude: []
+
+# Settings
+flatpak_scope: user
+auto_prune: false
+backup_tool: timeshift
+"#,
+        hostname, machine_desc, hostname, machine_desc
+    );
+
+    let host_file = paths.config_dir.join(format!("hosts/{}.yaml", hostname));
     fs::write(&host_file, host_content).context("Failed to create host file")?;
-    println!("  {} packages/hosts/{}.yaml", "✓".green(), hostname);
+    println!("  {} hosts/{}.yaml", "✓".green(), hostname);
 
     println!();
     println!("{}", "=== Installation Complete! ===".green());
@@ -431,11 +458,18 @@ exclude: []
     println!("• You CANNOT push changes back to BlackDon's repo (main branch is protected)");
     println!("• This is YOUR configuration now - customize it freely!");
     println!();
+    println!("{}", "Structure:".bold());
+    println!("  config.yaml          → Points to hosts/{}.yaml", hostname);
+    println!("  hosts/{}.yaml   → Your full configuration", hostname);
+    println!("  modules/             → Package modules from BlackDon");
+    println!("  scripts/             → Post-install hook scripts");
+    println!();
     println!("Next steps:");
-    println!("  1. Review modules: dcli module list");
-    println!("  2. Enable modules: dcli module enable <module-name>");
-    println!("  3. Validate config: dcli validate");
-    println!("  4. Preview sync: dcli sync --dry-run");
+    println!("  1. Edit host config: hosts/{}.yaml", hostname);
+    println!("  2. Review modules: dcli module list");
+    println!("  3. Enable modules: dcli module enable <module-name>");
+    println!("  4. Validate config: dcli validate");
+    println!("  5. Preview sync: dcli sync --dry-run");
     println!();
     println!("Optional:");
     println!("  • Initialize your own git repo: dcli repo init");
