@@ -11,7 +11,7 @@ pub fn run(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     println!("{} Loading configuration...", "→".blue());
 
     let config = load_config(paths)?;
-    let host_file = paths.host_packages_file(&config.host);
+    let system_packages_file = paths.config_dir.join("system-packages.yaml");
 
     println!("{} Scanning installed packages...", "→".blue());
 
@@ -67,7 +67,7 @@ pub fn run(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     }
 
     println!(
-        "{} Found {} packages not managed by dcli",
+        "{} Found {} unmanaged packages",
         "→".blue(),
         unmanaged.len().to_string().yellow()
     );
@@ -76,27 +76,60 @@ pub fn run(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     // Display unmanaged packages
     println!("{}", "=== Unmanaged Packages ===".blue().bold());
     println!();
+    println!(
+        "{}",
+        "These are packages you installed manually (not dependencies):".dimmed()
+    );
+    println!();
     for pkg in &unmanaged {
-        println!("  {}", pkg);
+        println!("  • {}", pkg);
     }
     println!();
 
     // Dry run mode
     if dry_run {
-        println!("{}", "Dry run - no changes made".blue());
+        println!("{}", "[DRY RUN - No changes will be made]".yellow());
         println!();
         println!("These {} packages would be added to:", unmanaged.len());
-        println!("  {}", host_file.display());
+        println!("  {}", system_packages_file.display().to_string().cyan());
+        println!();
+        println!("{}", "What is system-packages.yaml?".bold());
+        println!("  • Auto-loaded during 'dcli sync' (like base.yaml)");
+        println!("  • Separate from your declarative config");
+        println!("  • Safe - only contains explicit packages (no dependencies)");
+        println!("  • You can gradually move packages to modules/host files");
         return Ok(());
     }
 
-    // Confirm before modifying
+    // Safety warning
+    println!("{}", "⚠️  Important Safety Information".yellow().bold());
+    println!();
+    println!("This command captures packages you installed manually. However:");
+    println!("  • Review the list carefully before proceeding");
+    println!("  • Some packages may be critical to your system");
+    println!("  • Removing packages later can break your system");
+    println!("  • You are responsible for managing your system");
+    println!();
     println!(
-        "Add these {} packages to {}?",
-        unmanaged.len(),
-        host_file.display().to_string().cyan()
+        "{}",
+        "The dcli author is not responsible for any system issues.".dimmed()
     );
-    print!("[y/N] ");
+    println!(
+        "{}",
+        "Always maintain backups and test changes carefully.".dimmed()
+    );
+    println!();
+
+    // Confirm before modifying
+    println!("{}", "What will happen:".bold());
+    println!(
+        "  • Create/update: {}",
+        system_packages_file.display().to_string().cyan()
+    );
+    println!("  • Add {} unmanaged packages", unmanaged.len());
+    println!("  • File is auto-loaded during sync");
+    println!();
+    print!("Proceed? [y/N] ");
     io::stdout().flush()?;
 
     let mut input = String::new();
@@ -107,24 +140,23 @@ pub fn run(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         return Ok(());
     }
 
-    // Create host file if it doesn't exist
-    if !host_file.exists() {
-        println!("{} Creating host file: {}", "→".blue(), host_file.display());
-        std::fs::create_dir_all(host_file.parent().unwrap())
-            .context("Failed to create hosts directory")?;
-
-        let initial_content = format!(
-            "# Host-specific packages for {}\ndescription: Packages specific to {}\n\npackages: []\n",
-            config.host, config.host
-        );
-        std::fs::write(&host_file, initial_content).context("Failed to create host file")?;
-    }
-
-    // Load existing host file
-    let mut host_list = crate::config::load_package_list(&host_file)?;
+    // Load or create system-packages.yaml
+    let mut system_list = if system_packages_file.exists() {
+        crate::config::load_package_list(&system_packages_file)?
+    } else {
+        crate::config::PackageList {
+            description: "Packages installed manually on the system (auto-synced by dcli)"
+                .to_string(),
+            packages: Vec::new(),
+            exclude: Vec::new(),
+            conflicts: Vec::new(),
+            post_install_hook: None,
+            hook_behavior: "ask".to_string(),
+        }
+    };
 
     // Get existing package names
-    let existing_names: HashSet<String> = host_list
+    let existing_names: HashSet<String> = system_list
         .packages
         .iter()
         .map(|entry| entry.name().to_string())
@@ -134,26 +166,33 @@ pub fn run(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     let mut added_count = 0;
     for pkg in &unmanaged {
         if !existing_names.contains(pkg) {
-            host_list
+            system_list
                 .packages
                 .push(crate::config::PackageEntry::Simple(pkg.clone()));
             added_count += 1;
         }
     }
 
-    // Save updated host file
-    let yaml = serde_yaml::to_string(&host_list).context("Failed to serialize host file")?;
-    std::fs::write(&host_file, yaml).context("Failed to write host file")?;
+    // Sort packages alphabetically for easier reading
+    system_list.packages.sort_by(|a, b| a.name().cmp(b.name()));
+
+    // Save updated system-packages.yaml
+    let yaml =
+        serde_yaml::to_string(&system_list).context("Failed to serialize system-packages.yaml")?;
+    std::fs::write(&system_packages_file, yaml).context("Failed to write system-packages.yaml")?;
 
     println!();
     println!(
-        "{} Added {} packages to host configuration",
+        "{} Added {} packages to system-packages.yaml",
         "✓".green(),
         added_count.to_string().green()
     );
     println!();
-    println!("These packages are now managed by dcli.");
-    println!("Host file: {}", host_file.display());
+    println!("{}", "What's next:".bold());
+    println!("  • These packages are now managed by dcli");
+    println!("  • File: {}", system_packages_file.display());
+    println!("  • Auto-loaded during 'dcli sync'");
+    println!("  • Gradually move packages to modules/host files for better organization");
 
     Ok(())
 }

@@ -1,0 +1,373 @@
+use anyhow::{Context, Result};
+use colored::*;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use crate::config::ConfigPaths;
+
+/// Migrate from old structure (packages/) to new structure (hosts/, modules/)
+pub fn run(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
+    println!("{}", "=== dcli Configuration Migration ===".blue());
+    println!();
+
+    // Check if already using new structure
+    let new_modules_dir = paths.config_dir.join("modules");
+    let new_hosts_dir = paths.config_dir.join("hosts");
+    let old_packages_dir = paths.config_dir.join("packages");
+
+    if new_modules_dir.exists() && new_hosts_dir.exists() {
+        println!("{}", "✓ Already using new structure!".green());
+        println!();
+        println!("Your configuration is already in the new format:");
+        println!("  • hosts/        - Host configurations");
+        println!("  • modules/      - Package modules");
+        println!("  • config.yaml   - Configuration pointer");
+        return Ok(());
+    }
+
+    if !old_packages_dir.exists() {
+        println!("{}", "✗ No packages/ directory found".red());
+        println!();
+        println!("Nothing to migrate. Run 'dcli init' to create a new configuration.");
+        return Ok(());
+    }
+
+    println!(
+        "{}",
+        "This will migrate your configuration to the new structure:".bold()
+    );
+    println!();
+    println!("{}", "Changes:".bold());
+    println!("  {} packages/modules/  →  modules/", "•".blue());
+    println!("  {} packages/hosts/    →  hosts/", "•".blue());
+    println!("  {} packages/base.yaml →  modules/base.yaml", "•".blue());
+    println!(
+        "  {} config.yaml        →  pointer to host file",
+        "•".blue()
+    );
+    println!();
+
+    // Detect what needs to be migrated
+    let old_modules = old_packages_dir.join("modules");
+    let old_hosts = old_packages_dir.join("hosts");
+    let old_base = old_packages_dir.join("base.yaml");
+
+    let mut actions = Vec::new();
+
+    if old_modules.exists() {
+        actions.push(format!("Move packages/modules/ → modules/"));
+    }
+    if old_hosts.exists() {
+        actions.push(format!("Move packages/hosts/ → hosts/"));
+    }
+    if old_base.exists() {
+        actions.push(format!("Move packages/base.yaml → modules/base.yaml"));
+    }
+
+    // Load current config to extract hostname
+    let config_content =
+        fs::read_to_string(&paths.config_file).context("Failed to read config.yaml")?;
+    let config: serde_yaml::Value =
+        serde_yaml::from_str(&config_content).context("Failed to parse config.yaml")?;
+
+    let hostname = config
+        .get("host")
+        .and_then(|h| h.as_str())
+        .unwrap_or("localhost");
+
+    actions.push(format!(
+        "Convert config.yaml → pointer to hosts/{}.yaml",
+        hostname
+    ));
+    actions.push(format!("Create full config in hosts/{}.yaml", hostname));
+
+    if actions.is_empty() {
+        println!("{}", "Nothing to migrate!".yellow());
+        return Ok(());
+    }
+
+    println!("{}", "Migration plan:".bold());
+    for action in &actions {
+        println!("  {} {}", "→".blue(), action);
+    }
+    println!();
+
+    if dry_run {
+        println!("{}", "[DRY RUN - No changes will be made]".yellow());
+        println!();
+        println!("Run without --dry-run to perform migration:");
+        println!("  dcli migrate");
+        return Ok(());
+    }
+
+    // Confirm migration
+    print!("{} ", "Proceed with migration? [y/N]".yellow());
+    io::stdout().flush()?;
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+
+    if !input.trim().eq_ignore_ascii_case("y") {
+        println!("{}", "Migration cancelled".yellow());
+        return Ok(());
+    }
+
+    println!();
+    println!("{} Starting migration...", "→".blue());
+    println!();
+
+    // Create backup
+    let backup_dir = create_backup(&paths.config_dir)?;
+    println!("  {} Created backup: {}", "✓".green(), backup_dir.display());
+
+    // Perform migration
+    migrate_structure(paths, &old_packages_dir, hostname)?;
+
+    println!();
+    println!("{}", "✓ Migration complete!".green());
+    println!();
+    println!("New structure:");
+    println!("  config.yaml          → Points to hosts/{}.yaml", hostname);
+    println!("  hosts/{}.yaml   → Your full configuration", hostname);
+    println!("  modules/base.yaml    → Base packages");
+    println!("  modules/             → Package modules");
+    println!();
+    println!("Backup saved to: {}", backup_dir.display());
+    println!();
+    println!("Next steps:");
+    println!("  1. Run: dcli validate");
+    println!("  2. Run: dcli status");
+    println!("  3. Run: dcli sync --dry-run");
+
+    Ok(())
+}
+
+fn create_backup(config_dir: &Path) -> Result<PathBuf> {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    let backup_name = format!("arch-config.backup.{}", timestamp);
+    let backup_dir = config_dir
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(&backup_name);
+
+    // Copy entire directory
+    copy_dir_recursive(config_dir, &backup_dir)?;
+
+    Ok(backup_dir)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+
+        if file_type.is_dir() {
+            // Skip backup directories
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("arch-config.backup")
+            {
+                continue;
+            }
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else {
+            fs::copy(&src_path, &dst_path)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn migrate_structure(paths: &ConfigPaths, old_packages_dir: &Path, hostname: &str) -> Result<()> {
+    // 1. Move modules/ directory
+    let old_modules = old_packages_dir.join("modules");
+    let new_modules = paths.config_dir.join("modules");
+
+    if old_modules.exists() {
+        if new_modules.exists() {
+            fs::remove_dir_all(&new_modules)?;
+        }
+        fs::rename(&old_modules, &new_modules).context("Failed to move modules directory")?;
+        println!("  {} Moved modules/", "✓".green());
+    }
+
+    // 2. Move hosts/ directory
+    let old_hosts = old_packages_dir.join("hosts");
+    let new_hosts = paths.config_dir.join("hosts");
+
+    if old_hosts.exists() {
+        if new_hosts.exists() {
+            fs::remove_dir_all(&new_hosts)?;
+        }
+        fs::rename(&old_hosts, &new_hosts).context("Failed to move hosts directory")?;
+        println!("  {} Moved hosts/", "✓".green());
+    } else {
+        // Create hosts directory if it doesn't exist
+        fs::create_dir_all(&new_hosts)?;
+        println!("  {} Created hosts/", "✓".green());
+    }
+
+    // 3. Move base.yaml
+    let old_base = old_packages_dir.join("base.yaml");
+    let new_base = new_modules.join("base.yaml");
+
+    if old_base.exists() {
+        fs::rename(&old_base, &new_base).context("Failed to move base.yaml")?;
+        println!("  {} Moved base.yaml → modules/", "✓".green());
+    }
+
+    // 4. Read current config.yaml
+    let config_content = fs::read_to_string(&paths.config_file)?;
+    let config: serde_yaml::Value = serde_yaml::from_str(&config_content)?;
+
+    // 5. Create full host config file
+    let host_file = new_hosts.join(format!("{}.yaml", hostname));
+
+    if !host_file.exists() {
+        // Convert old config.yaml to host config
+        let default_description = format!("{} configuration", hostname);
+        let description = config
+            .get("description")
+            .and_then(|d| d.as_str())
+            .unwrap_or(&default_description);
+
+        // Extract enabled_modules as YAML list (proper formatting)
+        let enabled_modules_raw = config
+            .get("enabled_modules")
+            .and_then(|m| m.as_sequence())
+            .map(|seq| {
+                seq.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| format!("  - {}", s))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+
+        let enabled_modules = if enabled_modules_raw.is_empty() {
+            "[]".to_string()
+        } else {
+            format!("\n{}", enabled_modules_raw)
+        };
+
+        // Extract additional_packages (or packages field from host file)
+        let packages_raw = config
+            .get("additional_packages")
+            .or_else(|| config.get("packages"))
+            .and_then(|p| p.as_sequence())
+            .map(|seq| {
+                seq.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| format!("  - {}", s))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+
+        let packages = if packages_raw.is_empty() {
+            "[]".to_string()
+        } else {
+            format!("\n{}", packages_raw)
+        };
+
+        let flatpak_scope = config
+            .get("flatpak_scope")
+            .and_then(|f| f.as_str())
+            .unwrap_or("user");
+
+        let auto_prune = config
+            .get("auto_prune")
+            .and_then(|a| a.as_bool())
+            .unwrap_or(false);
+
+        let backup_tool = config
+            .get("backup_tool")
+            .and_then(|b| b.as_str())
+            .unwrap_or("timeshift");
+
+        let snapper_config = config
+            .get("snapper_config")
+            .and_then(|s| s.as_str())
+            .unwrap_or("root");
+
+        let host_content = format!(
+            r#"# Host configuration for {}
+# Migrated from old config.yaml
+
+host: {}
+description: {}
+
+# Import shared configurations (optional)
+# Example:
+# import:
+#   - hosts/shared/laptop-common.yaml
+
+# Enabled modules
+enabled_modules:{}
+
+# Host-specific packages
+packages:{}
+
+# Exclude packages from base or modules
+exclude: []
+
+# Settings
+flatpak_scope: {}
+auto_prune: {}
+backup_tool: {}
+snapper_config: {}
+"#,
+            hostname,
+            hostname,
+            description,
+            enabled_modules,
+            packages,
+            flatpak_scope,
+            auto_prune,
+            backup_tool,
+            snapper_config
+        );
+
+        fs::write(&host_file, host_content)?;
+        println!("  {} Created hosts/{}.yaml", "✓".green(), hostname);
+    }
+
+    // 6. Convert config.yaml to pointer
+    let pointer_content = format!(
+        r#"# dcli configuration pointer
+# This file points to the active host configuration
+# Migrated from old structure
+
+# Active host
+host: {}
+"#,
+        hostname
+    );
+
+    fs::write(&paths.config_file, pointer_content)?;
+    println!("  {} Updated config.yaml (now a pointer)", "✓".green());
+
+    // 7. Remove empty packages/ directory
+    if old_packages_dir.exists() {
+        // Check if it's empty
+        let is_empty = fs::read_dir(old_packages_dir)?.next().is_none();
+
+        if is_empty {
+            fs::remove_dir(old_packages_dir)?;
+            println!("  {} Removed empty packages/", "✓".green());
+        } else {
+            println!("  {} Kept packages/ (contains other files)", "→".yellow());
+        }
+    }
+
+    Ok(())
+}

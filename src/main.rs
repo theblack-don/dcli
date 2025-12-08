@@ -82,9 +82,16 @@ enum Commands {
         no_backup: bool,
     },
 
-    /// Add unmanaged installed packages to host config
+    /// Add unmanaged installed packages to system-packages.yaml
     Merge {
         /// Preview packages that would be added
+        #[arg(short, long)]
+        dry_run: bool,
+    },
+
+    /// Migrate from old structure (packages/) to new structure (hosts/, modules/)
+    Migrate {
+        /// Preview migration without applying changes
         #[arg(short, long)]
         dry_run: bool,
     },
@@ -265,6 +272,9 @@ fn main() -> Result<()> {
         }
         Commands::Merge { dry_run } => {
             commands::merge::run(&paths, dry_run)?;
+        }
+        Commands::Migrate { dry_run } => {
+            commands::migrate::run(&paths, dry_run)?;
         }
         Commands::Find { package } => {
             commands::find::run(&paths, &package, cli.json)?;

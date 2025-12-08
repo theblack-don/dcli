@@ -3,6 +3,7 @@ pub mod find;
 pub mod hooks;
 pub mod init;
 pub mod merge;
+pub mod migrate;
 pub mod module;
 pub mod repo;
 pub mod search;

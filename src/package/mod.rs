@@ -30,7 +30,7 @@ impl PackageManager {
         Self { paths }
     }
 
-    /// Get all declared packages from base, host, modules, and additional packages
+    /// Get all declared packages from base, system-packages, host, modules, and additional packages
     pub fn get_declared_packages(&self, config: &Config) -> Result<Vec<Package>> {
         let mut packages = Vec::new();
         let mut excluded = HashSet::new();
@@ -44,7 +44,16 @@ impl PackageManager {
             }
         }
 
-        // 2. Load host-specific packages and exclusions
+        // 2. Load system-packages.yaml (created by dcli merge)
+        let system_packages_file = self.paths.config_dir.join("system-packages.yaml");
+        if system_packages_file.exists() {
+            let system_list = crate::config::load_package_list(&system_packages_file)?;
+            for entry in &system_list.packages {
+                packages.push(Package::from(entry));
+            }
+        }
+
+        // 3. Load host-specific packages and exclusions
         let host_file = self.paths.host_packages_file(&config.host);
         if host_file.exists() {
             let host_list = crate::config::load_package_list(&host_file)?;
@@ -54,7 +63,7 @@ impl PackageManager {
             excluded.extend(host_list.exclude.iter().cloned());
         }
 
-        // 3. Load enabled module packages (supports both legacy and directory modules)
+        // 4. Load enabled module packages (supports both legacy and directory modules)
         for module_name in &config.enabled_modules {
             // Try to find module as either file or directory
             let modules_dir = self.paths.modules_dir();
@@ -82,7 +91,7 @@ impl PackageManager {
             }
         }
 
-        // 4. Load additional packages from config
+        // 5. Load additional packages from config (backwards compatibility)
         for entry in &config.additional_packages {
             packages.push(Package::from(entry));
         }

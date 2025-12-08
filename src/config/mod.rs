@@ -3,16 +3,34 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Main configuration structure for dcli
+/// Can be used as both config.yaml (pointer) and host file (full config)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     /// Hostname of the current machine
     pub host: String,
 
+    /// Optional description of this host
+    #[serde(default)]
+    pub description: String,
+
+    /// Import additional config files (relative to arch-config root)
+    /// Example: ["hosts/shared/laptop-common.yaml"]
+    #[serde(default)]
+    pub import: Vec<String>,
+
     /// List of enabled module names (can include paths like "window-managers/hyprland")
     #[serde(default)]
     pub enabled_modules: Vec<String>,
 
-    /// Additional packages to install (beyond base, host, and modules)
+    /// Host-specific packages to install
+    #[serde(default)]
+    pub packages: Vec<PackageEntry>,
+
+    /// Packages to exclude from base or modules
+    #[serde(default)]
+    pub exclude: Vec<String>,
+
+    /// Additional packages to install (backwards compatibility)
     #[serde(default)]
     pub additional_packages: Vec<PackageEntry>,
 
@@ -39,6 +57,46 @@ fn default_snapper_config() -> String {
 
 fn default_flatpak_scope() -> FlatpakScope {
     FlatpakScope::User
+}
+
+impl Config {
+    /// Merge another config into this one
+    /// Main file values take precedence over imported values for scalar fields
+    /// Lists are merged (deduplicated for enabled_modules)
+    pub fn merge(&mut self, other: Config) {
+        // Merge enabled_modules (deduplicate)
+        for module in other.enabled_modules {
+            if !self.enabled_modules.contains(&module) {
+                self.enabled_modules.push(module);
+            }
+        }
+
+        // Merge packages (allow duplicates - package manager will handle)
+        self.packages.extend(other.packages);
+
+        // Merge additional_packages (backwards compat)
+        self.additional_packages.extend(other.additional_packages);
+
+        // Merge excludes (deduplicate)
+        for exclude in other.exclude {
+            if !self.exclude.contains(&exclude) {
+                self.exclude.push(exclude);
+            }
+        }
+
+        // For scalar values: main file wins (only use import if main is None/default)
+        if self.backup_tool.is_none() && other.backup_tool.is_some() {
+            self.backup_tool = other.backup_tool;
+        }
+
+        // If description is empty, use imported description
+        if self.description.is_empty() && !other.description.is_empty() {
+            self.description = other.description;
+        }
+
+        // Note: host, snapper_config, flatpak_scope, auto_prune from main file always win
+        // This prevents imports from accidentally changing core settings
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -328,18 +386,52 @@ impl ConfigPaths {
         })
     }
 
-    pub fn base_packages_file(&self) -> PathBuf {
-        self.packages_dir.join("base.yaml")
+    /// Get the hosts directory (supports both old and new structure)
+    pub fn hosts_dir(&self) -> PathBuf {
+        let new_path = self.config_dir.join("hosts");
+        if new_path.exists() {
+            new_path
+        } else {
+            // Fallback to old location
+            self.packages_dir.join("hosts")
+        }
     }
 
-    pub fn host_packages_file(&self, hostname: &str) -> PathBuf {
-        self.packages_dir
-            .join("hosts")
-            .join(format!("{}.yaml", hostname))
-    }
-
+    /// Get the modules directory (supports both old and new structure)
     pub fn modules_dir(&self) -> PathBuf {
-        self.packages_dir.join("modules")
+        let new_path = self.config_dir.join("modules");
+        if new_path.exists() {
+            new_path
+        } else {
+            // Fallback to old location
+            self.packages_dir.join("modules")
+        }
+    }
+
+    /// Get the base packages file (supports both old and new structure)
+    pub fn base_packages_file(&self) -> PathBuf {
+        // Check new location first (modules/base.yaml)
+        let new_path = self.config_dir.join("modules").join("base.yaml");
+        if new_path.exists() {
+            new_path
+        } else {
+            // Fallback to old location (packages/base.yaml)
+            self.packages_dir.join("base.yaml")
+        }
+    }
+
+    /// Get a host-specific configuration file (supports both old and new structure)
+    pub fn host_packages_file(&self, hostname: &str) -> PathBuf {
+        let filename = format!("{}.yaml", hostname);
+
+        // Check new location first (hosts/{hostname}.yaml)
+        let new_path = self.config_dir.join("hosts").join(&filename);
+        if new_path.exists() {
+            new_path
+        } else {
+            // Fallback to old location (packages/hosts/{hostname}.yaml)
+            self.packages_dir.join("hosts").join(&filename)
+        }
     }
 
     pub fn module_file(&self, module_name: &str) -> PathBuf {
@@ -354,13 +446,140 @@ impl Default for ConfigPaths {
 }
 
 /// Load main configuration file
+/// Supports both pointer configs (just host field) and full configs (legacy)
+/// Also handles import: directive for loading additional config files
 pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
     let content = std::fs::read_to_string(&paths.config_file).context(format!(
         "Failed to read config file: {:?}",
         paths.config_file
     ))?;
 
-    serde_yaml::from_str(&content).context("Failed to parse config.yaml")
+    let config: Config = serde_yaml::from_str(&content).context("Failed to parse config.yaml")?;
+
+    // Check if this is a "pointer" config (only has host field, rest is default)
+    if is_pointer_config(&config) {
+        // Load the actual config from the host file
+        let host_file = paths.host_packages_file(&config.host);
+        if !host_file.exists() {
+            anyhow::bail!(
+                "Host file not found: {:?}\nConfig.yaml is a pointer but host file doesn't exist",
+                host_file
+            );
+        }
+        return load_config_from_file(paths, &host_file);
+    }
+
+    // Otherwise, this is a full config (old format) - process imports if any
+    if !config.import.is_empty() {
+        return load_config_with_imports(
+            paths,
+            &paths.config_file,
+            &mut std::collections::HashSet::new(),
+        );
+    }
+
+    Ok(config)
+}
+
+/// Check if a config is a "pointer" config (new format)
+/// A pointer config only has the host field set, everything else is default
+fn is_pointer_config(config: &Config) -> bool {
+    config.enabled_modules.is_empty()
+        && config.packages.is_empty()
+        && config.exclude.is_empty()
+        && config.additional_packages.is_empty()
+        && config.backup_tool.is_none()
+        && config.description.is_empty()
+        && config.import.is_empty()
+}
+
+/// Load a config file from a specific path (used for host files)
+fn load_config_from_file(paths: &ConfigPaths, file_path: &Path) -> Result<Config> {
+    let content = std::fs::read_to_string(file_path)
+        .context(format!("Failed to read config file: {:?}", file_path))?;
+
+    let config: Config = serde_yaml::from_str(&content)
+        .context(format!("Failed to parse config: {:?}", file_path))?;
+
+    // Process imports if any
+    if !config.import.is_empty() {
+        return load_config_with_imports(paths, file_path, &mut std::collections::HashSet::new());
+    }
+
+    Ok(config)
+}
+
+/// Load a config with imports, handling circular import detection
+fn load_config_with_imports(
+    paths: &ConfigPaths,
+    config_path: &Path,
+    visited: &mut std::collections::HashSet<PathBuf>,
+) -> Result<Config> {
+    // Canonicalize the path to detect circular imports
+    let canonical = config_path
+        .canonicalize()
+        .context(format!("Failed to canonicalize path: {:?}", config_path))?;
+
+    // Check for circular imports
+    if visited.contains(&canonical) {
+        anyhow::bail!("Circular import detected: {:?}", config_path);
+    }
+
+    visited.insert(canonical.clone());
+
+    // Load the main config
+    let content = std::fs::read_to_string(config_path)
+        .context(format!("Failed to read config file: {:?}", config_path))?;
+
+    let mut config: Config = serde_yaml::from_str(&content)
+        .context(format!("Failed to parse config: {:?}", config_path))?;
+
+    // Clone the import list to avoid borrow issues
+    let import_list = config.import.clone();
+
+    // Load and merge each import
+    for import_path in import_list {
+        let full_path = if Path::new(&import_path).is_absolute() {
+            PathBuf::from(&import_path)
+        } else {
+            // Resolve relative to arch-config root
+            paths.config_dir.join(&import_path)
+        };
+
+        if !full_path.exists() {
+            eprintln!(
+                "⚠️  Warning: Import file not found, skipping: {:?}",
+                import_path
+            );
+            continue;
+        }
+
+        // Validate that import path is within arch-config directory
+        let full_canonical = full_path.canonicalize().context(format!(
+            "Failed to canonicalize import path: {:?}",
+            full_path
+        ))?;
+
+        let config_canonical = paths
+            .config_dir
+            .canonicalize()
+            .context("Failed to canonicalize arch-config directory")?;
+
+        if !full_canonical.starts_with(&config_canonical) {
+            anyhow::bail!(
+                "Security error: Import path outside arch-config directory: {:?}",
+                import_path
+            );
+        }
+
+        // Recursively load imported config
+        let imported = load_config_with_imports(paths, &full_path, visited)?;
+
+        // Merge into main config
+        config.merge(imported);
+    }
+
+    Ok(config)
 }
 
 /// Load a package list file (base, host, or legacy module)
