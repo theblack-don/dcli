@@ -79,6 +79,14 @@ pub fn run(
     // Get declared packages
     let declared = pkg_manager.get_declared_packages(&config)?;
 
+    if !json {
+        println!(
+            "  {} Loaded {} declared packages",
+            "→".blue(),
+            declared.len()
+        );
+    }
+
     // Get installed packages
     let installed_pacman = pkg_manager.get_installed_pacman_packages()?;
     let flatpak_scope = match config.flatpak_scope {
@@ -86,6 +94,14 @@ pub fn run(
         FlatpakScope::System => "--system",
     };
     let installed_flatpaks = pkg_manager.get_installed_flatpaks(flatpak_scope)?;
+
+    if !json {
+        println!(
+            "  {} Found {} installed pacman packages",
+            "→".blue(),
+            installed_pacman.len()
+        );
+    }
 
     // Create maps for quick lookup
     let installed_pacman_map: HashMap<String, String> = installed_pacman.into_iter().collect();

@@ -11,7 +11,10 @@ pub fn run(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     println!("{} Loading configuration...", "→".blue());
 
     let config = load_config(paths)?;
-    let system_packages_file = paths.config_dir.join("system-packages.yaml");
+    // Use host-specific system-packages file
+    let system_packages_file = paths
+        .config_dir
+        .join(format!("system-packages-{}.yaml", config.host));
 
     println!("{} Scanning installed packages...", "→".blue());
 

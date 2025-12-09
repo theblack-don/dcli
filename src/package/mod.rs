@@ -44,8 +44,11 @@ impl PackageManager {
             }
         }
 
-        // 2. Load system-packages.yaml (created by dcli merge)
-        let system_packages_file = self.paths.config_dir.join("system-packages.yaml");
+        // 2. Load system-packages-{host}.yaml (created by dcli merge)
+        let system_packages_file = self
+            .paths
+            .config_dir
+            .join(format!("system-packages-{}.yaml", config.host));
         if system_packages_file.exists() {
             let system_list = crate::config::load_package_list(&system_packages_file)?;
             for entry in &system_list.packages {

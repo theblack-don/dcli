@@ -580,8 +580,39 @@ pub fn disable_interactive(paths: &ConfigPaths) -> Result<()> {
 }
 
 fn save_config(paths: &ConfigPaths, config: &crate::config::Config) -> Result<()> {
+    // Determine the correct file to save to
+    // If config.yaml is a pointer (minimal), save to host file
+    // Otherwise, save to config.yaml (legacy mode)
+    let save_path = if let Ok(pointer_content) = std::fs::read_to_string(&paths.config_file) {
+        if let Ok(pointer_config) = serde_yaml::from_str::<crate::config::Config>(&pointer_content)
+        {
+            // Check if it's a pointer config
+            if pointer_config.enabled_modules.is_empty()
+                && pointer_config.packages.is_empty()
+                && pointer_config.exclude.is_empty()
+                && pointer_config.additional_packages.is_empty()
+                && pointer_config.backup_tool.is_none()
+                && pointer_config.description.is_empty()
+                && pointer_config.import.is_empty()
+            {
+                // It's a pointer, save to host file
+                paths.host_packages_file(&config.host)
+            } else {
+                // It's a full config, save to config.yaml
+                paths.config_file.clone()
+            }
+        } else {
+            // Can't parse, default to config.yaml
+            paths.config_file.clone()
+        }
+    } else {
+        // Can't read, default to config.yaml
+        paths.config_file.clone()
+    };
+
     let yaml = serde_yaml::to_string(config).context("Failed to serialize config")?;
-    std::fs::write(&paths.config_file, yaml).context("Failed to write config file")?;
+    std::fs::write(&save_path, yaml)
+        .context(format!("Failed to write config file: {:?}", save_path))?;
     Ok(())
 }
 

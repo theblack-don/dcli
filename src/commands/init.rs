@@ -62,29 +62,31 @@ pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool) -> Result<()> {
         println!("  {} state/.gitignore", "✓".green());
     }
 
-    // Create/update .gitignore for system-packages.yaml
+    // Create/update .gitignore for system-packages-*.yaml
     let root_gitignore = paths.config_dir.join(".gitignore");
     let gitignore_content = if root_gitignore.exists() {
         let existing = fs::read_to_string(&root_gitignore)?;
-        if !existing.contains("system-packages.yaml") {
+        if !existing.contains("system-packages") {
             format!(
-                "{}\n# System packages merged from host (auto-generated)\nsystem-packages.yaml\n",
+                "{}\n# System packages merged from host (auto-generated, host-specific)\nsystem-packages-*.yaml\n",
                 existing
             )
         } else {
             existing
         }
     } else {
-        "# System packages merged from host (auto-generated)\nsystem-packages.yaml\n".to_string()
+        "# System packages merged from host (auto-generated, host-specific)\nsystem-packages-*.yaml\n".to_string()
     };
 
-    if !root_gitignore.exists()
-        || !fs::read_to_string(&root_gitignore)?.contains("system-packages.yaml")
+    if !root_gitignore.exists() || !fs::read_to_string(&root_gitignore)?.contains("system-packages")
     {
         println!("{} Updating .gitignore...", "→".blue());
         fs::write(&root_gitignore, gitignore_content)
             .context("Failed to create/update .gitignore")?;
-        println!("  {} .gitignore (added system-packages.yaml)", "✓".green());
+        println!(
+            "  {} .gitignore (added system-packages-*.yaml)",
+            "✓".green()
+        );
     }
 
     // Get hostname
