@@ -30,7 +30,7 @@ impl PackageManager {
         Self { paths }
     }
 
-    /// Get all declared packages from base, system-packages, host, modules, and additional packages
+    /// Get all declared packages from base, system-packages, declared-packages, host, modules, and additional packages
     pub fn get_declared_packages(&self, config: &Config) -> Result<Vec<Package>> {
         let mut packages = Vec::new();
         let mut excluded = HashSet::new();
@@ -44,7 +44,16 @@ impl PackageManager {
             }
         }
 
-        // 2. Load system-packages-{host}.yaml (created by dcli merge)
+        // 2. Load declared-packages.yaml (created by dcli install/search)
+        let declared_packages_file = self.paths.modules_dir().join("declared-packages.yaml");
+        if declared_packages_file.exists() {
+            let declared_list = crate::config::load_package_list(&declared_packages_file)?;
+            for entry in &declared_list.packages {
+                packages.push(Package::from(entry));
+            }
+        }
+
+        // 3. Load system-packages-{host}.yaml (created by dcli merge)
         let system_packages_file = self
             .paths
             .config_dir
@@ -56,7 +65,7 @@ impl PackageManager {
             }
         }
 
-        // 3. Load host-specific packages and exclusions
+        // 4. Load host-specific packages and exclusions
         let host_file = self.paths.host_packages_file(&config.host);
         if host_file.exists() {
             let host_list = crate::config::load_package_list(&host_file)?;

@@ -1463,6 +1463,7 @@ MIT License - feel free to use and modify as needed.
 
 Thank you for all your assistance:
 
+- Alice Alysia: https://gitlab.com/alicealysia
 - Ddubs: https://gitlab.com/dwilliam62
 - Tyler Kelly: https://gitlab.com/Zaney
 

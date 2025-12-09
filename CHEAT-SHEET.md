@@ -52,7 +52,7 @@ Enable a module (interactive if no name provided)
 Disable a module (interactive if no name provided)
 - Uses fzf for interactive selection
 - `--json` - Output in JSON format
-
+added a commands cheat sheet. 
 ### `dcli module run-hook [<module>]`
 Run a module's post-install hook
 - Interactive selection if no name provided
@@ -233,6 +233,18 @@ packages:
   - linux-firmware
   - git
   - vim
+```
+
+### `modules/declared-packages.yaml` (Manually Installed Packages)
+Auto-created by `dcli install` and `dcli search` commands.
+
+```yaml
+description: Packages installed via dcli install or dcli search commands
+
+packages:
+  - neovim
+  - htop
+  - tmux
 ```
 
 ### Module File Format (Legacy - Single YAML)
