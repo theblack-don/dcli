@@ -126,25 +126,13 @@ fn create_backup() -> Result<()> {
 }
 
 fn detect_backup_tool() -> Option<String> {
-    // Check for timeshift
-    if Command::new("which")
-        .arg("timeshift")
-        .output()
-        .ok()
-        .and_then(|o| if o.status.success() { Some(()) } else { None })
-        .is_some()
-    {
+    // Check for timeshift using which crate (more reliable)
+    if which::which("timeshift").is_ok() {
         return Some("timeshift".to_string());
     }
 
     // Check for snapper
-    if Command::new("which")
-        .arg("snapper")
-        .output()
-        .ok()
-        .and_then(|o| if o.status.success() { Some(()) } else { None })
-        .is_some()
-    {
+    if which::which("snapper").is_ok() {
         return Some("snapper".to_string());
     }
 

@@ -677,8 +677,9 @@ fn create_backup(message: &str) -> Result<()> {
             anyhow::bail!("Timeshift backup creation failed");
         }
     } else if which::which("snapper").is_ok() {
+        // Use root config by default (could be made configurable)
         let status = std::process::Command::new("sudo")
-            .args(["snapper", "create", "--description", message])
+            .args(["snapper", "-c", "root", "create", "-d", message])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
