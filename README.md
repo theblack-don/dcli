@@ -908,7 +908,7 @@ flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flath
 
 ### Configuration
 
-Configure the installation scope in `~/.config/arch-config/config.yaml`:
+Configure the installation scope in `~/.config/arch-config/hosts/"yourhostname".yaml`:
 
 ```yaml
 # Flatpak installation scope: "user" (default) or "system"
