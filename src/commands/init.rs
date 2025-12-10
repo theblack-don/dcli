@@ -166,6 +166,9 @@ packages:
         println!("  {} modules/base.yaml already exists", "→".yellow());
     }
 
+    // Detect backup tool
+    let backup_tool = detect_backup_tool();
+
     // Create host-specific FULL configuration file
     let host_file = paths.config_dir.join(format!("hosts/{}.yaml", hostname));
     if !host_file.exists() {
@@ -195,9 +198,9 @@ exclude: []
 # Settings
 flatpak_scope: user
 auto_prune: false
-backup_tool: timeshift
+backup_tool: {}
 "#,
-            hostname, machine_desc, hostname, machine_desc
+            hostname, machine_desc, hostname, machine_desc, backup_tool
         );
 
         fs::write(&host_file, host_content).context("Failed to create host file")?;
@@ -477,6 +480,39 @@ backup_tool: timeshift
     println!("  • Initialize your own git repo: dcli repo init");
 
     Ok(())
+}
+
+/// Detect which backup tool is installed
+fn detect_backup_tool() -> String {
+    // Check for timeshift first (most common)
+    if which::which("timeshift").is_ok() {
+        println!(
+            "  {} Detected backup tool: {}",
+            "→".blue(),
+            "timeshift".green()
+        );
+        return "timeshift".to_string();
+    }
+
+    // Check for snapper
+    if which::which("snapper").is_ok() {
+        println!(
+            "  {} Detected backup tool: {}",
+            "→".blue(),
+            "snapper".green()
+        );
+        return "snapper".to_string();
+    }
+
+    // Default to timeshift if neither is found
+    println!(
+        "  {} No backup tool detected, defaulting to: {}",
+        "→".yellow(),
+        "timeshift".cyan()
+    );
+    println!("    Install with: sudo pacman -S timeshift");
+    println!("    Or: sudo pacman -S snapper");
+    "timeshift".to_string()
 }
 
 /// Recursively copy a directory
