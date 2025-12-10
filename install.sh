@@ -190,7 +190,7 @@ echo -e "${BLUE}Checking dependencies...${NC}"
 
 read aur_helper aur_helper_url <<< "$(get_aur_helper)"
 
-dependencies=("$aur_helper" "timeshift")
+dependencies=("$aur_helper" "fzf" "timeshift")
 missing_deps=()
 installable_deps=()
 
@@ -203,7 +203,7 @@ for dep in "${dependencies[@]}"; do
 
     # Track which dependencies can be auto-installed
     case $dep in
-      timeshift)
+      fzf|timeshift)
         installable_deps+=("$dep")
         ;;
     esac
@@ -219,13 +219,16 @@ if [ ${#missing_deps[@]} -gt 0 ]; then
         echo "  • ${aur_helper} - AUR helper (optional, but recommended)"
         echo "    Install from: ${aur_helper_url}"
         ;;
+      fzf)
+        echo "  • fzf - Fuzzy finder (required for search, module, and backup TUI features)"
+        ;;
       timeshift)
         echo "  • timeshift - System backup (optional, for dcli backup commands)"
         ;;
     esac
   done
 
-  # Offer to install go-yq and timeshift
+  # Offer to install fzf and timeshift
   if [ ${#installable_deps[@]} -gt 0 ]; then
     echo ""
     read -p "Would you like to install missing dependencies now? [Y/n] " -n 1 -r
