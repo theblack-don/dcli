@@ -525,7 +525,7 @@ What is system-packages.yaml?
 
 ### Backup & Snapshot Commands
 
-dcli supports both Timeshift and Snapper for system backups. The tool will auto-detect which one you have installed, or you can configure it in `config.yaml`:
+dcli supports both Timeshift and Snapper for system backups. The tool will auto-detect which one you have installed, or you can configure it in `~/.config/arch-config/"yourhostname".yaml`:
 
 ```yaml
 # Optional: specify backup tool (auto-detects if not set)
