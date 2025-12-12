@@ -49,6 +49,10 @@ pub struct Config {
     /// Automatically prune packages during sync (default: false)
     #[serde(default)]
     pub auto_prune: bool,
+
+    /// Configuration backup settings
+    #[serde(default)]
+    pub config_backups: ConfigBackupsSettings,
 }
 
 fn default_snapper_config() -> String {
@@ -114,6 +118,35 @@ impl FlatpakScope {
             FlatpakScope::System => "--system",
         }
     }
+}
+
+/// Configuration backup settings
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigBackupsSettings {
+    /// Enable automatic backups on sync
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+
+    /// Maximum number of backups to keep (0 = unlimited)
+    #[serde(default = "default_max_backups")]
+    pub max_backups: u32,
+}
+
+impl Default for ConfigBackupsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_backups: 5,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_max_backups() -> u32 {
+    5
 }
 
 /// Package entry that can be either a simple string or an object with type specification
@@ -374,6 +407,7 @@ pub struct ConfigPaths {
     pub state_dir: PathBuf,
     pub state_file: PathBuf,
     pub hooks_state_file: PathBuf,
+    pub config_backups_dir: PathBuf,
 }
 
 impl ConfigPaths {
@@ -391,6 +425,7 @@ impl ConfigPaths {
         let state_dir = config_dir.join("state");
         let state_file = state_dir.join("installed.yaml");
         let hooks_state_file = state_dir.join("hooks-executed.yaml");
+        let config_backups_dir = state_dir.join("config-backups");
 
         Ok(Self {
             config_dir,
@@ -399,6 +434,7 @@ impl ConfigPaths {
             state_dir,
             state_file,
             hooks_state_file,
+            config_backups_dir,
         })
     }
 

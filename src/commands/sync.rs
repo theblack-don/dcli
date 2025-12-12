@@ -271,13 +271,30 @@ pub fn run(
 
         // Create backup unless --no-backup
         if !no_backup && !json {
-            let result = create_backup("dcli sync autobackup");
+            // Use config backups if enabled, otherwise fall back to system backup
+            if config.config_backups.enabled {
+                println!("{}", "Creating configuration backup...".blue());
 
-            if result.is_ok() {
-                println!("{}", "✓ Backup created successfully".green());
+                match crate::commands::config_backup::save_config(paths, "auto-sync", true) {
+                    Ok(_) => println!("{}", "✓ Configuration backup created".green()),
+                    Err(e) => {
+                        println!(
+                            "{}",
+                            format!("⚠ Warning: Failed to create config backup: {}", e).yellow()
+                        );
+                        println!("{}", "  Continuing with sync...".yellow());
+                    }
+                }
             } else {
-                println!("{}", "⚠ Warning: Failed to create backup".yellow());
-                println!("{}", "  Continuing without backup...".yellow());
+                // Fall back to system backup (timeshift/snapper)
+                let result = create_backup("dcli sync autobackup");
+
+                if result.is_ok() {
+                    println!("{}", "✓ System backup created successfully".green());
+                } else {
+                    println!("{}", "⚠ Warning: Failed to create system backup".yellow());
+                    println!("{}", "  Continuing without backup...".yellow());
+                }
             }
         }
 

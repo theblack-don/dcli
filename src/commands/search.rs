@@ -17,32 +17,25 @@ pub fn run(_paths: &ConfigPaths) -> Result<()> {
     }
 
     // Run: paru -Slq | fzf --multi --preview 'paru -Si {1}'
-    let paru_list = Command::new("paru")
-        .args(["-Slq"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("Failed to run paru -Slq")?;
+    // Use sh -c to run as a proper shell pipeline so fzf gets terminal control
+    let fzf_cmd = "paru -Slq --color=never 2>/dev/null | fzf \
+        --multi \
+        --ansi \
+        --preview 'paru -Si {1} --color=never' \
+        --preview-window=right:60%:wrap \
+        --header='→ Interactive package search\nℹ Use TAB to select multiple packages, ENTER to install' \
+        --prompt='Search packages > ' \
+        --height=100% \
+        --border=rounded \
+        --border-label=' dcli search ' \
+        --border-label-pos=2 \
+        --color=border:blue,label:cyan";
 
-    let fzf = Command::new("fzf")
-        .args([
-            "--multi",
-            "--preview",
-            "paru -Si {1}",
-            "--preview-window=right:60%:wrap",
-            "--header=→ Interactive package search\nℹ Use TAB to select multiple packages, ENTER to install",
-            "--prompt=Search packages > ",
-            "--height=100%",
-            "--border=rounded",
-            "--border-label= dcli search ",
-            "--border-label-pos=2",
-            "--color=border:blue,label:cyan",
-        ])
-        .stdin(paru_list.stdout.unwrap())
-        .stdout(Stdio::piped())
-        .spawn()
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg(fzf_cmd)
+        .output()
         .context("Failed to run fzf")?;
-
-    let output = fzf.wait_with_output().context("Failed to wait for fzf")?;
 
     if !output.status.success() {
         println!("{} Search cancelled", "✗".yellow());

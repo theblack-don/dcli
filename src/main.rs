@@ -113,6 +113,15 @@ enum Commands {
         check_packages: bool,
     },
 
+    /// Save current configuration as a backup
+    SaveConfig,
+
+    /// Restore configuration from a backup
+    RestoreConfig {
+        /// Optional backup name (will prompt interactively if not provided)
+        backup: Option<String>,
+    },
+
     /// Post-install hook management
     Hooks {
         #[command(subcommand)]
@@ -304,6 +313,12 @@ fn main() -> Result<()> {
         }
         Commands::Validate { check_packages } => {
             commands::validate::run(&paths, check_packages, cli.json)?;
+        }
+        Commands::SaveConfig => {
+            commands::config_backup::save_config(&paths, "manual", cli.json)?;
+        }
+        Commands::RestoreConfig { backup } => {
+            commands::config_backup::restore_config(&paths, backup, cli.json)?;
         }
         Commands::Hooks { action } => match action {
             HooksAction::List => {

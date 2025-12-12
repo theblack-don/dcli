@@ -200,6 +200,11 @@ packages: []
 # Exclude packages from base or modules
 exclude: []
 
+# Configuration backup settings
+config_backups:
+  enabled: true      # Auto-backup on sync
+  max_backups: 5     # Keep last 5 backups (0 = unlimited)
+
 # Settings
 flatpak_scope: user
 auto_prune: false
@@ -445,6 +450,11 @@ packages: []
 
 # Exclude packages from base or modules
 exclude: []
+
+# Configuration backup settings
+config_backups:
+  enabled: true      # Auto-backup on sync
+  max_backups: 5     # Keep last 5 backups (0 = unlimited)
 
 # Settings
 flatpak_scope: user
