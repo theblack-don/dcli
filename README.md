@@ -523,23 +523,155 @@ What is system-packages.yaml?
 
 **⚠️ Important:** Review the package list carefully. You are responsible for managing your system. The dcli author is not responsible for any system issues.
 
-### Backup & Snapshot Commands
+### Configuration Backup & Restore
 
-dcli supports both Timeshift and Snapper for system backups. The tool will auto-detect which one you have installed, or you can configure it in `~/.config/arch-config/"yourhostname".yaml`:
+dcli provides a powerful backup and restore system specifically for your arch-config configuration. This is separate from system-level backups (Timeshift/Snapper) and focuses on protecting your dcli configuration files.
+
+**Why use config backups?**
+- 🛡️ Safety net when experimenting with modules and packages
+- 🔄 Easy rollback to previous working configurations
+- 💾 Keeps last N backups automatically (configurable)
+- ✅ Validation before backup (won't backup broken configs)
+- 🔗 Automatic dotfile re-symlinking after restore
+
+**Configuration Backup Commands:**
+```bash
+dcli save-config                # Create a manual backup of your current config
+dcli restore-config             # Interactive restore with fzf (select by date/time)
+dcli restore-config <backup>    # Restore specific backup by name
+```
+
+**Setup (in your host YAML file):**
+
+Add these settings to `~/.config/arch-config/hosts/{hostname}.yaml`:
+
+```yaml
+# Configuration backup settings
+config_backups:
+  enabled: true      # Auto-backup on dcli sync
+  max_backups: 5     # Keep last 5 backups (0 = unlimited)
+```
+
+**Note:** New installations created with `dcli init` automatically include these settings with sensible defaults!
+
+**What gets backed up:**
+- Your active host configuration file
+- All modules (entire `modules/` directory)
+- All scripts (entire `scripts/` directory)
+- All dotfiles configurations
+- State directory (package state, hooks, dotfile mappings)
+- `config.yaml` pointer file
+
+**What doesn't get backed up:**
+- Other host files (only backs up YOUR host)
+- The `config-backups/` directory itself (prevents recursion)
+
+**Backup Storage:**
+- Location: `~/.config/arch-config/state/config-backups/`
+- Format: Compressed tar.gz archives with separate JSON metadata
+- Naming: `{hostname}-{timestamp}.tar.gz`
+
+**Features:**
+
+1. **Full Validation Before Backup**
+   - Runs complete `dcli validate` check
+   - Won't create backup if config has errors
+   - Shows detailed validation output
+   - Inspired by NixOS rebuild behavior
+
+2. **Automatic Backup Rotation**
+   - Keeps last N backups (configurable)
+   - Automatically deletes oldest when limit reached
+   - Set `max_backups: 0` for unlimited backups
+
+3. **Auto-Backup on Sync**
+   - Creates backup before `dcli sync` (if enabled)
+   - Provides safety net before package changes
+   - Can be disabled with `--no-backup` flag
+   - Falls back to Timeshift/Snapper if config backups disabled
+
+4. **Interactive Restore with fzf**
+   - Browse backups by date and time
+   - See backup type (manual, auto-sync, pre-restore)
+   - View number of modules and packages
+   - Beautiful TUI with live preview
+
+5. **Safe Restore Process**
+   - Creates pre-restore backup automatically
+   - Restores complete configuration state
+   - Re-symlinks all dotfiles after restore
+   - Prompts to run `dcli sync` to apply changes
+
+**Example Workflow:**
+
+```bash
+# Make changes to your config
+vim ~/.config/arch-config/hosts/desktop.yaml
+dcli module enable gaming
+
+# Create a manual backup
+dcli save-config
+
+# Later: Experiment with changes
+dcli module enable experimental-stuff
+dcli sync
+
+# Oops, something broke! Restore previous config
+dcli restore-config
+# [Interactive selection appears - choose the backup before experimental-stuff]
+
+# Config is restored, dotfiles re-symlinked
+# Now sync to apply the restored package configuration
+dcli sync
+```
+
+**Backup Metadata Example:**
+
+Each backup includes rich metadata in JSON format:
+
+```json
+{
+  "timestamp": "2025-12-12T14:30:22Z",
+  "timestamp_display": "2025-12-12 14:30",
+  "hostname": "desktop",
+  "active_host_file": "desktop.yaml",
+  "enabled_modules": ["base", "gaming", "development"],
+  "backup_type": "manual",
+  "dcli_version": "0.1.0",
+  "package_count": 342,
+  "validation_passed": true
+}
+```
+
+**Backup Types:**
+- `manual` - Created with `dcli save-config`
+- `auto-sync` - Created automatically during `dcli sync`
+- `pre-restore` - Created before restoring another backup
+
+**Tips:**
+- Use `dcli save-config` before major changes
+- Set `max_backups` based on your needs (5 is a good default)
+- Backups are compressed (~1MB typical size)
+- Backups are stored in git-ignored `state/` directory
+- You can manually inspect backups: `tar -tzf backup.tar.gz`
+
+### System Backup & Snapshot Commands
+
+dcli also supports system-level backups using Timeshift and Snapper. The tool will auto-detect which one you have installed, or you can configure it in `~/.config/arch-config/"yourhostname".yaml`:
 
 ```yaml
 # Optional: specify backup tool (auto-detects if not set)
 backup_tool: timeshift  # or "snapper"
 ```
 
-**Backup Commands:**
+**System Backup Commands:**
 ```bash
-dcli backup                     # Create snapshot
-dcli backup list                # List snapshots
+dcli backup                     # Create system snapshot
+dcli backup list                # List system snapshots
 dcli backup check               # Check backup configuration
-dcli backup delete <snapshot>   # Delete a snapshot
-dcli restore                    # Interactive snapshot selection (TUI)
-dcli restore <snapshot>         # Restore specific snapshot
+dcli backup delete <snapshot>   # Delete a system snapshot
+dcli restore                    # Interactive system snapshot selection (TUI)
+dcli restore <snapshot>         # Restore specific system snapshot
 ```
 
 **Interactive Snapshot Selection:**
@@ -551,7 +683,7 @@ dcli restore
 ```
 
 **Features:**
-- 📸 Browse all available snapshots
+- 📸 Browse all available system snapshots
 - 📅 See snapshot dates and descriptions
 - 🎨 Blue border with cyan title
 - ⚡ Works with both Timeshift and Snapper
