@@ -153,6 +153,7 @@ pub fn run(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             packages: Vec::new(),
             exclude: Vec::new(),
             conflicts: Vec::new(),
+            pre_install_hook: None,
             post_install_hook: None,
             hook_behavior: "ask".to_string(),
         }

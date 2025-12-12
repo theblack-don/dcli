@@ -186,6 +186,10 @@ pub struct PackageList {
     #[serde(default)]
     pub conflicts: Vec<String>,
 
+    /// Pre-install hook script path (only in modules)
+    #[serde(default)]
+    pub pre_install_hook: Option<String>,
+
     /// Post-install hook script path (only in modules)
     #[serde(default)]
     pub post_install_hook: Option<String>,
@@ -218,6 +222,14 @@ impl ModuleStructure {
         match self {
             ModuleStructure::Legacy { content, .. } => &content.conflicts,
             ModuleStructure::Directory(dir) => &dir.manifest.conflicts,
+        }
+    }
+
+    /// Get pre-install hook from either format
+    pub fn pre_install_hook(&self) -> Option<&str> {
+        match self {
+            ModuleStructure::Legacy { content, .. } => content.pre_install_hook.as_deref(),
+            ModuleStructure::Directory(dir) => dir.manifest.pre_install_hook.as_deref(),
         }
     }
 
@@ -304,6 +316,10 @@ pub struct ModuleManifest {
     /// Conflicting modules
     #[serde(default)]
     pub conflicts: Vec<String>,
+
+    /// Pre-install hook script path (relative to module directory)
+    #[serde(default)]
+    pub pre_install_hook: Option<String>,
 
     /// Post-install hook script path (relative to module directory)
     #[serde(default)]
@@ -454,10 +470,13 @@ pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
         paths.config_file
     ))?;
 
-    let config: Config = serde_yaml::from_str(&content).context("Failed to parse config.yaml")?;
+    // Check if this is a "pointer" config by examining the raw YAML
+    // A pointer config only has the "host" field (and maybe comments)
+    if is_pointer_config_raw(&content) {
+        // Parse just to get the host name
+        let config: Config =
+            serde_yaml::from_str(&content).context("Failed to parse config.yaml")?;
 
-    // Check if this is a "pointer" config (only has host field, rest is default)
-    if is_pointer_config(&config) {
         // Load the actual config from the host file
         let host_file = paths.host_packages_file(&config.host);
         if !host_file.exists() {
@@ -469,7 +488,10 @@ pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
         return load_config_from_file(paths, &host_file);
     }
 
-    // Otherwise, this is a full config (old format) - process imports if any
+    // Otherwise, parse as a full config
+    let config: Config = serde_yaml::from_str(&content).context("Failed to parse config.yaml")?;
+
+    // Process imports if any
     if !config.import.is_empty() {
         return load_config_with_imports(
             paths,
@@ -481,16 +503,24 @@ pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
     Ok(config)
 }
 
-/// Check if a config is a "pointer" config (new format)
-/// A pointer config only has the host field set, everything else is default
-fn is_pointer_config(config: &Config) -> bool {
-    config.enabled_modules.is_empty()
-        && config.packages.is_empty()
-        && config.exclude.is_empty()
-        && config.additional_packages.is_empty()
-        && config.backup_tool.is_none()
-        && config.description.is_empty()
-        && config.import.is_empty()
+/// Check if a config file is a "pointer" config by examining raw YAML content
+/// A pointer config only has the "host" field (and maybe comments)
+fn is_pointer_config_raw(yaml_content: &str) -> bool {
+    // Parse as a raw YAML value to check field count
+    let value: serde_yaml::Value = match serde_yaml::from_str(yaml_content) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+
+    // Check if it's a mapping with only "host" field
+    if let serde_yaml::Value::Mapping(map) = value {
+        // A pointer config should only have "host" field
+        if map.len() == 1 && map.contains_key(&serde_yaml::Value::String("host".to_string())) {
+            return true;
+        }
+    }
+
+    false
 }
 
 /// Load a config file from a specific path (used for host files)
@@ -726,6 +756,16 @@ pub fn validate_module(module: &ModuleStructure, module_name: &str) -> ModuleVal
                     .push("Module has no description".to_string());
             }
 
+            // Empty pre_install_hook is fine - just ignore it
+            // Only validate if hook is actually specified with a non-empty value
+            if let Some(hook) = &content.pre_install_hook {
+                if !hook.is_empty() {
+                    // Hook is specified - for legacy modules, we can't validate the path
+                    // since it's resolved relative to config_dir at runtime
+                    // Just check that it's not obviously invalid
+                }
+            }
+
             // Empty post_install_hook is fine - just ignore it
             // Only validate if hook is actually specified with a non-empty value
             if let Some(hook) = &content.post_install_hook {
@@ -772,6 +812,36 @@ pub fn validate_module(module: &ModuleStructure, module_name: &str) -> ModuleVal
                     result
                         .warnings
                         .push(format!("Package file '{}' is empty", file_name));
+                }
+            }
+
+            // Validate pre-install hook exists if specified (non-empty)
+            if let Some(hook) = &dir.manifest.pre_install_hook {
+                if !hook.is_empty() {
+                    // Hook is specified - validate it exists
+                    let hook_path = if Path::new(hook).is_absolute() {
+                        PathBuf::from(hook)
+                    } else {
+                        dir.root.join(hook)
+                    };
+
+                    if !hook_path.exists() {
+                        result.errors.push(format!(
+                            "pre_install_hook script not found: {} (resolved to {:?})",
+                            hook, hook_path
+                        ));
+                    } else if !hook_path.is_file() {
+                        result
+                            .errors
+                            .push(format!("pre_install_hook is not a file: {}", hook));
+                    }
+
+                    // If hook is in scripts/ subdirectory, ensure it's in our scripts dir
+                    if hook.starts_with("scripts/") && dir.scripts_dir.is_none() {
+                        result.errors.push(
+                            "pre_install_hook references 'scripts/' but scripts directory doesn't exist".to_string()
+                        );
+                    }
                 }
             }
 

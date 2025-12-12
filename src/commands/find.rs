@@ -63,7 +63,19 @@ pub fn run(paths: &ConfigPaths, package_name: &str, json: bool) -> Result<()> {
         }
     }
 
-    // 3. Search in enabled modules
+    // 3. Search in declared-packages.yaml
+    let declared_packages_file = paths.modules_dir().join("declared-packages.yaml");
+    if declared_packages_file.exists() {
+        if package_in_file(&declared_packages_file, package_name)? {
+            locations.push(PackageLocation {
+                source: "declared-packages".to_string(),
+                file: declared_packages_file.display().to_string(),
+                module: None,
+            });
+        }
+    }
+
+    // 4. Search in enabled modules
     for module_name in &config.enabled_modules {
         let modules_dir = paths.modules_dir();
         let module_file = modules_dir.join(format!("{}.yaml", module_name));
@@ -118,6 +130,7 @@ pub fn run(paths: &ConfigPaths, package_name: &str, json: bool) -> Result<()> {
             println!("The package is not declared in:");
             println!("  • Base packages");
             println!("  • Host-specific packages");
+            println!("  • Declared packages (from dcli install/search)");
             println!("  • Enabled modules");
             println!("  • Additional packages");
         } else {

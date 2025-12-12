@@ -158,6 +158,11 @@ packages:
   # - vim
   # - neovim
   # - htop
+
+  # dcli dependencies
+  - paru         # AUR helper (required for AUR package management)
+  - fzf          # Fuzzy finder (required for dcli search/module/backup TUI)
+  - timeshift    # System backup tool (required for dcli backup commands)
 "#;
 
         fs::write(&base_file, base_content).context("Failed to create base.yaml")?;
@@ -224,6 +229,10 @@ packages: []
 
 # Modules that conflict with this one
 conflicts: []
+
+# Script to run before installing packages (optional)
+# Useful for system preparation like enabling multilib
+pre_install_hook: ""
 
 # Script to run after installing packages (optional)
 post_install_hook: ""

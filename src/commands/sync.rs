@@ -281,6 +281,11 @@ pub fn run(
             }
         }
 
+        // Run pre-install hooks before package installation
+        if !no_hooks {
+            run_pre_install_hooks(paths, &config, json)?;
+        }
+
         // Execute sync operations
         execute_sync(
             paths,
@@ -415,6 +420,207 @@ fn execute_sync(
 
         if !json {
             println!("{}", "✓ Flatpaks removed successfully".green());
+        }
+    }
+
+    Ok(())
+}
+
+fn run_pre_install_hooks(
+    paths: &ConfigPaths,
+    config: &crate::config::Config,
+    json: bool,
+) -> Result<()> {
+    use crate::config::load_module;
+
+    let mut hooks_to_run: Vec<(String, PathBuf, String)> = Vec::new(); // (module_name, hook_path, behavior)
+    let mut skipped_count = 0;
+
+    // First pass: check which hooks need to run
+    for module_name in &config.enabled_modules {
+        // Load the module to get hook info and resolve paths correctly
+        let modules_dir = paths.modules_dir();
+        let module_file = modules_dir.join(format!("{}.yaml", module_name));
+        let module_dir = modules_dir.join(module_name);
+
+        let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
+            module_dir
+        } else if module_file.exists() {
+            module_file
+        } else {
+            continue;
+        };
+
+        let module = match load_module(&module_path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+
+        if let Some(hook_script) = module.pre_install_hook() {
+            // Resolve hook path relative to module root (for directory modules)
+            // or relative to config dir (for legacy modules)
+            let hook_path = if std::path::Path::new(hook_script).is_absolute() {
+                std::path::PathBuf::from(hook_script)
+            } else if module.is_directory() {
+                // For directory modules, resolve relative to module directory
+                module.root_dir().join(hook_script)
+            } else {
+                // For legacy modules, resolve relative to config directory
+                paths.config_dir.join(hook_script)
+            };
+
+            // Skip if path doesn't exist or is a directory
+            if !hook_path.exists() || hook_path.is_dir() {
+                continue;
+            }
+
+            let hook_behavior = module.hook_behavior();
+
+            // Check hook status
+            match check_hook_status(paths, &format!("pre_{}", module_name), &hook_path)? {
+                HookStatus::Executed => {
+                    // If behavior is "always", still run it
+                    if hook_behavior == "always" {
+                        hooks_to_run.push((
+                            module_name.clone(),
+                            hook_path,
+                            hook_behavior.to_string(),
+                        ));
+                    } else {
+                        skipped_count += 1;
+                    }
+                }
+                HookStatus::Skipped => {
+                    // If behavior is "always", override skip
+                    if hook_behavior == "always" {
+                        hooks_to_run.push((
+                            module_name.clone(),
+                            hook_path,
+                            hook_behavior.to_string(),
+                        ));
+                    } else {
+                        skipped_count += 1;
+                    }
+                }
+                HookStatus::Modified | HookStatus::NotRun => {
+                    // If behavior is "skip", don't run
+                    if hook_behavior != "skip" {
+                        hooks_to_run.push((
+                            module_name.clone(),
+                            hook_path,
+                            hook_behavior.to_string(),
+                        ));
+                    } else {
+                        skipped_count += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // Show summary of skipped hooks
+    if !json && skipped_count > 0 {
+        println!();
+        println!(
+            "{} {} pre-install hook{} already completed or skipped",
+            "✓".green(),
+            skipped_count,
+            if skipped_count == 1 { "" } else { "s" }
+        );
+    }
+
+    // Run hooks that need execution with interactive prompts
+    for (module_name, hook_path, behavior) in hooks_to_run {
+        // Handle behavior
+        let should_run = if behavior == "always" {
+            // Always run, no prompt
+            if !json {
+                println!();
+                println!(
+                    "{}",
+                    format!("Pre-install hook for module '{}' (always run)", module_name)
+                        .blue()
+                        .bold()
+                );
+                println!("  Script: {}", hook_path.display().to_string().dimmed());
+                println!();
+                println!("{}", "Executing hook...".blue());
+            }
+            true
+        } else if behavior == "once" {
+            // Run once without asking
+            if !json {
+                println!();
+                println!(
+                    "{}",
+                    format!("Pre-install hook for module '{}' (run once)", module_name)
+                        .blue()
+                        .bold()
+                );
+                println!("  Script: {}", hook_path.display().to_string().dimmed());
+                println!();
+                println!("{}", "Executing hook...".blue());
+            }
+            true
+        } else if behavior == "ask" || behavior.is_empty() {
+            // Ask user
+            if json {
+                // In JSON mode, skip asking and just run
+                true
+            } else {
+                println!();
+                println!(
+                    "{}",
+                    format!("Pre-install hook for module '{}'", module_name)
+                        .blue()
+                        .bold()
+                );
+                println!("  Script: {}", hook_path.display().to_string().dimmed());
+                println!();
+                print!("Run this hook? [Y/n/s] (Y=yes, n=no this time, s=skip permanently): ");
+                io::stdout().flush()?;
+
+                let mut input = String::new();
+                io::stdin().read_line(&mut input)?;
+                let choice = input.trim().to_lowercase();
+
+                match choice.as_str() {
+                    "n" => {
+                        println!("{}", "Skipping this time".yellow());
+                        false
+                    }
+                    "s" => {
+                        println!("{}", "Marking as permanently skipped".yellow());
+                        // Mark as skipped in state file
+                        mark_hook_skipped(paths, &format!("pre_{}", module_name))?;
+                        false
+                    }
+                    "" | "y" => {
+                        println!();
+                        println!("{}", "Executing hook...".blue());
+                        true
+                    }
+                    _ => {
+                        println!("{}", "Invalid choice, skipping".yellow());
+                        false
+                    }
+                }
+            }
+        } else {
+            // Unknown behavior, default to true
+            true
+        };
+
+        if !should_run {
+            continue;
+        }
+
+        execute_command("sudo", &["bash", hook_path.to_str().unwrap()], json, false)?;
+
+        mark_hook_executed(paths, &format!("pre_{}", module_name), &hook_path)?;
+
+        if !json {
+            println!("{}", "✓ Hook completed successfully".green());
         }
     }
 
