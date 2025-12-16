@@ -190,7 +190,7 @@ echo -e "${BLUE}Checking dependencies...${NC}"
 
 read aur_helper aur_helper_url <<< "$(get_aur_helper)"
 
-dependencies=("$aur_helper" "fzf" "timeshift")
+dependencies=("$aur_helper" "fzf")
 missing_deps=()
 installable_deps=()
 
@@ -203,7 +203,7 @@ for dep in "${dependencies[@]}"; do
 
     # Track which dependencies can be auto-installed
     case $dep in
-      fzf|timeshift)
+      fzf)
         installable_deps+=("$dep")
         ;;
     esac
@@ -222,13 +222,10 @@ if [ ${#missing_deps[@]} -gt 0 ]; then
       fzf)
         echo "  • fzf - Fuzzy finder (required for search, module, and backup TUI features)"
         ;;
-      timeshift)
-        echo "  • timeshift - System backup (optional, for dcli backup commands)"
-        ;;
     esac
   done
 
-  # Offer to install fzf and timeshift
+  # Offer to install missing dependencies
   if [ ${#installable_deps[@]} -gt 0 ]; then
     echo ""
     read -p "Would you like to install missing dependencies now? [Y/n] " -n 1 -r
@@ -256,6 +253,62 @@ if [ ${#missing_deps[@]} -gt 0 ]; then
 
 fi
 
+# Check for snapshot/backup tools (snapper or timeshift)
+echo ""
+echo -e "${BLUE}Checking for snapshot tools...${NC}"
+has_snapper=false
+has_timeshift=false
+
+if check_package "snapper"; then
+  echo -e "${GREEN}✓${NC} snapper installed"
+  has_snapper=true
+elif check_package "timeshift"; then
+  echo -e "${GREEN}✓${NC} timeshift installed"
+  has_timeshift=true
+fi
+
+# If neither is installed, offer a choice
+if ! $has_snapper && ! $has_timeshift; then
+  echo -e "${YELLOW}⚠${NC} No snapshot tool installed"
+  echo ""
+  echo "Which snapshot tool would you like to install?"
+  echo "  1) timeshift (recommended for beginners)"
+  echo "  2) snapper (more advanced, btrfs-focused)"
+  echo "  3) Skip (install manually later)"
+  echo ""
+  read -p "Enter your choice [1-3]: " -n 1 -r snapshot_choice
+  echo ""
+
+  case $snapshot_choice in
+    1)
+      echo ""
+      echo -e "${BLUE}→${NC} Installing timeshift..."
+      if sudo pacman -S --noconfirm timeshift; then
+        echo -e "${GREEN}✓${NC} timeshift installed successfully"
+      else
+        echo -e "${RED}✗${NC} Failed to install timeshift"
+      fi
+      ;;
+    2)
+      echo ""
+      echo -e "${BLUE}→${NC} Installing snapper..."
+      if sudo pacman -S --noconfirm snapper; then
+        echo -e "${GREEN}✓${NC} snapper installed successfully"
+      else
+        echo -e "${RED}✗${NC} Failed to install snapper"
+      fi
+      ;;
+    3)
+      echo ""
+      echo "Skipping snapshot tool installation"
+      ;;
+    *)
+      echo ""
+      echo "Invalid choice. Skipping snapshot tool installation"
+      ;;
+  esac
+fi
+
 echo ""
 echo -e "${GREEN}╔════════════════════════════════════════╗${NC}"
 echo -e "${GREEN}║  Installation Complete!                ║${NC}"
@@ -270,5 +323,4 @@ echo ""
 echo "  Additional computer?"
 echo "    • Run: dcli repo clone"
 echo ""
-echo "Run 'dcli help' to see all commands"
 echo "Run 'dcli help' to see all available commands"
