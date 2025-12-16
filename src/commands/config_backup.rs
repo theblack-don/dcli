@@ -160,9 +160,6 @@ pub fn save_config(paths: &ConfigPaths, backup_type: &str, json: bool) -> Result
         validation_passed: true,
     };
 
-    let metadata_json = serde_json::to_string_pretty(&metadata)?;
-    fs::write(&metadata_file, metadata_json)?;
-
     // Step 8: Create tar.gz archive
     if !json {
         println!("  {} Compressing archive...", "→".blue());
@@ -182,6 +179,10 @@ pub fn save_config(paths: &ConfigPaths, backup_type: &str, json: bool) -> Result
     if !tar_status.success() {
         anyhow::bail!("tar command failed");
     }
+
+    // Write metadata file only after successful tar creation
+    let metadata_json = serde_json::to_string_pretty(&metadata)?;
+    fs::write(&metadata_file, metadata_json)?;
 
     // Step 9: Backup rotation
     rotate_backups(paths, &hostname, &config)?;

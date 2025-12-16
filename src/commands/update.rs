@@ -46,6 +46,27 @@ pub fn run(_paths: &ConfigPaths, no_backup: bool) -> Result<()> {
         anyhow::bail!("Update failed");
     }
 
+    // Update flatpak if installed
+    if is_flatpak_installed() {
+        println!();
+        println!("{}", "=== Flatpak Update ===".blue().bold());
+
+        let flatpak_status = Command::new("flatpak")
+            .args(["update", "-y"])
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit())
+            .status()
+            .context("Failed to run flatpak update")?;
+
+        println!();
+        if flatpak_status.success() {
+            println!("{}", "✓ Flatpak update complete!".green());
+        } else {
+            println!("{}", "⚠ Flatpak update completed with errors".yellow());
+        }
+    }
+
     Ok(())
 }
 
@@ -137,4 +158,8 @@ fn detect_backup_tool() -> Option<String> {
     }
 
     None
+}
+
+fn is_flatpak_installed() -> bool {
+    which::which("flatpak").is_ok()
 }

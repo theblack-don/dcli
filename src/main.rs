@@ -249,7 +249,7 @@ fn main() -> Result<()> {
             commands::simple::install(&package, &paths)?;
         }
         Commands::Remove { package } => {
-            commands::simple::remove(&package)?;
+            commands::simple::remove(&package, &paths)?;
         }
         Commands::Status => {
             commands::status::run(&paths, cli.json)?;

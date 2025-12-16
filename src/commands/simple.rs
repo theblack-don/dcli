@@ -122,8 +122,8 @@ packages: []
     Ok(())
 }
 
-/// Remove a package using pacman
-pub fn remove(package: &str) -> Result<()> {
+/// Remove a package using pacman and remove from host config
+pub fn remove(package: &str, paths: &ConfigPaths) -> Result<()> {
     println!("{} Removing package: {}", "→".blue(), package.yellow());
 
     let status = Command::new("sudo")
@@ -132,8 +132,95 @@ pub fn remove(package: &str) -> Result<()> {
 
     if status.success() {
         println!("{} Package removed successfully", "✓".green());
+
+        // Remove package from host config
+        remove_package_from_host_config(package, paths)?;
+
+        println!();
+        println!(
+            "{}",
+            "Package removed and removed from dcli management".green()
+        );
         Ok(())
     } else {
         anyhow::bail!("Failed to remove package: {}", package);
     }
+}
+
+/// Remove a package from the declared-packages.yaml file
+fn remove_package_from_host_config(package: &str, paths: &ConfigPaths) -> Result<()> {
+    let modules_dir = paths.modules_dir();
+    let declared_packages_file = modules_dir.join("declared-packages.yaml");
+
+    // Check if declared-packages.yaml exists
+    if !declared_packages_file.exists() {
+        println!(
+            "  {} No declared-packages file found, nothing to remove",
+            "→".blue()
+        );
+        return Ok(());
+    }
+
+    println!();
+    println!("{} Removing package from configuration...", "→".blue());
+
+    // Read the declared-packages file
+    let content = fs::read_to_string(&declared_packages_file).with_context(|| {
+        format!(
+            "Failed to read declared-packages file: {}",
+            declared_packages_file.display()
+        )
+    })?;
+
+    // Parse YAML
+    let mut pkg_config: serde_yaml::Value = serde_yaml::from_str(&content).with_context(|| {
+        format!(
+            "Failed to parse declared-packages file: {}",
+            declared_packages_file.display()
+        )
+    })?;
+
+    // Remove package from packages array
+    let mut removed = false;
+    if let Some(packages) = pkg_config.get_mut("packages") {
+        if let Some(packages_array) = packages.as_sequence_mut() {
+            // Find and remove the package
+            if let Some(pos) = packages_array
+                .iter()
+                .position(|p| p.as_str() == Some(package))
+            {
+                packages_array.remove(pos);
+                removed = true;
+            }
+        }
+    }
+
+    if !removed {
+        println!(
+            "  {} Package {} not found in {}",
+            "→".blue(),
+            package,
+            declared_packages_file.display()
+        );
+        return Ok(());
+    }
+
+    // Write back to file
+    let updated_content =
+        serde_yaml::to_string(&pkg_config).context("Failed to serialize package config")?;
+    fs::write(&declared_packages_file, updated_content).with_context(|| {
+        format!(
+            "Failed to write declared-packages file: {}",
+            declared_packages_file.display()
+        )
+    })?;
+
+    println!(
+        "  {} Removed {} from {}",
+        "✓".green(),
+        package,
+        declared_packages_file.display()
+    );
+
+    Ok(())
 }

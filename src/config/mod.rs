@@ -920,18 +920,9 @@ pub fn validate_module(module: &ModuleStructure, module_name: &str) -> ModuleVal
 
             // Note: dotfiles/ directory is allowed - users can handle dotfiles in their post-install hooks
 
-            // Validate no duplicate packages across all package files
-            let mut seen = std::collections::HashSet::new();
-            for pkg_list in &dir.package_lists {
-                for pkg in &pkg_list.packages {
-                    let name = pkg.name();
-                    if !seen.insert(name) {
-                        result
-                            .errors
-                            .push(format!("Duplicate package across files: {}", name));
-                    }
-                }
-            }
+            // Note: We don't check for duplicate packages across files
+            // because the same package may legitimately appear in multiple modules
+            // (user may enable one module but not another)
 
             // Validate package files in manifest actually exist
             for specified_file in &dir.manifest.package_files {
