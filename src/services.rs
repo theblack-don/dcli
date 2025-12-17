@@ -328,9 +328,20 @@ impl ServiceManager {
     pub fn sync_services(
         enabled_services: &[String],
         disabled_services: &[String],
-        _previous_state: &ServicesState,
+        previous_state: &ServicesState,
     ) -> Result<ServicesSyncReport> {
         let mut report = ServicesSyncReport::new();
+
+        // Check if services configuration has changed
+        let enabled_changed = enabled_services != previous_state.enabled_services.as_slice();
+        let disabled_changed = disabled_services != previous_state.disabled_services.as_slice();
+
+        // Skip sync if nothing has changed
+        if !enabled_changed && !disabled_changed {
+            println!("{} Services already in sync", "✓".green());
+            debug!("Services configuration unchanged, skipping sync");
+            return Ok(report);
+        }
 
         println!("{}", "Syncing services...".bold());
 
