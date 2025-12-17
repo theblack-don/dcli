@@ -53,6 +53,14 @@ pub struct Config {
     /// Configuration backup settings
     #[serde(default)]
     pub config_backups: ConfigBackupsSettings,
+
+    /// System services configuration
+    #[serde(default)]
+    pub services: ServicesConfig,
+
+    /// Editor to use for config file editing (falls back to $EDITOR env var)
+    #[serde(default)]
+    pub editor: Option<String>,
 }
 
 fn default_snapper_config() -> String {
@@ -85,6 +93,18 @@ impl Config {
         for exclude in other.exclude {
             if !self.exclude.contains(&exclude) {
                 self.exclude.push(exclude);
+            }
+        }
+
+        // Merge services (deduplicate)
+        for service in other.services.enabled {
+            if !self.services.enabled.contains(&service) {
+                self.services.enabled.push(service);
+            }
+        }
+        for service in other.services.disabled {
+            if !self.services.disabled.contains(&service) {
+                self.services.disabled.push(service);
             }
         }
 
@@ -147,6 +167,27 @@ fn default_true() -> bool {
 
 fn default_max_backups() -> u32 {
     5
+}
+
+/// System services configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServicesConfig {
+    /// Services to enable (and start)
+    #[serde(default)]
+    pub enabled: Vec<String>,
+
+    /// Services to disable (and stop)
+    #[serde(default)]
+    pub disabled: Vec<String>,
+}
+
+impl Default for ServicesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: Vec::new(),
+            disabled: Vec::new(),
+        }
+    }
 }
 
 /// Package entry that can be either a simple string or an object with type specification
@@ -407,6 +448,7 @@ pub struct ConfigPaths {
     pub state_dir: PathBuf,
     pub state_file: PathBuf,
     pub hooks_state_file: PathBuf,
+    pub services_state_file: PathBuf,
     pub config_backups_dir: PathBuf,
 }
 
@@ -425,6 +467,7 @@ impl ConfigPaths {
         let state_dir = config_dir.join("state");
         let state_file = state_dir.join("installed.yaml");
         let hooks_state_file = state_dir.join("hooks-executed.yaml");
+        let services_state_file = state_dir.join("services-state.yaml");
         let config_backups_dir = state_dir.join("config-backups");
 
         Ok(Self {
@@ -434,6 +477,7 @@ impl ConfigPaths {
             state_dir,
             state_file,
             hooks_state_file,
+            services_state_file,
             config_backups_dir,
         })
     }
@@ -963,6 +1007,35 @@ pub fn save_state(paths: &ConfigPaths, state: &StateFile) -> Result<()> {
     let content = serde_yaml::to_string(state).context("Failed to serialize state")?;
 
     std::fs::write(&paths.state_file, content).context("Failed to write state file")
+}
+
+/// Resolve the editor to use for editing config files
+/// Resolution order: 1) config.editor, 2) $EDITOR env var, 3) fallback (nano or vim)
+pub fn resolve_editor(config: &Config) -> Result<String> {
+    // Priority 1: Config file setting
+    if let Some(ref editor) = config.editor {
+        return Ok(editor.clone());
+    }
+
+    // Priority 2: $EDITOR environment variable
+    if let Ok(editor) = std::env::var("EDITOR") {
+        if !editor.trim().is_empty() {
+            return Ok(editor);
+        }
+    }
+
+    // Priority 3: Fallback to commonly available editors
+    if which::which("nano").is_ok() {
+        return Ok("nano".to_string());
+    }
+
+    if which::which("vim").is_ok() {
+        return Ok("vim".to_string());
+    }
+
+    anyhow::bail!(
+        "No editor found. Please set 'editor' in your config.yaml or set the $EDITOR environment variable."
+    )
 }
 
 #[cfg(test)]

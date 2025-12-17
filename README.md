@@ -6,6 +6,7 @@ A declarative package management CLI tool for Arch Linux, inspired by NixOS. **B
 
 - **Interactive TUI Interface**: Beautiful fzf-powered interfaces for package search, module management, snapshots, and hooks
 - **Declarative Package Management**: Define your packages in YAML files and sync your system to match
+- **System Services Management**: Declaratively manage systemd services alongside packages (NEW!)
 - **Flexible Configuration Structure**: Choose between simple single-file or advanced multi-machine setups with imports
 - **Config Migration Tool**: Safely migrate from old structure to new clean layout with `dcli migrate`
 - **Flatpak Support**: Seamlessly manage flatpak applications alongside pacman packages
@@ -410,6 +411,55 @@ conflicts: []
 post_install_hook: ""
 ```
 
+#### System Services Management
+
+Declaratively manage systemd services alongside your packages.
+
+**Bootstrap from your current system:**
+```bash
+dcli merge --services           # Add currently enabled services to config
+dcli merge --services --dry-run # Preview services that would be added
+```
+
+Or manually add a `services` section to your config or host file:
+
+```yaml
+# In config.yaml or hosts/{hostname}.yaml
+services:
+  enabled:
+    - bluetooth      # Enable and start Bluetooth
+    - sshd           # Enable and start SSH daemon
+    - docker         # Enable and start Docker
+
+  disabled:
+    - cups           # Disable and stop printing service
+    - NetworkManager-wait-online  # Disable wait-online service
+```
+
+When you run `dcli sync`, services will be automatically:
+- **Enabled** and **started** if in the `enabled` list
+- **Stopped** and **disabled** if in the `disabled` list
+
+**Example output:**
+```bash
+$ dcli sync
+
+Syncing services...
+  ✓ Enabled sshd
+  ✓ Started sshd
+  ✓ Stopped cups
+  ✓ Disabled cups
+
+Services enabled: 1
+Services disabled: 1
+```
+
+Services state is tracked in `~/.config/arch-config/state/services-state.yaml` and is automatically included in configuration backups.
+
+**Note:** The `merge --services` command automatically filters out system-critical services (systemd, dbus, getty, display managers, etc.) to ensure you only manage user-space services.
+
+**See [SERVICES.md](SERVICES.md) for detailed documentation.**
+
 #### Enable/Disable Modules
 
 ```bash
@@ -456,6 +506,8 @@ dcli sync --no-backup           # Skip Timeshift backup
 dcli sync --no-hooks            # Skip post-install hooks for enabled modules
 dcli merge                      # Add unmanaged installed packages to system-packages.yaml
 dcli merge --dry-run            # Preview packages that would be added
+dcli merge --services           # Add currently enabled services to host config
+dcli merge --services --dry-run # Preview services that would be added
 ```
 
 #### Check Status
@@ -464,28 +516,43 @@ dcli merge --dry-run            # Preview packages that would be added
 dcli status                     # Show configuration and sync status
 ```
 
-#### Merge Unmanaged Packages
+#### Merge Unmanaged Packages and Services
 
-The `merge` command helps you capture manually installed packages into a safe, separate file:
+The `merge` command helps you bootstrap your configuration from your current system:
 
+**Packages:**
 ```bash
 dcli merge                      # Add unmanaged packages to system-packages.yaml
 dcli merge --dry-run            # Preview what would be added
 ```
 
-**What it does:**
+**Services:**
+```bash
+dcli merge --services           # Add enabled services to host config
+dcli merge --services --dry-run # Preview services that would be added
+```
+
+**What it does (packages):**
 - Scans for explicitly installed packages (not dependencies)
 - Excludes packages already in your config
 - Creates/updates `system-packages.yaml` in arch-config root
 - File is automatically loaded during `dcli sync`
 - Packages are sorted alphabetically
 
+**What it does (services):**
+- Scans all enabled services on your system
+- Filters out system-critical services (systemd, dbus, getty, display managers)
+- Excludes services already in your config
+- Adds services to your host configuration file
+- Services are sorted alphabetically
+
 **Safety Features:**
 - Only captures explicit installs (uses `pacman -Qeq`)
+- Filters system-critical services automatically
 - Never includes dependencies
-- Separate from your declarative config
+- Separate from your declarative config (packages)
 - Clear warning about system responsibility
-- Git-ignored by default
+- Git-ignored by default (system-packages.yaml)
 
 **Example:**
 ```

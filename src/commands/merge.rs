@@ -4,10 +4,19 @@ use std::collections::HashSet;
 use std::io::{self, Write};
 use std::process::Command;
 
-use crate::config::{load_config, ConfigPaths};
+use crate::config::{load_config, Config, ConfigPaths};
 use crate::package::PackageManager;
+use crate::services::ServiceManager;
 
-pub fn run(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
+pub fn run(paths: &ConfigPaths, dry_run: bool, services: bool) -> Result<()> {
+    if services {
+        run_services_merge(paths, dry_run)
+    } else {
+        run_packages_merge(paths, dry_run)
+    }
+}
+
+fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     println!("{} Loading configuration...", "→".blue());
 
     let config = load_config(paths)?;
@@ -200,3 +209,269 @@ pub fn run(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
 
     Ok(())
 }
+
+fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
+    println!("{} Loading configuration...", "→".blue());
+
+    let config = load_config(paths)?;
+
+    // Get the host configuration file path
+    let host_file = paths.hosts_dir().join(format!("{}.yaml", config.host));
+
+    println!("{} Scanning enabled services...", "→".blue());
+
+    // Get all currently enabled services
+    let all_enabled = ServiceManager::get_all_enabled_services()
+        .context("Failed to get enabled services")?;
+
+    println!(
+        "{} Found {} enabled services on system",
+        "→".blue(),
+        all_enabled.len().to_string().green()
+    );
+
+    // Filter out system-critical services we should NOT manage
+    let system_services = get_system_critical_services();
+    let manageable_services: Vec<String> = all_enabled
+        .iter()
+        .filter(|s| !system_services.contains(&s.as_str()))
+        .cloned()
+        .collect();
+
+    println!(
+        "{} {} manageable services (after filtering system-critical)",
+        "→".blue(),
+        manageable_services.len().to_string().green()
+    );
+
+    // Get services already declared in config
+    let declared_enabled: HashSet<String> = config.services.enabled.iter().cloned().collect();
+    let declared_disabled: HashSet<String> = config.services.disabled.iter().cloned().collect();
+
+    println!(
+        "{} Found {} services declared in config ({} enabled, {} disabled)",
+        "→".blue(),
+        (declared_enabled.len() + declared_disabled.len())
+            .to_string()
+            .green(),
+        declared_enabled.len(),
+        declared_disabled.len()
+    );
+
+    // Find unmanaged services (enabled but not in config)
+    let unmanaged: Vec<String> = manageable_services
+        .iter()
+        .filter(|s| !declared_enabled.contains(*s) && !declared_disabled.contains(*s))
+        .cloned()
+        .collect();
+
+    if unmanaged.is_empty() {
+        println!();
+        println!(
+            "{} All enabled services are already managed by dcli or are system-critical",
+            "✓".green()
+        );
+        return Ok(());
+    }
+
+    println!(
+        "{} Found {} unmanaged services",
+        "→".blue(),
+        unmanaged.len().to_string().yellow()
+    );
+    println!();
+
+    // Display unmanaged services
+    println!("{}", "=== Unmanaged Services ===".blue().bold());
+    println!();
+    println!(
+        "{}",
+        "These services are currently enabled but not in your dcli config:".dimmed()
+    );
+    println!();
+    for svc in &unmanaged {
+        println!("  • {}", svc);
+    }
+    println!();
+
+    // Dry run mode
+    if dry_run {
+        println!("{}", "[DRY RUN - No changes will be made]".yellow());
+        println!();
+        println!("These {} services would be added to:", unmanaged.len());
+        println!("  {}", host_file.display().to_string().cyan());
+        println!();
+        println!("{}", "What will happen:".bold());
+        println!("  • Services will be added to 'services.enabled' section");
+        println!("  • Your host configuration will be updated");
+        println!("  • Run 'dcli sync' to keep them enabled");
+        return Ok(());
+    }
+
+    // Safety warning
+    println!("{}", "⚠️  Important Information".yellow().bold());
+    println!();
+    println!("This command captures services that are currently enabled. However:");
+    println!("  • Review the list carefully before proceeding");
+    println!("  • Some services may be important for your workflow");
+    println!("  • System-critical services are automatically filtered out");
+    println!("  • You can remove services from config later if needed");
+    println!();
+    println!(
+        "{}",
+        "The dcli author is not responsible for any system issues.".dimmed()
+    );
+    println!(
+        "{}",
+        "Always maintain backups and test changes carefully.".dimmed()
+    );
+    println!();
+
+    // Confirm before modifying
+    println!("{}", "What will happen:".bold());
+    println!(
+        "  • Update: {}",
+        host_file.display().to_string().cyan()
+    );
+    println!("  • Add {} services to 'services.enabled'", unmanaged.len());
+    println!("  • File will be loaded during sync");
+    println!();
+    print!("Proceed? [y/N] ");
+    io::stdout().flush()?;
+
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+
+    if input.trim().to_lowercase() != "y" {
+        println!("{}", "Cancelled".yellow());
+        return Ok(());
+    }
+
+    // Load or create host configuration
+    let mut host_config = if host_file.exists() {
+        let content = std::fs::read_to_string(&host_file)
+            .context(format!("Failed to read host file: {:?}", host_file))?;
+        serde_yaml::from_str::<Config>(&content)
+            .context("Failed to parse host configuration")?
+    } else {
+        Config {
+            host: config.host.clone(),
+            description: format!("Configuration for {}", config.host),
+            import: Vec::new(),
+            enabled_modules: Vec::new(),
+            packages: Vec::new(),
+            exclude: Vec::new(),
+            additional_packages: Vec::new(),
+            backup_tool: None,
+            snapper_config: "root".to_string(),
+            flatpak_scope: crate::config::FlatpakScope::User,
+            auto_prune: false,
+            config_backups: crate::config::ConfigBackupsSettings::default(),
+            services: crate::config::ServicesConfig::default(),
+            editor: None,
+        }
+    };
+
+    // Get existing enabled services
+    let existing_enabled: HashSet<String> = host_config.services.enabled.iter().cloned().collect();
+
+    // Add unmanaged services
+    let mut added_count = 0;
+    for svc in &unmanaged {
+        if !existing_enabled.contains(svc) {
+            host_config.services.enabled.push(svc.clone());
+            added_count += 1;
+        }
+    }
+
+    // Sort services alphabetically for easier reading
+    host_config.services.enabled.sort();
+    host_config.services.disabled.sort();
+
+    // Create hosts directory if it doesn't exist
+    if let Some(parent) = host_file.parent() {
+        std::fs::create_dir_all(parent)
+            .context(format!("Failed to create hosts directory: {:?}", parent))?;
+    }
+
+    // Save updated host configuration
+    let yaml = serde_yaml::to_string(&host_config)
+        .context("Failed to serialize host configuration")?;
+    std::fs::write(&host_file, yaml)
+        .context(format!("Failed to write host file: {:?}", host_file))?;
+
+    println!();
+    println!(
+        "{} Added {} services to host configuration",
+        "✓".green(),
+        added_count.to_string().green()
+    );
+    println!();
+    println!("{}", "What's next:".bold());
+    println!("  • These services are now managed by dcli");
+    println!("  • File: {}", host_file.display());
+    println!("  • Services will remain enabled during 'dcli sync'");
+    println!("  • You can move services to modules later for better organization");
+
+    Ok(())
+}
+
+/// Get list of system-critical services that should NOT be managed by dcli
+/// These are essential services that should always be left alone
+fn get_system_critical_services() -> HashSet<&'static str> {
+    HashSet::from([
+        // Core system services
+        "dbus",
+        "dbus-broker",
+        "systemd-journald",
+        "systemd-logind",
+        "systemd-udevd",
+        "systemd-resolved",
+        "systemd-timesyncd",
+        "systemd-networkd",
+        "systemd-boot-system-token",
+        "systemd-tmpfiles-setup",
+        "systemd-tmpfiles-clean",
+        "systemd-update-utmp",
+        "systemd-user-sessions",
+        "systemd-vconsole-setup",
+        "systemd-sysctl",
+        "systemd-modules-load",
+        "systemd-random-seed",
+        "systemd-remount-fs",
+        "systemd-binfmt",
+        "systemd-firstboot",
+        "systemd-fsck-root",
+        "systemd-hwdb-update",
+        "systemd-journal-catalog-update",
+        "systemd-journal-flush",
+        "systemd-machine-id-commit",
+        "systemd-quotacheck",
+        "systemd-repart",
+        "systemd-sysusers",
+        "systemd-update-done",
+        // Security services
+        "polkit",
+        "rtkit-daemon",
+        // Display and graphics
+        "getty@tty1",
+        "getty@tty2",
+        "getty@tty3",
+        "getty@tty4",
+        "getty@tty5",
+        "getty@tty6",
+        "display-manager",
+        "gdm",
+        "sddm",
+        "lightdm",
+        // Essential boot services
+        "multi-user.target",
+        "graphical.target",
+        "basic.target",
+        "sysinit.target",
+        // Kernel/firmware
+        "kmod-static-nodes",
+        "systemd-update-utmp-runlevel",
+    ])
+}
+

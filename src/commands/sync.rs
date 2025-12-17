@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use crate::config::{load_config, ConfigPaths, FlatpakScope, PackageType};
+use crate::config::{load_config, Config, ConfigPaths, FlatpakScope, PackageType};
 use crate::package::{Package, PackageManager};
+use crate::services::{load_services_state, save_services_state, create_updated_state, ServiceManager};
 
 #[derive(Serialize)]
 struct SyncOutput {
@@ -320,6 +321,11 @@ pub fn run(
     // Prune old dotfiles if needed
     if should_prune {
         crate::dotfiles::prune_dotfiles(paths, &config, json)?;
+    }
+
+    // Sync system services
+    if !dry_run {
+        sync_services(paths, &config, json)?;
     }
 
     // Run post-install hooks
@@ -1354,4 +1360,50 @@ fn run_preflight_validation(paths: &ConfigPaths, json: bool) -> Result<usize> {
     }
 
     Ok(total_errors)
+}
+
+/// Sync system services based on configuration
+fn sync_services(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()> {
+    // Skip if no services are configured
+    if config.services.enabled.is_empty() && config.services.disabled.is_empty() {
+        return Ok(());
+    }
+
+    if !json {
+        println!();
+    }
+
+    // Load previous service state
+    let previous_state = load_services_state(&paths.services_state_file)
+        .context("Failed to load previous services state")?;
+
+    // Sync services
+    let report = ServiceManager::sync_services(
+        &config.services.enabled,
+        &config.services.disabled,
+        &previous_state,
+    )
+    .context("Failed to sync services")?;
+
+    // Update state file with new service configuration
+    let new_state = create_updated_state(
+        &config.services.enabled,
+        &config.services.disabled,
+    );
+
+    save_services_state(&paths.services_state_file, &new_state)
+        .context("Failed to save services state")?;
+
+    // Check for errors
+    if report.has_errors() {
+        if !json {
+            eprintln!();
+            eprintln!(
+                "{}: Some service operations failed. Check the output above for details.",
+                "Warning".yellow()
+            );
+        }
+    }
+
+    Ok(())
 }

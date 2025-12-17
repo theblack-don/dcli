@@ -4,6 +4,7 @@ mod dotfiles;
 mod module;
 mod package;
 mod progress;
+mod services;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -91,6 +92,10 @@ enum Commands {
         /// Preview packages that would be added
         #[arg(short, long)]
         dry_run: bool,
+
+        /// Merge currently enabled services instead of packages
+        #[arg(long)]
+        services: bool,
     },
 
     /// Migrate from old structure (packages/) to new structure (hosts/, modules/)
@@ -151,6 +156,9 @@ enum Commands {
 
     /// Search for packages with interactive TUI
     Search,
+
+    /// Edit configuration files with interactive TUI selector
+    Edit,
 }
 
 #[derive(Subcommand)]
@@ -283,8 +291,8 @@ fn main() -> Result<()> {
         Commands::Update { no_backup } => {
             commands::update::run(&paths, no_backup)?;
         }
-        Commands::Merge { dry_run } => {
-            commands::merge::run(&paths, dry_run)?;
+        Commands::Merge { dry_run, services } => {
+            commands::merge::run(&paths, dry_run, services)?;
         }
         Commands::Migrate { dry_run } => {
             commands::migrate::run(&paths, dry_run)?;
@@ -373,6 +381,9 @@ fn main() -> Result<()> {
         }
         Commands::Search => {
             commands::search::run(&paths)?;
+        }
+        Commands::Edit => {
+            commands::edit::run(&paths)?;
         }
     }
 
