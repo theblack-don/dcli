@@ -2,11 +2,12 @@ use anyhow::{Context, Result};
 use colored::*;
 use std::process::Command;
 
-use crate::config::ConfigPaths;
+use crate::config::{load_config, resolve_aur_helper, ConfigPaths};
 
-pub fn run(_paths: &ConfigPaths, no_backup: bool) -> Result<()> {
-    // Detect AUR helper
-    let aur_helper = detect_aur_helper()?;
+pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
+    // Load config and resolve AUR helper
+    let config = load_config(paths)?;
+    let aur_helper = resolve_aur_helper(&config)?;
 
     println!();
     println!("{}", "=== System Update ===".blue().bold());
@@ -68,32 +69,6 @@ pub fn run(_paths: &ConfigPaths, no_backup: bool) -> Result<()> {
     }
 
     Ok(())
-}
-
-fn detect_aur_helper() -> Result<String> {
-    // Check for paru first (preferred)
-    if Command::new("which")
-        .arg("paru")
-        .output()
-        .ok()
-        .and_then(|o| if o.status.success() { Some(()) } else { None })
-        .is_some()
-    {
-        return Ok("paru".to_string());
-    }
-
-    // Fall back to yay
-    if Command::new("which")
-        .arg("yay")
-        .output()
-        .ok()
-        .and_then(|o| if o.status.success() { Some(()) } else { None })
-        .is_some()
-    {
-        return Ok("yay".to_string());
-    }
-
-    anyhow::bail!("No AUR helper found (paru or yay required)")
 }
 
 fn create_backup() -> Result<()> {

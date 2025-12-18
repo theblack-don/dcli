@@ -1,27 +1,27 @@
 use anyhow::{Context, Result};
 use colored::*;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
-use crate::config::ConfigPaths;
+use crate::config::{load_config, resolve_aur_helper, ConfigPaths};
 
 /// Run interactive package search with fzf and install selected packages
-pub fn run(_paths: &ConfigPaths) -> Result<()> {
+pub fn run(paths: &ConfigPaths) -> Result<()> {
     // Check if fzf is installed
     if which::which("fzf").is_err() {
         anyhow::bail!("fzf is not installed. Please install fzf to use the search command.");
     }
 
-    // Check for paru
-    if which::which("paru").is_err() {
-        anyhow::bail!("paru is not installed. Please install paru to use the search command.");
-    }
+    // Load config and resolve AUR helper
+    let config = load_config(paths)?;
+    let aur_helper = resolve_aur_helper(&config)?;
 
-    // Run: paru -Slq | fzf --multi --preview 'paru -Si {1}'
+    // Run: {aur_helper} -Slq | fzf --multi --preview '{aur_helper} -Si {1}'
     // Use sh -c to run as a proper shell pipeline so fzf gets terminal control
-    let fzf_cmd = "paru -Slq --color=never 2>/dev/null | fzf \
+    let fzf_cmd = format!(
+        "{} -Slq --color=never 2>/dev/null | fzf \
         --multi \
         --ansi \
-        --preview 'paru -Si {1} --color=never' \
+        --preview '{} -Si {{1}} --color=never' \
         --preview-window=right:60%:wrap \
         --header='→ Interactive package search\nℹ Use TAB to select multiple packages, ENTER to install' \
         --prompt='Search packages > ' \
@@ -29,7 +29,9 @@ pub fn run(_paths: &ConfigPaths) -> Result<()> {
         --border=rounded \
         --border-label=' dcli search ' \
         --border-label-pos=2 \
-        --color=border:blue,label:cyan";
+        --color=border:blue,label:cyan",
+        aur_helper, aur_helper
+    );
 
     let output = Command::new("sh")
         .arg("-c")

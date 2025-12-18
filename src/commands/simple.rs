@@ -7,12 +7,16 @@ use std::process::Command;
 use crate::config::{load_config, ConfigPaths};
 use crate::package::PackageManager;
 
-/// Install a package using pacman and add to host config
+/// Install a package using the configured AUR helper and add to host config
 pub fn install(package: &str, paths: &ConfigPaths) -> Result<()> {
     println!("{} Installing package: {}", "→".blue(), package.green());
 
-    let status = Command::new("sudo")
-        .args(["pacman", "-S", package])
+    // Load config and resolve AUR helper
+    let config = load_config(paths)?;
+    let aur_helper = crate::config::resolve_aur_helper(&config)?;
+
+    let status = Command::new(&aur_helper)
+        .args(["-S", package])
         .status()?;
 
     if status.success() {
@@ -122,12 +126,16 @@ packages: []
     Ok(())
 }
 
-/// Remove a package using pacman and remove from host config
+/// Remove a package using the configured AUR helper and remove from host config
 pub fn remove(package: &str, paths: &ConfigPaths) -> Result<()> {
     println!("{} Removing package: {}", "→".blue(), package.yellow());
 
-    let status = Command::new("sudo")
-        .args(["pacman", "-R", package])
+    // Load config and resolve AUR helper
+    let config = load_config(paths)?;
+    let aur_helper = crate::config::resolve_aur_helper(&config)?;
+
+    let status = Command::new(&aur_helper)
+        .args(["-R", package])
         .status()?;
 
     if status.success() {

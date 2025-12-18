@@ -56,7 +56,7 @@ All TUI interfaces feature:
   - Or install manually: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
 
 **Optional (recommended):**
-- `paru` or `yay` - AUR helper for AUR package support
+- `paru` or `yay` - AUR helper for AUR package support (configurable via `aur_helper` setting)
 - `timeshift` or `snapper` - For backup/snapshot functionality
 
 **Note:** Unlike the Bash version, the Rust version has **no runtime dependencies**. No need for `go-yq`, `inetutils`, or any other tools - it's a self-contained binary!
@@ -237,6 +237,9 @@ exclude:
 flatpak_scope: user
 auto_prune: false
 backup_tool: timeshift
+
+# AUR helper (auto-detects paru or yay if not specified)
+aur_helper: paru  # Options: paru, yay, or any compatible AUR helper
 ```
 
 ### Config Import Feature
@@ -259,6 +262,70 @@ This allows you to:
 - Avoid duplication across hosts
 - Organize complex configurations
 - Import multiple files recursively
+
+### AUR Helper Configuration
+
+dcli supports declarative AUR helper configuration, allowing you to specify which AUR helper to use for package management.
+
+**Supported AUR Helpers:**
+- `paru` (recommended)
+- `yay`
+- Any compatible AUR helper that supports pacman-like syntax
+
+**Configuration:**
+
+Add the `aur_helper` field to your host configuration file:
+
+```yaml
+# hosts/laptop.yaml
+host: laptop
+
+# Specify which AUR helper to use
+aur_helper: paru  # or 'yay'
+
+# ... rest of your configuration
+```
+
+**Auto-Detection:**
+
+If you don't specify an `aur_helper`, dcli will automatically detect which AUR helper is installed:
+1. First checks for `paru`
+2. Falls back to `yay` if paru is not found
+3. Returns an error if neither is installed
+
+**Changing Your AUR Helper:**
+
+To switch from one AUR helper to another:
+
+1. Install the new AUR helper (if not already installed):
+   ```bash
+   # To switch to paru
+   sudo pacman -S paru
+
+   # To switch to yay
+   sudo pacman -S yay
+   ```
+
+2. Update your host configuration:
+   ```bash
+   dcli edit  # Opens your host config in your editor
+   ```
+
+3. Add or modify the `aur_helper` line:
+   ```yaml
+   aur_helper: paru  # Change to your preferred helper
+   ```
+
+4. Save and close the file. The new AUR helper will be used immediately for all package operations.
+
+**Which commands use the AUR helper?**
+
+All package management commands respect the `aur_helper` configuration:
+- `dcli sync` - Installs/updates packages
+- `dcli install <package>` - Installs packages (including AUR packages)
+- `dcli remove <package>` - Removes packages
+- `dcli update` - System updates
+- `dcli search` - Interactive package search
 
 ### Old Structure (Still Supported)
 
@@ -328,7 +395,7 @@ dcli search
 4. Press ENTER to install all selected packages
 5. Each package is added to your host configuration automatically
 
-**Requirements:** `fzf` and `paru` must be installed
+**Requirements:** `fzf` and an AUR helper (`paru` or `yay`) must be installed
 
 ### Finding Packages in Your Config
 

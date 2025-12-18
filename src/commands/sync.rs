@@ -363,19 +363,22 @@ pub fn run(
 }
 
 fn execute_sync(
-    _paths: &ConfigPaths,
+    paths: &ConfigPaths,
     to_install: &[String],
     to_remove: &[String],
     flatpak_to_install: &[String],
     flatpak_to_remove: &[String],
     json: bool,
 ) -> Result<()> {
+    // Load config and resolve AUR helper
+    let config = load_config(paths)?;
+    let aur_helper = crate::config::resolve_aur_helper(&config)?;
+
     // Install packages
     if !to_install.is_empty() {
         if !json {
             println!();
 
-            let aur_helper = find_aur_helper()?;
             let mut install_args = vec!["-S"];
             let package_refs: Vec<&str> = to_install.iter().map(|s| s.as_str()).collect();
             install_args.extend(package_refs);
@@ -385,7 +388,6 @@ fn execute_sync(
             println!();
             println!("{}", "✓ Packages synced successfully".green());
         } else {
-            let aur_helper = find_aur_helper()?;
             let mut install_args = vec!["--noconfirm", "-S"];
             let package_refs: Vec<&str> = to_install.iter().map(|s| s.as_str()).collect();
             install_args.extend(package_refs);
@@ -855,16 +857,6 @@ fn run_post_install_hooks(
 }
 
 // Helper functions
-
-fn find_aur_helper() -> Result<String> {
-    if which::which("paru").is_ok() {
-        Ok("paru".to_string())
-    } else if which::which("yay").is_ok() {
-        Ok("yay".to_string())
-    } else {
-        anyhow::bail!("No AUR helper found (paru or yay required)")
-    }
-}
 
 fn execute_command(program: &str, args: &[&str], json: bool, suppress_output: bool) -> Result<()> {
     let mut cmd = std::process::Command::new(program);

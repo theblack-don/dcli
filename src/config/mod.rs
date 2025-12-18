@@ -61,6 +61,10 @@ pub struct Config {
     /// Editor to use for config file editing (falls back to $EDITOR env var)
     #[serde(default)]
     pub editor: Option<String>,
+
+    /// AUR helper to use for package management (paru, yay, etc.)
+    #[serde(default)]
+    pub aur_helper: Option<String>,
 }
 
 fn default_snapper_config() -> String {
@@ -1035,6 +1039,36 @@ pub fn resolve_editor(config: &Config) -> Result<String> {
 
     anyhow::bail!(
         "No editor found. Please set 'editor' in your config.yaml or set the $EDITOR environment variable."
+    )
+}
+
+/// Resolve the AUR helper to use for package management
+/// Resolution order: 1) config.aur_helper, 2) auto-detect (paru, then yay)
+pub fn resolve_aur_helper(config: &Config) -> Result<String> {
+    // Priority 1: Config file setting
+    if let Some(ref aur_helper) = config.aur_helper {
+        // Validate the configured helper exists
+        if which::which(aur_helper).is_ok() {
+            return Ok(aur_helper.clone());
+        } else {
+            anyhow::bail!(
+                "Configured AUR helper '{}' not found in PATH. Please install it or update your config.",
+                aur_helper
+            );
+        }
+    }
+
+    // Priority 2: Auto-detect (prefer paru, then yay)
+    if which::which("paru").is_ok() {
+        return Ok("paru".to_string());
+    }
+
+    if which::which("yay").is_ok() {
+        return Ok("yay".to_string());
+    }
+
+    anyhow::bail!(
+        "No AUR helper found. Please install paru or yay, or set 'aur_helper' in your config.yaml."
     )
 }
 

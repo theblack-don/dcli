@@ -369,6 +369,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             config_backups: crate::config::ConfigBackupsSettings::default(),
             services: crate::config::ServicesConfig::default(),
             editor: None,
+            aur_helper: None,
         }
     };
 

@@ -209,6 +209,9 @@ config_backups:
 flatpak_scope: user
 auto_prune: false
 backup_tool: {}
+
+# AUR helper to use (auto-detects paru or yay if not specified)
+# aur_helper: paru   # Options: paru, yay, or any AUR helper
 "#,
             hostname, machine_desc, hostname, machine_desc, backup_tool
         );

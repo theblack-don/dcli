@@ -482,17 +482,18 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             );
         }
 
-        let aur_helper = detect_aur_helper();
-        if aur_helper.is_none() {
-            warnings += 1;
-            if !json {
-                println!(
-                    "  {} No AUR helper (paru/yay) found - skipping package validation",
-                    "⚠".yellow()
-                );
-                println!("      Install paru or yay to enable package existence checking");
-            }
-        } else if let Ok(config) = load_config(paths) {
+        if let Ok(config) = load_config(paths) {
+            let aur_helper = crate::config::resolve_aur_helper(&config).ok();
+            if aur_helper.is_none() {
+                warnings += 1;
+                if !json {
+                    println!(
+                        "  {} No AUR helper (paru/yay) found - skipping package validation",
+                        "⚠".yellow()
+                    );
+                    println!("      Install paru or yay to enable package existence checking");
+                }
+            } else {
             let pkg_manager = PackageManager::new(paths.clone());
             if let Ok(declared) = pkg_manager.get_declared_packages(&config) {
                 let pacman_packages: Vec<_> = declared
@@ -514,7 +515,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                         );
                     }
 
-                    let invalid = check_packages_batch(&pacman_packages)?;
+                    let invalid = check_packages_batch(&pacman_packages, aur_helper.as_deref())?;
 
                     if invalid.is_empty() {
                         if !json {
@@ -553,6 +554,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -599,31 +601,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     Ok(())
 }
 
-fn detect_aur_helper() -> Option<String> {
-    if Command::new("which")
-        .arg("paru")
-        .output()
-        .ok()
-        .and_then(|o| if o.status.success() { Some(()) } else { None })
-        .is_some()
-    {
-        return Some("paru".to_string());
-    }
-
-    if Command::new("which")
-        .arg("yay")
-        .output()
-        .ok()
-        .and_then(|o| if o.status.success() { Some(()) } else { None })
-        .is_some()
-    {
-        return Some("yay".to_string());
-    }
-
-    None
-}
-
-fn check_packages_batch(packages: &[&str]) -> Result<Vec<String>> {
+fn check_packages_batch(packages: &[&str], aur_helper: Option<&str>) -> Result<Vec<String>> {
     let mut invalid = Vec::new();
 
     for &pkg in packages {
@@ -638,10 +616,9 @@ fn check_packages_batch(packages: &[&str]) -> Result<Vec<String>> {
         }
 
         // Check AUR with timeout
-        let aur_helper = detect_aur_helper();
         if let Some(helper) = aur_helper {
             let status = Command::new("timeout")
-                .args(["5", &helper, "-Si", pkg])
+                .args(["5", helper, "-Si", pkg])
                 .output();
 
             if let Ok(output) = status {
