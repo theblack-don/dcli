@@ -25,6 +25,7 @@ impl ServiceState {
         matches!(self, ServiceState::Enabled)
     }
 
+    #[allow(dead_code)]
     pub fn is_disabled(&self) -> bool {
         matches!(self, ServiceState::Disabled)
     }
@@ -41,14 +42,6 @@ pub enum ServiceActiveState {
     Failed,
     /// Service state is unknown
     Unknown,
-}
-
-/// Information about a service's current state
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ServiceInfo {
-    pub name: String,
-    pub enabled_state: ServiceState,
-    pub active_state: ServiceActiveState,
 }
 
 /// State tracking for services (persisted to services-state.yaml)
@@ -114,8 +107,6 @@ impl ServicesSyncReport {
 #[derive(Debug, Clone)]
 pub struct ServiceError {
     pub service_name: String,
-    pub operation: String,
-    pub error: String,
 }
 
 /// Service manager for systemd operations
@@ -164,15 +155,6 @@ impl ServiceManager {
 
         debug!("Service {} active state: {:?}", service, state);
         Ok(state)
-    }
-
-    /// Get full information about a service
-    pub fn get_service_info(service: &str) -> Result<ServiceInfo> {
-        Ok(ServiceInfo {
-            name: service.to_string(),
-            enabled_state: Self::get_service_state(service)?,
-            active_state: Self::get_active_state(service)?,
-        })
     }
 
     /// Check if a service exists on the system
@@ -347,11 +329,9 @@ impl ServiceManager {
 
         // Validate all service names first
         for service in enabled_services.iter().chain(disabled_services.iter()) {
-            if let Err(e) = Self::validate_service_name(service) {
+            if let Err(_e) = Self::validate_service_name(service) {
                 report.errors.push(ServiceError {
                     service_name: service.clone(),
-                    operation: "validate".to_string(),
-                    error: e.to_string(),
                 });
             }
         }
@@ -362,8 +342,6 @@ impl ServiceManager {
                 warn!("Service {} is in both enabled and disabled lists, skipping", service);
                 report.errors.push(ServiceError {
                     service_name: service.clone(),
-                    operation: "validate".to_string(),
-                    error: "Service is in both enabled and disabled lists".to_string(),
                 });
             }
         }
@@ -380,8 +358,6 @@ impl ServiceManager {
                 warn!("Service {} does not exist on system, skipping", service);
                 report.errors.push(ServiceError {
                     service_name: service.clone(),
-                    operation: "check_exists".to_string(),
-                    error: "Service does not exist on system".to_string(),
                 });
                 continue;
             }
@@ -389,11 +365,9 @@ impl ServiceManager {
             // Get current state
             let current_state = match Self::get_service_state(service) {
                 Ok(state) => state,
-                Err(e) => {
+                Err(_e) => {
                     report.errors.push(ServiceError {
                         service_name: service.clone(),
-                        operation: "get_state".to_string(),
-                        error: e.to_string(),
                     });
                     continue;
                 }
@@ -410,8 +384,6 @@ impl ServiceManager {
                         eprintln!("  {} {}: {}", "✗".red(), format!("Failed to enable {}", service).red(), e);
                         report.errors.push(ServiceError {
                             service_name: service.clone(),
-                            operation: "enable".to_string(),
-                            error: e.to_string(),
                         });
                         continue;
                     }
@@ -421,11 +393,9 @@ impl ServiceManager {
             // Start if not already active
             let active_state = match Self::get_active_state(service) {
                 Ok(state) => state,
-                Err(e) => {
+                Err(_e) => {
                     report.errors.push(ServiceError {
                         service_name: service.clone(),
-                        operation: "get_active_state".to_string(),
-                        error: e.to_string(),
                     });
                     continue;
                 }
@@ -441,8 +411,6 @@ impl ServiceManager {
                         eprintln!("  {} {}: {}", "✗".red(), format!("Failed to start {}", service).red(), e);
                         report.errors.push(ServiceError {
                             service_name: service.clone(),
-                            operation: "start".to_string(),
-                            error: e.to_string(),
                         });
                     }
                 }
@@ -461,8 +429,6 @@ impl ServiceManager {
                 warn!("Service {} does not exist on system, skipping", service);
                 report.errors.push(ServiceError {
                     service_name: service.clone(),
-                    operation: "check_exists".to_string(),
-                    error: "Service does not exist on system".to_string(),
                 });
                 continue;
             }
@@ -470,11 +436,9 @@ impl ServiceManager {
             // Get current state
             let current_state = match Self::get_service_state(service) {
                 Ok(state) => state,
-                Err(e) => {
+                Err(_e) => {
                     report.errors.push(ServiceError {
                         service_name: service.clone(),
-                        operation: "get_state".to_string(),
-                        error: e.to_string(),
                     });
                     continue;
                 }
@@ -483,11 +447,9 @@ impl ServiceManager {
             // Stop if currently active
             let active_state = match Self::get_active_state(service) {
                 Ok(state) => state,
-                Err(e) => {
+                Err(_e) => {
                     report.errors.push(ServiceError {
                         service_name: service.clone(),
-                        operation: "get_active_state".to_string(),
-                        error: e.to_string(),
                     });
                     continue;
                 }
@@ -503,8 +465,6 @@ impl ServiceManager {
                         eprintln!("  {} {}: {}", "✗".red(), format!("Failed to stop {}", service).red(), e);
                         report.errors.push(ServiceError {
                             service_name: service.clone(),
-                            operation: "stop".to_string(),
-                            error: e.to_string(),
                         });
                         continue;
                     }
@@ -522,8 +482,6 @@ impl ServiceManager {
                         eprintln!("  {} {}: {}", "✗".red(), format!("Failed to disable {}", service).red(), e);
                         report.errors.push(ServiceError {
                             service_name: service.clone(),
-                            operation: "disable".to_string(),
-                            error: e.to_string(),
                         });
                     }
                 }
