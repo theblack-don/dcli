@@ -223,7 +223,7 @@ module-name/
     ├── fastfetch/
 ```
 
-Dotfiles will be symlinked or copied to the user's home directory during sync.
+Dotfiles will be symlinked or copied to the user's home/$USER/.config/ directory during sync.
 
 ## Complete Example: Development Module
 
