@@ -210,19 +210,17 @@ Do you want to disable 'window-managers/i3'? (y/n)
 
 ## Dotfiles Support
 
-**Status**: Directory detected but not yet fully implemented
-
-### Planned Features
+### Features
 
 ```
 module-name/
 ├── module.yaml
 ├── packages.yaml
 └── dotfiles/
-    ├── .config/
-    │   └── app/
-    │       └── config.toml
-    └── .bashrc
+    ├── hypr/
+    ├── kitty/
+    ├── fish/
+    ├── fastfetch/
 ```
 
 Dotfiles will be symlinked or copied to the user's home directory during sync.
