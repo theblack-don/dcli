@@ -25,6 +25,9 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         .config_dir
         .join(format!("system-packages-{}.yaml", config.host));
 
+    // Initialize package manager
+    let pkg_manager = PackageManager::new(paths.clone());
+
     println!("{} Scanning installed packages...", "→".blue());
 
     // Get explicitly installed packages (not dependencies)
@@ -46,69 +49,118 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         installed_packages.len().to_string().green()
     );
 
+    // Get installed flatpaks
+    let flatpak_scope = match config.flatpak_scope {
+        crate::config::FlatpakScope::User => "--user",
+        crate::config::FlatpakScope::System => "--system",
+    };
+    let installed_flatpaks = pkg_manager.get_installed_flatpaks(flatpak_scope)?;
+
+    println!(
+        "{} Found {} installed flatpaks ({} scope)",
+        "→".blue(),
+        installed_flatpaks.len().to_string().green(),
+        if flatpak_scope == "--user" {
+            "user"
+        } else {
+            "system"
+        }
+    );
+
     // Get all declared packages
-    let pkg_manager = PackageManager::new(paths.clone());
     let declared = pkg_manager.get_declared_packages(&config)?;
 
-    let declared_names: HashSet<String> = declared
+    let declared_pacman_names: HashSet<String> = declared
         .iter()
         .filter(|p| matches!(p.package_type, crate::config::PackageType::Pacman))
+        .map(|p| p.name.clone())
+        .collect();
+
+    let declared_flatpak_names: HashSet<String> = declared
+        .iter()
+        .filter(|p| matches!(p.package_type, crate::config::PackageType::Flatpak))
         .map(|p| p.name.clone())
         .collect();
 
     println!(
         "{} Found {} packages declared in config",
         "→".blue(),
-        declared_names.len().to_string().green()
+        (declared_pacman_names.len() + declared_flatpak_names.len())
+            .to_string()
+            .green()
     );
 
     // Find unmanaged packages
-    let unmanaged: Vec<String> = installed_packages
+    let unmanaged_packages: Vec<String> = installed_packages
         .iter()
-        .filter(|pkg| !declared_names.contains(*pkg))
+        .filter(|pkg| !declared_pacman_names.contains(*pkg))
         .cloned()
         .collect();
 
-    if unmanaged.is_empty() {
+    // Find unmanaged flatpaks
+    let unmanaged_flatpaks: Vec<String> = installed_flatpaks
+        .iter()
+        .filter(|pkg| !declared_flatpak_names.contains(*pkg))
+        .cloned()
+        .collect();
+
+    if unmanaged_packages.is_empty() && unmanaged_flatpaks.is_empty() {
         println!();
         println!(
-            "{} All installed packages are already managed by dcli",
+            "{} All installed packages and flatpaks are already managed by dcli",
             "✓".green()
         );
         return Ok(());
     }
 
-    println!(
-        "{} Found {} unmanaged packages",
-        "→".blue(),
-        unmanaged.len().to_string().yellow()
-    );
+    if !unmanaged_packages.is_empty() {
+        println!(
+            "{} Found {} unmanaged packages",
+            "→".blue(),
+            unmanaged_packages.len().to_string().yellow()
+        );
+    }
+
+    if !unmanaged_flatpaks.is_empty() {
+        println!(
+            "{} Found {} unmanaged flatpaks",
+            "→".blue(),
+            unmanaged_flatpaks.len().to_string().yellow()
+        );
+    }
+
     println!();
 
     // Display unmanaged packages
     println!("{}", "=== Unmanaged Packages ===".blue().bold());
     println!();
-    println!(
-        "{}",
-        "These are packages you installed manually (not dependencies):".dimmed()
-    );
+    println!("{}", "These are packages you installed manually:".dimmed());
     println!();
-    for pkg in &unmanaged {
+
+    // Display pacman packages
+    for pkg in &unmanaged_packages {
         println!("  • {}", pkg);
     }
+
+    // Display flatpaks with indicator
+    for pkg in &unmanaged_flatpaks {
+        println!("  • {} {}", pkg, "[flatpak]".cyan());
+    }
+
     println!();
 
     // Dry run mode
     if dry_run {
         println!("{}", "[DRY RUN - No changes will be made]".yellow());
         println!();
-        println!("These {} packages would be added to:", unmanaged.len());
+        let total_count = unmanaged_packages.len() + unmanaged_flatpaks.len();
+        println!("These {} items would be added to:", total_count);
         println!("  {}", system_packages_file.display().to_string().cyan());
         println!();
         println!("{}", "What is system-packages.yaml?".bold());
         println!("  • Auto-loaded during 'dcli sync' (like base.yaml)");
         println!("  • Separate from your declarative config");
-        println!("  • Safe - only contains explicit packages (no dependencies)");
+        println!("  • Handles both pacman packages and flatpaks");
         println!("  • You can gradually move packages to modules/host files");
         return Ok(());
     }
@@ -138,7 +190,17 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         "  • Create/update: {}",
         system_packages_file.display().to_string().cyan()
     );
-    println!("  • Add {} unmanaged packages", unmanaged.len());
+    if !unmanaged_packages.is_empty() && !unmanaged_flatpaks.is_empty() {
+        println!(
+            "  • Add {} packages and {} flatpaks",
+            unmanaged_packages.len(),
+            unmanaged_flatpaks.len()
+        );
+    } else if !unmanaged_packages.is_empty() {
+        println!("  • Add {} packages", unmanaged_packages.len());
+    } else {
+        println!("  • Add {} flatpaks", unmanaged_flatpaks.len());
+    }
     println!("  • File is auto-loaded during sync");
     println!();
     print!("Proceed? [y/N] ");
@@ -175,13 +237,26 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         .map(|entry| entry.name().to_string())
         .collect();
 
-    // Add unmanaged packages
+    // Add unmanaged pacman packages
     let mut added_count = 0;
-    for pkg in &unmanaged {
+    for pkg in &unmanaged_packages {
         if !existing_names.contains(pkg) {
             system_list
                 .packages
                 .push(crate::config::PackageEntry::Simple(pkg.clone()));
+            added_count += 1;
+        }
+    }
+
+    // Add unmanaged flatpaks
+    for pkg in &unmanaged_flatpaks {
+        if !existing_names.contains(pkg.as_str()) {
+            system_list
+                .packages
+                .push(crate::config::PackageEntry::WithType {
+                    name: pkg.clone(),
+                    r#type: Some(crate::config::PackageType::Flatpak),
+                });
             added_count += 1;
         }
     }
@@ -195,11 +270,20 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     std::fs::write(&system_packages_file, yaml).context("Failed to write system-packages.yaml")?;
 
     println!();
-    println!(
-        "{} Added {} packages to system-packages.yaml",
-        "✓".green(),
-        added_count.to_string().green()
-    );
+    if !unmanaged_packages.is_empty() && !unmanaged_flatpaks.is_empty() {
+        println!(
+            "{} Added {} packages and {} flatpaks to system-packages.yaml",
+            "✓".green(),
+            unmanaged_packages.len().to_string().green(),
+            unmanaged_flatpaks.len().to_string().green()
+        );
+    } else {
+        println!(
+            "{} Added {} items to system-packages.yaml",
+            "✓".green(),
+            added_count.to_string().green()
+        );
+    }
     println!();
     println!("{}", "What's next:".bold());
     println!("  • These packages are now managed by dcli");
@@ -221,8 +305,8 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     println!("{} Scanning enabled services...", "→".blue());
 
     // Get all currently enabled services
-    let all_enabled = ServiceManager::get_all_enabled_services()
-        .context("Failed to get enabled services")?;
+    let all_enabled =
+        ServiceManager::get_all_enabled_services().context("Failed to get enabled services")?;
 
     println!(
         "{} Found {} enabled services on system",
@@ -329,10 +413,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
 
     // Confirm before modifying
     println!("{}", "What will happen:".bold());
-    println!(
-        "  • Update: {}",
-        host_file.display().to_string().cyan()
-    );
+    println!("  • Update: {}", host_file.display().to_string().cyan());
     println!("  • Add {} services to 'services.enabled'", unmanaged.len());
     println!("  • File will be loaded during sync");
     println!();
@@ -351,8 +432,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     let mut host_config = if host_file.exists() {
         let content = std::fs::read_to_string(&host_file)
             .context(format!("Failed to read host file: {:?}", host_file))?;
-        serde_yaml::from_str::<Config>(&content)
-            .context("Failed to parse host configuration")?
+        serde_yaml::from_str::<Config>(&content).context("Failed to parse host configuration")?
     } else {
         Config {
             host: config.host.clone(),
@@ -396,8 +476,8 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     }
 
     // Save updated host configuration
-    let yaml = serde_yaml::to_string(&host_config)
-        .context("Failed to serialize host configuration")?;
+    let yaml =
+        serde_yaml::to_string(&host_config).context("Failed to serialize host configuration")?;
     std::fs::write(&host_file, yaml)
         .context(format!("Failed to write host file: {:?}", host_file))?;
 
@@ -475,4 +555,3 @@ fn get_system_critical_services() -> HashSet<&'static str> {
         "systemd-update-utmp-runlevel",
     ])
 }
-

@@ -14,6 +14,7 @@ struct HooksListOutput {
 #[derive(Serialize)]
 struct HookStatus {
     module: String,
+    hook_type: String, // "pre-install" or "post-install"
     script: Option<String>,
     status: String, // "executed", "skipped", "not_run"
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,40 +47,73 @@ pub fn list(paths: &ConfigPaths, json: bool) -> Result<()> {
 
         match load_module(&module_path) {
             Ok(module) => {
+                // Check for pre-install hook
+                if let Some(hook_script) = module.pre_install_hook() {
+                    // Skip empty hook paths
+                    if !hook_script.is_empty() {
+                        // Resolve hook path relative to module root (for directory modules)
+                        // or relative to config dir (for legacy modules)
+                        let hook_path = if std::path::Path::new(hook_script).is_absolute() {
+                            std::path::PathBuf::from(hook_script)
+                        } else if module.is_directory() {
+                            // For directory modules, resolve relative to module directory
+                            module.root_dir().join(hook_script)
+                        } else {
+                            // For legacy modules, resolve relative to config directory
+                            paths.config_dir.join(hook_script)
+                        };
+
+                        // Only add if path exists and is not a directory
+                        if hook_path.exists() && !hook_path.is_dir() {
+                            let state_key = format!("pre_{}", module_name);
+                            let status_info = hooks_state.get(&state_key);
+
+                            hooks.push(HookStatus {
+                                module: module_name.clone(),
+                                hook_type: "pre-install".to_string(),
+                                script: Some(hook_path.display().to_string()),
+                                status: status_info
+                                    .map(|s| s.status.clone())
+                                    .unwrap_or_else(|| "not_run".to_string()),
+                                executed_at: status_info.and_then(|s| s.executed_at.clone()),
+                                script_hash: status_info.and_then(|s| s.script_hash.clone()),
+                            });
+                        }
+                    }
+                }
+
+                // Check for post-install hook
                 if let Some(hook_script) = module.post_install_hook() {
                     // Skip empty hook paths
-                    if hook_script.is_empty() {
-                        continue;
+                    if !hook_script.is_empty() {
+                        // Resolve hook path relative to module root (for directory modules)
+                        // or relative to config dir (for legacy modules)
+                        let hook_path = if std::path::Path::new(hook_script).is_absolute() {
+                            std::path::PathBuf::from(hook_script)
+                        } else if module.is_directory() {
+                            // For directory modules, resolve relative to module directory
+                            module.root_dir().join(hook_script)
+                        } else {
+                            // For legacy modules, resolve relative to config directory
+                            paths.config_dir.join(hook_script)
+                        };
+
+                        // Only add if path exists and is not a directory
+                        if hook_path.exists() && !hook_path.is_dir() {
+                            let status_info = hooks_state.get(module_name);
+
+                            hooks.push(HookStatus {
+                                module: module_name.clone(),
+                                hook_type: "post-install".to_string(),
+                                script: Some(hook_path.display().to_string()),
+                                status: status_info
+                                    .map(|s| s.status.clone())
+                                    .unwrap_or_else(|| "not_run".to_string()),
+                                executed_at: status_info.and_then(|s| s.executed_at.clone()),
+                                script_hash: status_info.and_then(|s| s.script_hash.clone()),
+                            });
+                        }
                     }
-
-                    // Resolve hook path relative to module root (for directory modules)
-                    // or relative to config dir (for legacy modules)
-                    let hook_path = if std::path::Path::new(hook_script).is_absolute() {
-                        std::path::PathBuf::from(hook_script)
-                    } else if module.is_directory() {
-                        // For directory modules, resolve relative to module directory
-                        module.root_dir().join(hook_script)
-                    } else {
-                        // For legacy modules, resolve relative to config directory
-                        paths.config_dir.join(hook_script)
-                    };
-
-                    // Skip if path doesn't exist or is a directory
-                    if !hook_path.exists() || hook_path.is_dir() {
-                        continue;
-                    }
-
-                    let status_info = hooks_state.get(module_name);
-
-                    hooks.push(HookStatus {
-                        module: module_name.clone(),
-                        script: Some(hook_path.display().to_string()),
-                        status: status_info
-                            .map(|s| s.status.clone())
-                            .unwrap_or_else(|| "not_run".to_string()),
-                        executed_at: status_info.and_then(|s| s.executed_at.clone()),
-                        script_hash: status_info.and_then(|s| s.script_hash.clone()),
-                    });
                 }
             }
             Err(e) => {
@@ -93,12 +127,9 @@ pub fn list(paths: &ConfigPaths, json: bool) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
         if hooks.is_empty() {
-            println!(
-                "{}",
-                "No post-install hooks found in enabled modules".yellow()
-            );
+            println!("{}", "No hooks found in enabled modules".yellow());
         } else {
-            println!("{}", "=== Post-Install Hooks Status ===".blue().bold());
+            println!("{}", "=== Hooks Status ===".blue().bold());
             println!();
 
             for hook in &hooks {
@@ -109,7 +140,13 @@ pub fn list(paths: &ConfigPaths, json: bool) -> Result<()> {
                     _ => "? Unknown".red(),
                 };
 
-                println!("{} {}", status_display, hook.module.cyan());
+                let type_label = if hook.hook_type == "pre-install" {
+                    "Pre ".yellow()
+                } else {
+                    "Post".cyan()
+                };
+
+                println!("{} {} {}", status_display, type_label, hook.module.cyan());
 
                 if let Some(script) = &hook.script {
                     println!("  Script: {}", script.dimmed());
