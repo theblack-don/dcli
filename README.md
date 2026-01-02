@@ -132,9 +132,16 @@ exclude:
   - steam  # Don't want from gaming module
 
 # Settings
-flatpak_scope: user
-auto_prune: false
-aur_helper: paru
+flatpak_scope: user     # "user" or "system"
+auto_prune: false       # Auto-remove unmanaged packages during sync
+aur_helper: paru        # AUR helper to use (paru, yay, etc.)
+backup_tool: timeshift  # System backup tool (timeshift or snapper)
+editor: nano            # Editor for config files (falls back to $EDITOR)
+
+# Config backups
+config_backups:
+  enabled: true         # Auto-backup configs before sync
+  max_backups: 5        # Keep last N backups (0 = unlimited)
 ```
 
 ### 3. Create Modules
