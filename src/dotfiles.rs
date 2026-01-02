@@ -50,6 +50,7 @@ pub fn sync_dotfiles(paths: &ConfigPaths, config: &Config, force: bool, json: bo
     let mut state = load_dotfiles_state(paths)?;
     let mut symlinks_created = 0;
     let mut symlinks_updated = 0;
+    let mut symlinks_skipped = 0;
     let mut backups_created = 0;
 
     // Process each enabled module
@@ -118,6 +119,7 @@ pub fn sync_dotfiles(paths: &ConfigPaths, config: &Config, force: bool, json: bo
                     if let Ok(link_target) = fs::read_link(&target) {
                         if link_target == source && !force {
                             // Already correctly linked, skip (unless force is enabled)
+                            symlinks_skipped += 1;
                             continue;
                         }
                     }
@@ -198,8 +200,15 @@ pub fn sync_dotfiles(paths: &ConfigPaths, config: &Config, force: bool, json: bo
     save_dotfiles_state(paths, &state)?;
 
     if !json {
-        if symlinks_created > 0 || symlinks_updated > 0 || backups_created > 0 {
+        let total_processed =
+            symlinks_created + symlinks_updated + symlinks_skipped + backups_created;
+
+        if total_processed > 0 {
             println!();
+
+            // Show actions taken (changes made)
+            let mut actions_shown = false;
+
             if symlinks_created > 0 {
                 println!(
                     "  {} {} symlink{} created",
@@ -207,7 +216,9 @@ pub fn sync_dotfiles(paths: &ConfigPaths, config: &Config, force: bool, json: bo
                     symlinks_created,
                     if symlinks_created == 1 { "" } else { "s" }
                 );
+                actions_shown = true;
             }
+
             if symlinks_updated > 0 {
                 println!(
                     "  {} {} symlink{} updated",
@@ -215,7 +226,9 @@ pub fn sync_dotfiles(paths: &ConfigPaths, config: &Config, force: bool, json: bo
                     symlinks_updated,
                     if symlinks_updated == 1 { "" } else { "s" }
                 );
+                actions_shown = true;
             }
+
             if backups_created > 0 {
                 println!(
                     "  {} {} backup{} created",
@@ -223,9 +236,32 @@ pub fn sync_dotfiles(paths: &ConfigPaths, config: &Config, force: bool, json: bo
                     backups_created,
                     if backups_created == 1 { "" } else { "s" }
                 );
+                actions_shown = true;
+            }
+
+            // Show status information (dimmed to differentiate from actions)
+            if symlinks_skipped > 0 {
+                println!(
+                    "  {} {} dotfile{} already in sync",
+                    "✓".dimmed(),
+                    symlinks_skipped,
+                    if symlinks_skipped == 1 { "" } else { "s" }
+                );
+            }
+
+            // Show total summary if any actions were taken OR multiple items exist
+            if actions_shown || total_processed > 1 {
+                let total_symlinks = symlinks_created + symlinks_updated + symlinks_skipped;
+                println!(
+                    "  {} {} total dotfile{} managed",
+                    "⊙".blue(),
+                    total_symlinks,
+                    if total_symlinks == 1 { "" } else { "s" }
+                );
             }
         } else {
-            println!("  {} Dotfiles already in sync", "✓".green());
+            // No dotfiles found in any enabled module
+            println!("  {} No dotfiles configured", "ℹ".blue());
         }
     }
 

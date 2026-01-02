@@ -337,16 +337,31 @@ flatpak_scope: user
         );
     }
 
-    // Check if host file exists
-    let host_file = format!("packages/hosts/{}.yaml", current_hostname);
+    // Check if host file exists (check new location first, then old location)
+    let new_host_file = format!("hosts/{}.yaml", current_hostname);
+    let new_host_path = Path::new(&new_host_file);
+    let old_host_file = format!("packages/hosts/{}.yaml", current_hostname);
+    let old_host_path = Path::new(&old_host_file);
+
+    let (host_file, host_exists) = if new_host_path.exists() {
+        (new_host_file, true)
+    } else if old_host_path.exists() {
+        // Found in old location, we'll use this existing file
+        (old_host_file, true)
+    } else {
+        // Doesn't exist, create in new location
+        (new_host_file, false)
+    };
+
     let host_path = Path::new(&host_file);
 
-    if host_path.exists() {
+    if host_exists {
         println!(
             "{} Host configuration already exists: {}",
             "✓".yellow(),
             host_file
         );
+        println!("{} Using existing configuration", "→".blue());
     } else {
         // Ask for description
         println!();
@@ -363,8 +378,8 @@ flatpak_scope: user
 
         println!("{} Creating host-specific configuration...", "→".blue());
 
-        // Ensure packages/hosts directory exists
-        fs::create_dir_all("packages/hosts")?;
+        // Ensure hosts directory exists (new location)
+        fs::create_dir_all("hosts")?;
 
         let host_content = format!(
             r#"# Host-specific packages for {}
