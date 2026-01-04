@@ -546,25 +546,29 @@ fn detect_conflicts(dotfiles: &[ResolvedDotfile]) -> Result<()> {
         .collect();
 
     if !conflicts.is_empty() {
-        // Format error message
-        let mut msg = String::from("Dotfile conflicts detected:\n\n");
+        // Format error message with colored output
+        eprintln!("{}", "Dotfile conflicts detected:".red().bold());
+        eprintln!();
 
         for conflict in &conflicts {
-            msg.push_str(&format!("  Target: {}\n", conflict.target.display()));
-            msg.push_str("  Conflicting modules:\n");
+            eprintln!(
+                "  {}: {}",
+                "Target".bold(),
+                conflict.target.display().to_string().red()
+            );
+            eprintln!("  {}:", "Conflicting modules".bold());
             for (module, source) in &conflict.modules {
-                msg.push_str(&format!(
-                    "    - {} (source: {})\n",
-                    module,
-                    source.display()
-                ));
+                eprintln!("    - {} (source: {})", module.yellow(), source.display());
             }
-            msg.push('\n');
+            eprintln!();
         }
 
-        msg.push_str("Resolution: Update dotfiles.yaml in conflicting modules to use different target paths.\n");
+        eprintln!(
+            "{}: Update dotfiles.yaml in conflicting modules to use different target paths.",
+            "Resolution".green().bold()
+);
 
-        anyhow::bail!(msg);
+        anyhow::bail!("Dotfile conflicts must be resolved before syncing");
     }
 
     Ok(())
