@@ -442,11 +442,14 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             packages: Vec::new(),
             exclude: Vec::new(),
             additional_packages: Vec::new(),
+            #[allow(deprecated)]
             backup_tool: None,
+            #[allow(deprecated)]
             snapper_config: "root".to_string(),
             flatpak_scope: crate::config::FlatpakScope::User,
             auto_prune: false,
             config_backups: crate::config::ConfigBackupsSettings::default(),
+            system_backups: crate::config::SystemBackupsSettings::default(),
             services: crate::config::ServicesConfig::default(),
             editor: None,
             aur_helper: None,

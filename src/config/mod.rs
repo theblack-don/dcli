@@ -35,11 +35,15 @@ pub struct Config {
     pub additional_packages: Vec<PackageEntry>,
 
     /// Backup tool to use: "timeshift" or "snapper"
-    #[serde(default)]
+    /// DEPRECATED: Use system_backups.tool instead
+    #[serde(default, skip_serializing)]
+    #[deprecated(note = "Use system_backups.tool instead")]
     pub backup_tool: Option<String>,
 
     /// Snapper configuration name (default: "root")
-    #[serde(default = "default_snapper_config")]
+    /// DEPRECATED: Use system_backups.snapper_config instead
+    #[serde(default = "default_snapper_config", skip_serializing)]
+    #[deprecated(note = "Use system_backups.snapper_config instead")]
     pub snapper_config: String,
 
     /// Flatpak installation scope: "user" or "system"
@@ -53,6 +57,10 @@ pub struct Config {
     /// Configuration backup settings
     #[serde(default)]
     pub config_backups: ConfigBackupsSettings,
+
+    /// System backup settings
+    #[serde(default)]
+    pub system_backups: SystemBackupsSettings,
 
     /// System services configuration
     #[serde(default)]
@@ -113,8 +121,21 @@ impl Config {
         }
 
         // For scalar values: main file wins (only use import if main is None/default)
+        #[allow(deprecated)]
         if self.backup_tool.is_none() && other.backup_tool.is_some() {
             self.backup_tool = other.backup_tool;
+        }
+
+        // Merge system_backups settings
+        // If main file has old-style settings, migrate them to new structure
+        #[allow(deprecated)]
+        if self.system_backups.tool.is_none() && self.backup_tool.is_some() {
+            self.system_backups.tool = self.backup_tool.clone();
+        }
+
+        // For other system_backups fields, main file wins unless it's default
+        if other.system_backups.tool.is_some() && self.system_backups.tool.is_none() {
+            self.system_backups.tool = other.system_backups.tool;
         }
 
         // If description is empty, use imported description
@@ -161,6 +182,42 @@ impl Default for ConfigBackupsSettings {
         Self {
             enabled: true,
             max_backups: 5,
+        }
+    }
+}
+
+/// System backup settings (timeshift/snapper)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemBackupsSettings {
+    /// Enable system backups globally
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+
+    /// Create backup during dcli sync
+    #[serde(default = "default_true")]
+    pub backup_on_sync: bool,
+
+    /// Create backup during dcli update
+    #[serde(default = "default_true")]
+    pub backup_on_update: bool,
+
+    /// Backup tool to use: "timeshift" or "snapper"
+    #[serde(default)]
+    pub tool: Option<String>,
+
+    /// Snapper configuration name (default: "root")
+    #[serde(default = "default_snapper_config")]
+    pub snapper_config: String,
+}
+
+impl Default for SystemBackupsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            backup_on_sync: true,
+            backup_on_update: true,
+            tool: None,
+            snapper_config: "root".to_string(),
         }
     }
 }

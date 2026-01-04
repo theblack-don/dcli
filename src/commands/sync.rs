@@ -7,7 +7,9 @@ use std::path::PathBuf;
 
 use crate::config::{load_config, Config, ConfigPaths, FlatpakScope, PackageType};
 use crate::package::{Package, PackageManager};
-use crate::services::{load_services_state, save_services_state, create_updated_state, ServiceManager};
+use crate::services::{
+    create_updated_state, load_services_state, save_services_state, ServiceManager,
+};
 
 #[derive(Serialize)]
 struct SyncOutput {
@@ -270,9 +272,9 @@ pub fn run(
             }
         }
 
-        // Create backup unless --no-backup
+        // Create backups unless --no-backup
         if !no_backup && !json {
-            // Use config backups if enabled, otherwise fall back to system backup
+            // Config backup (independent of system backup)
             if config.config_backups.enabled {
                 println!("{}", "Creating configuration backup...".blue());
 
@@ -286,15 +288,28 @@ pub fn run(
                         println!("{}", "  Continuing with sync...".yellow());
                     }
                 }
-            } else {
-                // Fall back to system backup (timeshift/snapper)
-                let result = create_backup("dcli sync autobackup");
+            }
 
-                if result.is_ok() {
-                    println!("{}", "✓ System backup created successfully".green());
-                } else {
-                    println!("{}", "⚠ Warning: Failed to create system backup".yellow());
-                    println!("{}", "  Continuing without backup...".yellow());
+            // System backup (independent of config backup)
+            if config.system_backups.enabled && config.system_backups.backup_on_sync {
+                println!("{}", "Creating system backup...".blue());
+
+                match crate::commands::backup::create_backup_if_enabled(
+                    paths,
+                    "sync",
+                    "dcli sync autobackup",
+                ) {
+                    Ok(true) => println!("{}", "✓ System backup created".green()),
+                    Ok(false) => {
+                        // Disabled in config, already checked but belt-and-suspenders
+                    }
+                    Err(e) => {
+                        println!(
+                            "{}",
+                            format!("⚠ Warning: Failed to create system backup: {}", e).yellow()
+                        );
+                        println!("{}", "  Continuing with sync...".yellow());
+                    }
                 }
             }
         }
@@ -884,38 +899,6 @@ fn execute_command(program: &str, args: &[&str], json: bool, suppress_output: bo
     Ok(())
 }
 
-fn create_backup(message: &str) -> Result<()> {
-    // Check for timeshift or snapper
-    if which::which("timeshift").is_ok() {
-        let status = std::process::Command::new("sudo")
-            .args(["timeshift", "--create", "--comments", message, "--scripted"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .context("Failed to run timeshift")?;
-
-        if !status.success() {
-            anyhow::bail!("Timeshift backup creation failed");
-        }
-    } else if which::which("snapper").is_ok() {
-        // Use root config by default (could be made configurable)
-        let status = std::process::Command::new("sudo")
-            .args(["snapper", "-c", "root", "create", "-d", message])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .context("Failed to run snapper")?;
-
-        if !status.success() {
-            anyhow::bail!("Snapper snapshot creation failed");
-        }
-    } else {
-        anyhow::bail!("No backup tool found (timeshift/snapper)");
-    }
-
-    Ok(())
-}
-
 #[derive(Debug)]
 #[allow(dead_code)]
 struct StatePackage {
@@ -1378,10 +1361,7 @@ fn sync_services(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()>
     .context("Failed to sync services")?;
 
     // Update state file with new service configuration
-    let new_state = create_updated_state(
-        &config.services.enabled,
-        &config.services.disabled,
-    );
+    let new_state = create_updated_state(&config.services.enabled, &config.services.disabled);
 
     save_services_state(&paths.services_state_file, &new_state)
         .context("Failed to save services state")?;

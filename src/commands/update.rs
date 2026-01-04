@@ -14,16 +14,29 @@ pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
 
     // Create backup unless --no-backup
     if !no_backup {
-        let result = create_backup();
-
-        if result.is_ok() {
-            println!("{}", "✓ Backup created successfully".green());
-        } else {
-            println!("{}", "⚠ Warning: Failed to create backup".yellow());
+        match crate::commands::backup::create_backup_if_enabled(
+            paths,
+            "update",
+            "dcli update autobackup",
+        ) {
+            Ok(true) => {
+                println!("{}", "✓ System backup created successfully".green());
+                println!();
+            }
+            Ok(false) => {
+                // Backup disabled in config
+                println!("{}", "System backup disabled in configuration".dimmed());
+                println!();
+            }
+            Err(e) => {
+                println!(
+                    "{}",
+                    format!("⚠ Warning: Failed to create system backup: {}", e).yellow()
+                );
+                println!("{}", "  Continuing with update...".yellow());
+                println!();
+            }
         }
-
-        result?;
-        println!();
     }
 
     // Run system update
@@ -69,70 +82,6 @@ pub fn run(paths: &ConfigPaths, no_backup: bool) -> Result<()> {
     }
 
     Ok(())
-}
-
-fn create_backup() -> Result<()> {
-    // Detect backup tool
-    let backup_tool = detect_backup_tool();
-
-    if backup_tool.is_none() {
-        anyhow::bail!("No backup tool found (timeshift or snapper)");
-    }
-
-    let tool = backup_tool.unwrap();
-
-    let status = match tool.as_str() {
-        "timeshift" => Command::new("sudo")
-            .args([
-                "timeshift",
-                "--create",
-                "--comments",
-                "dcli update autobackup",
-                "--scripted",
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .context("Failed to run timeshift")?,
-        "snapper" => {
-            // Get snapper config from config file (default: root)
-            let snapper_config = "root"; // Could read from config
-            Command::new("sudo")
-                .args([
-                    "snapper",
-                    "-c",
-                    snapper_config,
-                    "create",
-                    "-d",
-                    "dcli update autobackup",
-                ])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .context("Failed to run snapper")?
-        }
-        _ => return Ok(()),
-    };
-
-    if !status.success() {
-        anyhow::bail!("Backup creation failed");
-    }
-
-    Ok(())
-}
-
-fn detect_backup_tool() -> Option<String> {
-    // Check for timeshift using which crate (more reliable)
-    if which::which("timeshift").is_ok() {
-        return Some("timeshift".to_string());
-    }
-
-    // Check for snapper
-    if which::which("snapper").is_ok() {
-        return Some("snapper".to_string());
-    }
-
-    None
 }
 
 fn is_flatpak_installed() -> bool {

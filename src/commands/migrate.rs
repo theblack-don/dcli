@@ -373,6 +373,19 @@ fn migrate_structure(paths: &ConfigPaths, old_packages_dir: &Path, hostname: &st
             .and_then(|s| s.as_str())
             .unwrap_or("root");
 
+        // Build system_backups section
+        let system_backups_section = format!(
+            r#"
+# System backup settings
+system_backups:
+  enabled: true           # Global toggle for system backups
+  backup_on_sync: true    # Create backup during dcli sync
+  backup_on_update: true  # Create backup during dcli update
+  tool: {}                # Backup tool: timeshift or snapper
+  snapper_config: {}      # Snapper config name (if using snapper)"#,
+            backup_tool, snapper_config
+        );
+
         let host_content = format!(
             r#"# Host configuration for {}
 # Migrated from old config.yaml
@@ -394,21 +407,24 @@ packages:{}
 # Exclude packages from base or modules
 exclude: []
 
+# Configuration backup settings
+config_backups:
+  enabled: true      # Auto-backup on sync
+  max_backups: 5     # Keep last 5 backups (0 = unlimited)
+{}
+
 # Settings
 flatpak_scope: {}
 auto_prune: {}
-backup_tool: {}
-snapper_config: {}
 "#,
             hostname,
             hostname,
             description,
             enabled_modules,
             packages,
+            system_backups_section,
             flatpak_scope,
-            auto_prune,
-            backup_tool,
-            snapper_config
+            auto_prune
         );
 
         fs::write(&host_file, host_content)?;

@@ -8,10 +8,23 @@ use crate::config::ConfigPaths;
 fn get_backup_tool(paths: &ConfigPaths) -> Result<String> {
     // Check config file for backup_tool setting
     if let Ok(config) = crate::config::load_config(paths) {
-        if let Some(tool) = config.backup_tool {
-            // Verify the configured tool is installed
-            if which::which(&tool).is_ok() {
-                return Ok(tool);
+        // Try new structure first
+        if let Some(tool) = &config.system_backups.tool {
+            if which::which(tool).is_ok() {
+                return Ok(tool.clone());
+            } else {
+                eprintln!(
+                    "{}",
+                    format!("Warning: Configured backup tool '{}' not found", tool).yellow()
+                );
+            }
+        }
+
+        // Fallback to old structure (for backwards compatibility)
+        #[allow(deprecated)]
+        if let Some(tool) = &config.backup_tool {
+            if which::which(tool).is_ok() {
+                return Ok(tool.clone());
             } else {
                 eprintln!(
                     "{}",
@@ -32,8 +45,24 @@ fn get_backup_tool(paths: &ConfigPaths) -> Result<String> {
 }
 
 /// Get snapper configuration to use
-fn get_snapper_config() -> String {
-    // Try to read from snapper configs
+fn get_snapper_config(paths: &ConfigPaths) -> String {
+    // Try to read from config first
+    if let Ok(config) = crate::config::load_config(paths) {
+        // Check new structure first
+        if !config.system_backups.snapper_config.is_empty()
+            && config.system_backups.snapper_config != "root"
+        {
+            return config.system_backups.snapper_config;
+        }
+
+        // Fallback to old structure (for backwards compatibility)
+        #[allow(deprecated)]
+        if !config.snapper_config.is_empty() && config.snapper_config != "root" {
+            return config.snapper_config;
+        }
+    }
+
+    // Try to read from snapper configs (auto-detection)
     let output = Command::new("snapper").args(["list-configs"]).output();
 
     if let Ok(output) = output {
@@ -64,6 +93,66 @@ fn get_snapper_config() -> String {
     "root".to_string()
 }
 
+/// Create a backup snapshot if enabled by config
+/// Returns Ok(true) if backup was created, Ok(false) if skipped, Err if failed
+pub fn create_backup_if_enabled(
+    paths: &ConfigPaths,
+    operation: &str, // "sync" or "update"
+    comment: &str,
+) -> Result<bool> {
+    let config = crate::config::load_config(paths)?;
+
+    // Check if system backups are enabled globally
+    if !config.system_backups.enabled {
+        return Ok(false);
+    }
+
+    // Check operation-specific setting
+    let should_backup = match operation {
+        "sync" => config.system_backups.backup_on_sync,
+        "update" => config.system_backups.backup_on_update,
+        _ => false,
+    };
+
+    if !should_backup {
+        return Ok(false);
+    }
+
+    // Create the backup
+    let backup_tool = get_backup_tool(paths)?;
+
+    match backup_tool.as_str() {
+        "timeshift" => {
+            let status = Command::new("sudo")
+                .args(["timeshift", "--create", "--comments", comment, "--scripted"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()?;
+
+            if status.success() {
+                Ok(true)
+            } else {
+                anyhow::bail!("Failed to create timeshift snapshot");
+            }
+        }
+        "snapper" => {
+            let snapper_cfg = get_snapper_config(paths);
+            let status = Command::new("sudo")
+                .args(["snapper", "-c", &snapper_cfg, "create", "-d", comment])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()?;
+
+            if status.success() {
+                Ok(true)
+            } else {
+                anyhow::bail!("Failed to create snapper snapshot");
+            }
+        }
+        _ => anyhow::bail!("Unknown backup tool: {}", backup_tool),
+    }
+}
+
 /// Create a backup snapshot
 pub fn create(paths: &ConfigPaths) -> Result<()> {
     let backup_tool = get_backup_tool(paths)?;
@@ -90,7 +179,7 @@ pub fn create(paths: &ConfigPaths) -> Result<()> {
             }
         }
         "snapper" => {
-            let config = get_snapper_config();
+            let config = get_snapper_config(paths);
             let status = Command::new("sudo")
                 .args([
                     "snapper",
@@ -129,7 +218,7 @@ pub fn list(paths: &ConfigPaths) -> Result<()> {
             }
         }
         "snapper" => {
-            let config = get_snapper_config();
+            let config = get_snapper_config(paths);
             let status = Command::new("sudo")
                 .args(["snapper", "-c", &config, "list"])
                 .status()?;
@@ -171,7 +260,7 @@ pub fn restore(paths: &ConfigPaths, snapshot: Option<String>) -> Result<()> {
             }
         }
         "snapper" => {
-            let config = get_snapper_config();
+            let config = get_snapper_config(paths);
 
             if let Some(snap) = snapshot {
                 let spinner = crate::progress::create_spinner(&format!(
@@ -213,7 +302,7 @@ pub fn restore(paths: &ConfigPaths, snapshot: Option<String>) -> Result<()> {
 }
 
 /// Interactive snapshot selection with fzf
-fn select_snapshot_interactive(backup_tool: &str, _paths: &ConfigPaths) -> Result<String> {
+fn select_snapshot_interactive(backup_tool: &str, paths: &ConfigPaths) -> Result<String> {
     use anyhow::Context;
     use std::process::Stdio;
 
@@ -231,7 +320,7 @@ fn select_snapshot_interactive(backup_tool: &str, _paths: &ConfigPaths) -> Resul
             String::from_utf8(output.stdout)?
         }
         "snapper" => {
-            let config = get_snapper_config();
+            let config = get_snapper_config(paths);
             let output = Command::new("sudo")
                 .args(["snapper", "-c", &config, "list"])
                 .output()?;
@@ -323,7 +412,7 @@ pub fn delete(paths: &ConfigPaths, snapshot: String) -> Result<()> {
             }
         }
         "snapper" => {
-            let config = get_snapper_config();
+            let config = get_snapper_config(paths);
             let status = Command::new("sudo")
                 .args(["snapper", "-c", &config, "delete", &snapshot])
                 .status()?;
@@ -344,9 +433,48 @@ pub fn check_config(paths: &ConfigPaths) -> Result<()> {
     println!("{}", "=== Backup Configuration ===".blue().bold());
     println!();
 
+    // Load config to show settings
+    if let Ok(config) = crate::config::load_config(paths) {
+        println!("{}", "System Backup Settings:".bold());
+        println!(
+            "  Global enabled: {}",
+            if config.system_backups.enabled {
+                "true".green()
+            } else {
+                "false".red()
+            }
+        );
+        println!(
+            "  Backup on sync: {}",
+            if config.system_backups.backup_on_sync {
+                "true".green()
+            } else {
+                "false".yellow()
+            }
+        );
+        println!(
+            "  Backup on update: {}",
+            if config.system_backups.backup_on_update {
+                "true".green()
+            } else {
+                "false".yellow()
+            }
+        );
+
+        if let Some(tool) = &config.system_backups.tool {
+            println!("  Configured tool: {}", tool.cyan());
+        }
+
+        println!(
+            "  Snapper config: {}",
+            config.system_backups.snapper_config.cyan()
+        );
+        println!();
+    }
+
     match get_backup_tool(paths) {
         Ok(tool) => {
-            println!("{} Backup tool: {}", "✓".green(), tool.green());
+            println!("{} Detected backup tool: {}", "✓".green(), tool.green());
 
             match tool.as_str() {
                 "timeshift" => {
@@ -355,8 +483,8 @@ pub fn check_config(paths: &ConfigPaths) -> Result<()> {
                     let _ = Command::new("sudo").args(["timeshift", "--list"]).status();
                 }
                 "snapper" => {
-                    let config = get_snapper_config();
-                    println!("{} Snapper config: {}", "→".blue(), config.cyan());
+                    let config = get_snapper_config(paths);
+                    println!("{} Active Snapper config: {}", "→".blue(), config.cyan());
                     println!();
                     println!("Snapper configurations:");
                     let _ = Command::new("snapper").args(["list-configs"]).status();

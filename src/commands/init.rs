@@ -205,10 +205,17 @@ config_backups:
   enabled: true      # Auto-backup on sync
   max_backups: 5     # Keep last 5 backups (0 = unlimited)
 
+# System backup settings
+system_backups:
+  enabled: true           # Global toggle for system backups
+  backup_on_sync: true    # Create backup during dcli sync
+  backup_on_update: true  # Create backup during dcli update
+  tool: {}                # Backup tool: timeshift or snapper
+  snapper_config: root    # Snapper config name (if using snapper)
+
 # Settings
 flatpak_scope: user
 auto_prune: false
-backup_tool: {}
 
 # AUR helper to use (auto-detects paru or yay if not specified)
 # aur_helper: paru   # Options: paru, yay, or any AUR helper
@@ -459,10 +466,17 @@ config_backups:
   enabled: true      # Auto-backup on sync
   max_backups: 5     # Keep last 5 backups (0 = unlimited)
 
+# System backup settings
+system_backups:
+  enabled: true           # Global toggle for system backups
+  backup_on_sync: true    # Create backup during dcli sync
+  backup_on_update: true  # Create backup during dcli update
+  tool: timeshift         # Backup tool: timeshift or snapper
+  snapper_config: root    # Snapper config name (if using snapper)
+
 # Settings
 flatpak_scope: user
 auto_prune: false
-backup_tool: timeshift
 "#,
         hostname, machine_desc, hostname, machine_desc
     );

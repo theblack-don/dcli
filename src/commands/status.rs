@@ -55,15 +55,19 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
 
     if json {
         // Output JSON format
+        #[allow(deprecated)]
+        let backup_tool_display = config
+            .backup_tool
+            .as_deref()
+            .or(config.system_backups.tool.as_deref())
+            .unwrap_or("auto-detect")
+            .to_string();
+
         let output = StatusOutput {
             configuration: ConfigInfo {
                 host: config.host.clone(),
                 config_dir: paths.config_dir.display().to_string(),
-                backup_tool: config
-                    .backup_tool
-                    .as_deref()
-                    .unwrap_or("auto-detect")
-                    .to_string(),
+                backup_tool: backup_tool_display,
                 flatpak_scope: format!("{:?}", config.flatpak_scope),
             },
             enabled_modules: config.enabled_modules.clone(),
@@ -86,14 +90,15 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
         println!("{}", "Configuration:".cyan().bold());
         println!("  Host: {}", config.host.green());
         println!("  Config directory: {}", paths.config_dir.display());
-        println!(
-            "  Backup tool: {}",
-            config
-                .backup_tool
-                .as_deref()
-                .unwrap_or("auto-detect")
-                .yellow()
-        );
+
+        #[allow(deprecated)]
+        let backup_tool_display = config
+            .backup_tool
+            .as_deref()
+            .or(config.system_backups.tool.as_deref())
+            .unwrap_or("auto-detect");
+
+        println!("  Backup tool: {}", backup_tool_display.yellow());
         println!(
             "  Flatpak scope: {}",
             format!("{:?}", config.flatpak_scope).yellow()

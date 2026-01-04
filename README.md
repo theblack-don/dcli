@@ -149,13 +149,20 @@ exclude:
 flatpak_scope: user     # "user" or "system"
 auto_prune: false       # Auto-remove unmanaged packages during sync
 aur_helper: paru        # AUR helper to use (paru, yay, etc.)
-backup_tool: timeshift  # System backup tool (timeshift or snapper)
 editor: nano            # Editor for config files (falls back to $EDITOR)
 
 # Config backups
 config_backups:
   enabled: true         # Auto-backup configs before sync
   max_backups: 5        # Keep last N backups (0 = unlimited)
+
+# System backups (Timeshift/Snapper)
+system_backups:
+  enabled: true         # Global toggle for system backups
+  backup_on_sync: true  # Create backup during dcli sync
+  backup_on_update: true # Create backup during dcli update
+  tool: timeshift       # Backup tool: timeshift or snapper
+  snapper_config: root  # Snapper config name (if using snapper)
 ```
 
 ### 3. Create Modules
@@ -304,12 +311,19 @@ services:
 flatpak_scope: user     # "user" or "system"
 auto_prune: false
 aur_helper: paru
-backup_tool: timeshift
 
 # Config backups
 config_backups:
   enabled: true
   max_backups: 5
+
+# System backups (Timeshift/Snapper)
+system_backups:
+  enabled: true         # Global toggle
+  backup_on_sync: true  # Backup during sync
+  backup_on_update: true # Backup during update
+  tool: timeshift       # timeshift or snapper
+  snapper_config: root  # Snapper config name
 ```
 
 ### Module Format

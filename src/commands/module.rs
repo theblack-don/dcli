@@ -587,14 +587,16 @@ fn save_config(paths: &ConfigPaths, config: &crate::config::Config) -> Result<()
         if let Ok(pointer_config) = serde_yaml::from_str::<crate::config::Config>(&pointer_content)
         {
             // Check if it's a pointer config
-            if pointer_config.enabled_modules.is_empty()
+            #[allow(deprecated)]
+            let is_pointer = pointer_config.enabled_modules.is_empty()
                 && pointer_config.packages.is_empty()
                 && pointer_config.exclude.is_empty()
                 && pointer_config.additional_packages.is_empty()
                 && pointer_config.backup_tool.is_none()
                 && pointer_config.description.is_empty()
-                && pointer_config.import.is_empty()
-            {
+                && pointer_config.import.is_empty();
+
+            if is_pointer {
                 // It's a pointer, save to host file
                 paths.host_packages_file(&config.host)
             } else {
