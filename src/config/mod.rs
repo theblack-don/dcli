@@ -410,10 +410,37 @@ pub struct ModuleManifest {
     /// Explicit list of package files to load (empty = auto-discover)
     #[serde(default)]
     pub package_files: Vec<String>,
+
+    /// Dotfiles configuration
+    #[serde(default)]
+    pub dotfiles_config: Option<DotfilesConfig>,
 }
 
 fn default_hook_behavior() -> String {
     "ask".to_string()
+}
+
+/// Dotfiles configuration (from dotfiles.yaml)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DotfilesConfig {
+    /// Automatic mode (syncs everything in dotfiles/ to ~/.config/)
+    #[serde(default)]
+    pub automatic: bool,
+
+    /// Explicit dotfile entries
+    #[serde(default)]
+    pub dotfiles: Vec<DotfileEntry>,
+}
+
+/// Dotfile entry - can be shorthand (string) or explicit (object with source/target)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DotfileEntry {
+    /// Shorthand form: "hypr" → ~/.config/hypr
+    Shorthand(String),
+
+    /// Explicit form with source and target
+    Explicit { source: String, target: String },
 }
 
 /// State file tracking installed packages
@@ -725,8 +752,36 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
         let manifest_content = std::fs::read_to_string(&manifest_path)
             .context(format!("Failed to read module.yaml: {:?}", manifest_path))?;
 
-        let manifest: ModuleManifest =
+        let mut manifest: ModuleManifest =
             serde_yaml::from_str(&manifest_content).context("Failed to parse module.yaml")?;
+
+        // Load dotfiles.yaml if it exists
+        let dotfiles_config_path = path.join("dotfiles.yaml");
+        let dotfiles_config = if dotfiles_config_path.exists() {
+            let content = std::fs::read_to_string(&dotfiles_config_path).context(format!(
+                "Failed to read dotfiles.yaml: {:?}",
+                dotfiles_config_path
+            ))?;
+            let config: DotfilesConfig = serde_yaml::from_str(&content).context(format!(
+                "Failed to parse dotfiles.yaml: {:?}",
+                dotfiles_config_path
+            ))?;
+
+            // Validate: automatic and dotfiles list are mutually exclusive
+            if config.automatic && !config.dotfiles.is_empty() {
+                anyhow::bail!(
+                    "dotfiles.yaml cannot have both 'automatic: true' and 'dotfiles' list in module: {}",
+                    path.display()
+                );
+            }
+
+            Some(config)
+        } else {
+            None
+        };
+
+        // Add dotfiles config to manifest
+        manifest.dotfiles_config = dotfiles_config;
 
         // Discover or load package files
         let package_file_paths = if manifest.package_files.is_empty() {
