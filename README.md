@@ -78,13 +78,6 @@ yay -S dcli-arch-git
 paru -S dcli-arch-git
 ```
 
-### From Source
-
-```bash
-git clone https://gitlab.com/theblackdon/dcli.git
-cd dcli
-./install.sh
-```
 
 The installer will:
 1. Install Rust toolchain if needed
