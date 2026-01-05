@@ -418,31 +418,13 @@ fn collect_explicit_dotfiles(
     module_name: &str,
     entries: &[crate::config::DotfileEntry],
 ) -> Result<Vec<ResolvedDotfile>> {
-    use crate::config::DotfileEntry;
-
     let mut dotfiles = Vec::new();
     let home_dir = std::env::var("HOME").context("HOME not set")?;
-    let config_dir = PathBuf::from(&home_dir).join(".config");
 
     for entry in entries {
-        let (source_rel, target) = match entry {
-            DotfileEntry::Shorthand(name) => {
-                // Shorthand: "hypr" → dotfiles/hypr → ~/.config/hypr
-                let source_rel = PathBuf::from("dotfiles").join(name);
-                let target = config_dir.join(name);
-                (source_rel, target)
-            }
-            DotfileEntry::Explicit {
-                source,
-                target: target_str,
-            } => {
-                // Explicit: custom source and target
-                let source_rel = PathBuf::from(source);
-                let target = expand_tilde(target_str, &home_dir)?;
-                (source_rel, target)
-            }
-        };
-
+        // Direct access to source and target fields
+        let source_rel = PathBuf::from(&entry.source);
+        let target = expand_tilde(&entry.target, &home_dir)?;
         let source_abs = module_root.join(&source_rel);
 
         // Validate source exists
@@ -467,6 +449,7 @@ fn collect_explicit_dotfiles(
 /// Collect all dotfiles from all enabled modules
 fn collect_all_dotfiles(paths: &ConfigPaths, config: &Config) -> Result<Vec<ResolvedDotfile>> {
     use crate::config::ModuleStructure;
+    use std::collections::HashSet;
 
     let mut all_dotfiles = Vec::new();
     let modules_dir = paths.modules_dir();
@@ -497,25 +480,36 @@ fn collect_all_dotfiles(paths: &ConfigPaths, config: &Config) -> Result<Vec<Reso
 
         let module_root = module.root_dir();
 
-        // Determine mode: explicit dotfiles.yaml, automatic, or legacy
+        // Process dotfiles configuration from module.yaml
         if let ModuleStructure::Directory(dir_module) = &module {
-            if let Some(dotfiles_config) = &dir_module.manifest.dotfiles_config {
-                if dotfiles_config.automatic {
-                    // Automatic mode: scan dotfiles/ dir
-                    all_dotfiles.extend(collect_automatic_dotfiles(&module_root, module_name)?);
-                } else {
-                    // Explicit mode: process dotfiles list
-                    all_dotfiles.extend(collect_explicit_dotfiles(
-                        &module_root,
-                        module_name,
-                        &dotfiles_config.dotfiles,
-                    )?);
-                }
+            // Collect automatic dotfiles if enabled
+            let automatic_dotfiles = if dir_module.manifest.dotfiles_sync == Some(true) {
+                collect_automatic_dotfiles(&module_root, module_name)?
             } else {
-                // Legacy mode: check for dotfiles/ directory
-                let dotfiles_dir = module_root.join("dotfiles");
-                if dotfiles_dir.exists() && dotfiles_dir.is_dir() {
-                    all_dotfiles.extend(collect_automatic_dotfiles(&module_root, module_name)?);
+                Vec::new()
+            };
+
+            // Collect explicit dotfiles if defined
+            let explicit_dotfiles = if !dir_module.manifest.dotfiles.is_empty() {
+                collect_explicit_dotfiles(&module_root, module_name, &dir_module.manifest.dotfiles)?
+            } else {
+                Vec::new()
+            };
+
+            // HYBRID MODE: Explicit takes precedence over automatic
+            // Build set of explicit targets for O(1) lookup
+            let explicit_targets: HashSet<PathBuf> = explicit_dotfiles
+                .iter()
+                .map(|df| df.target.clone())
+                .collect();
+
+            // Add explicit dotfiles first
+            all_dotfiles.extend(explicit_dotfiles);
+
+            // Add automatic dotfiles only if target not already in explicit
+            for auto_df in automatic_dotfiles {
+                if !explicit_targets.contains(&auto_df.target) {
+                    all_dotfiles.push(auto_df);
                 }
             }
         }
@@ -566,7 +560,7 @@ fn detect_conflicts(dotfiles: &[ResolvedDotfile]) -> Result<()> {
         eprintln!(
             "{}: Update dotfiles.yaml in conflicting modules to use different target paths.",
             "Resolution".green().bold()
-);
+        );
 
         anyhow::bail!("Dotfile conflicts must be resolved before syncing");
     }

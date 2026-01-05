@@ -365,32 +365,6 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                 }
             }
         }
-
-        // Check for non-YAML files
-        let mut non_yaml_count = 0;
-        for entry in WalkDir::new(&modules_dir)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-
-            if entry.path().extension().and_then(|s| s.to_str()) != Some("yaml") {
-                non_yaml_count += 1;
-            }
-        }
-
-        if non_yaml_count > 0 {
-            warnings += 1;
-            if !json {
-                println!(
-                    "  {} Found {} non-YAML file(s) in modules directory",
-                    "⚠".yellow(),
-                    non_yaml_count
-                );
-            }
-        }
     }
 
     // 5. Validate enabled modules exist
@@ -494,67 +468,68 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                     println!("      Install paru or yay to enable package existence checking");
                 }
             } else {
-            let pkg_manager = PackageManager::new(paths.clone());
-            if let Ok(declared) = pkg_manager.get_declared_packages(&config) {
-                let pacman_packages: Vec<_> = declared
-                    .iter()
-                    .filter(|p| matches!(p.package_type, crate::config::PackageType::Pacman))
-                    .map(|p| p.name.as_str())
-                    .collect();
+                let pkg_manager = PackageManager::new(paths.clone());
+                if let Ok(declared) = pkg_manager.get_declared_packages(&config) {
+                    let pacman_packages: Vec<_> = declared
+                        .iter()
+                        .filter(|p| matches!(p.package_type, crate::config::PackageType::Pacman))
+                        .map(|p| p.name.as_str())
+                        .collect();
 
-                if pacman_packages.is_empty() {
-                    if !json {
-                        println!("  {} No packages to validate", "✓".green());
-                    }
-                } else {
-                    if !json {
-                        println!(
-                            "  {} Checking {} package(s) (this may take a moment)...",
-                            "ℹ".blue(),
-                            pacman_packages.len()
-                        );
-                    }
-
-                    let invalid = check_packages_batch(&pacman_packages, aur_helper.as_deref())?;
-
-                    if invalid.is_empty() {
+                    if pacman_packages.is_empty() {
+                        if !json {
+                            println!("  {} No packages to validate", "✓".green());
+                        }
+                    } else {
                         if !json {
                             println!(
-                                "  {} All {} package(s) exist in repositories",
-                                "✓".green(),
+                                "  {} Checking {} package(s) (this may take a moment)...",
+                                "ℹ".blue(),
                                 pacman_packages.len()
                             );
                         }
-                        checks.push(json!({
-                            "check": "packages_exist",
-                            "status": "ok",
-                            "count": pacman_packages.len()
-                        }));
-                    } else {
-                        errors += invalid.len();
-                        if json {
+
+                        let invalid =
+                            check_packages_batch(&pacman_packages, aur_helper.as_deref())?;
+
+                        if invalid.is_empty() {
+                            if !json {
+                                println!(
+                                    "  {} All {} package(s) exist in repositories",
+                                    "✓".green(),
+                                    pacman_packages.len()
+                                );
+                            }
                             checks.push(json!({
                                 "check": "packages_exist",
-                                "status": "error",
-                                "invalid_packages": invalid
+                                "status": "ok",
+                                "count": pacman_packages.len()
                             }));
                         } else {
-                            println!(
-                                "  {} Found {} invalid package name(s):",
-                                "✗".red(),
-                                invalid.len()
-                            );
-                            for pkg in &invalid {
-                                println!("      - {}", pkg);
+                            errors += invalid.len();
+                            if json {
+                                checks.push(json!({
+                                    "check": "packages_exist",
+                                    "status": "error",
+                                    "invalid_packages": invalid
+                                }));
+                            } else {
+                                println!(
+                                    "  {} Found {} invalid package name(s):",
+                                    "✗".red(),
+                                    invalid.len()
+                                );
+                                for pkg in &invalid {
+                                    println!("      - {}", pkg);
+                                }
+                                println!(
+                                    "  {} These packages will fail during 'dcli sync'",
+                                    "ℹ".blue()
+                                );
                             }
-                            println!(
-                                "  {} These packages will fail during 'dcli sync'",
-                                "ℹ".blue()
-                            );
                         }
                     }
                 }
-            }
             }
         }
     }
