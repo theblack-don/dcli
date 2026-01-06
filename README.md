@@ -20,7 +20,7 @@ Built with Rust for performance and reliability.
 
 If dcli saves you time or makes your Arch life easier, consider supporting development:
 
-**[☕ Buy me a coffee on Ko-fi](https://ko-fi.com/theblackdon)**
+**[🥤 Buy me an orange soda on Ko-fi](https://ko-fi.com/theblackdon)**
 
 ## Quick Links
 
