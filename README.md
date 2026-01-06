@@ -28,7 +28,6 @@ If dcli saves you time or makes your Arch life easier, consider supporting devel
 - [Quick Start](#quick-start)
 - [Core Commands](#core-commands)
 - [Configuration](#configuration)
-- [Dotfiles Management](#dotfiles-management)
 - [Services Management](#services-management)
 - [AUR Package](#aur-package)
 
@@ -354,13 +353,22 @@ modules/
 └── hyprland/
     ├── module.yaml          # Main module definition
     ├── packages.yaml        # Package list
-    └── wayland-tools.yaml   # Additional package lists
+    ├── wayland-tools.yaml   # Additional package lists
+    └── dotfiles/            # Optional: dotfiles to sync
+        ├── hypr/
+        └── waybar/
 ```
 
 `module.yaml`:
 ```yaml
 description: Hyprland window manager
 post_install_hook: scripts/install-hypr-dotfiles.sh
+
+# Dotfiles configuration (optional)
+dotfiles_sync: true          # Auto-sync dotfiles/ directories to ~/.config/
+dotfiles:                    # Explicit dotfiles for custom paths
+  - source: hyprland.conf
+    target: ~/.hyprland.conf
 ```
 
 `packages.yaml`:
@@ -369,6 +377,85 @@ packages:
   - hyprland
   - waybar
   - wofi
+```
+
+#### Dotfiles Management
+
+dcli includes powerful dotfiles management with automatic conflict detection and flexible path mapping.
+
+**Automatic Sync Mode:**
+Enable `dotfiles_sync: true` to automatically sync all directories from `dotfiles/` to `~/.config/`:
+
+```yaml
+# module.yaml
+dotfiles_sync: true
+```
+
+With this structure:
+```
+modules/hyprland/
+├── module.yaml
+└── dotfiles/
+    ├── hypr/      → symlinked to ~/.config/hypr
+    └── waybar/    → symlinked to ~/.config/waybar
+```
+
+**Explicit Sync Mode:**
+Define custom source/target pairs for files outside `~/.config/`:
+
+```yaml
+# module.yaml
+dotfiles:
+  - source: .zshrc
+    target: ~/.zshrc
+  - source: .bashrc
+    target: ~/.bashrc
+  - source: config/starship.toml
+    target: ~/.config/starship.toml
+```
+
+**Hybrid Mode:**
+Use both together - explicit entries override automatic sync for the same target:
+
+```yaml
+# module.yaml
+dotfiles_sync: true          # Auto-sync directories to ~/.config/
+dotfiles:
+  - source: kitty            # Override automatic ~/.config/kitty
+    target: ~/.config/kitty-hypr
+  - source: .zshrc           # Additional file outside .config
+    target: ~/.zshrc
+```
+
+**Features:**
+- ✅ **Conflict Detection** - Errors if multiple modules target the same path
+- ✅ **Automatic Backups** - Backs up existing files before creating symlinks
+- ✅ **Flexible Paths** - Not limited to `~/.config/`, sync anywhere
+- ✅ **Hybrid Mode** - Mix automatic and explicit with precedence rules
+
+**Commands:**
+```bash
+dcli sync                    # Sync dotfiles during normal sync
+dcli sync --force-dotfiles   # Force re-sync even if already synced
+dcli sync --prune            # Remove dotfiles from disabled modules
+```
+
+**Dotfiles-Only Module:**
+Create modules that only manage dotfiles with no packages:
+
+```yaml
+# modules/dotfiles/module.yaml
+description: Personal dotfiles
+dotfiles_sync: true
+```
+
+```
+modules/dotfiles/
+├── module.yaml
+└── dotfiles/
+    ├── nvim/
+    ├── tmux/
+    └── zsh/
 ```
 
 ### Hook Behaviors
@@ -476,221 +563,6 @@ dcli repo push
 dcli repo pull
 dcli module enable gaming  # Shared module, different packages per host
 dcli sync
-```
-
----
-
-## Dotfiles Management
-
-dcli includes a powerful dotfiles management system inspired by GNU Stow, with automatic conflict detection and flexible path mapping.
-
-### Quick Start
-
-**Legacy Mode (Automatic):**
-Modules with a `dotfiles/` directory automatically sync to `~/.config/`:
-
-```
-modules/hyprland/
-├── module.yaml
-└── dotfiles/
-    ├── hypr/      → symlinked to ~/.config/hypr
-    └── waybar/    → symlinked to ~/.config/waybar
-```
-
-**New Mode (Explicit Control):**
-Create `dotfiles.yaml` for fine-grained control:
-
-```yaml
-# modules/hyprland/dotfiles.yaml
-
-# Shorthand form (implies ~/.config/)
-dotfiles:
-  - hypr          # dotfiles/hypr → ~/.config/hypr
-  - waybar        # dotfiles/waybar → ~/.config/waybar
-
-# Explicit form (custom paths)
-  - source: zshrc
-    target: ~/.zshrc
-  - source: scripts/startup.sh
-    target: ~/.local/bin/hypr-startup
-
-# Or use automatic mode (same as legacy)
-automatic: true
-```
-
-### Features
-
-**✅ Conflict Detection**
-If multiple modules try to sync to the same target, dcli will error with details:
-
-```
-Error: Dotfile conflicts detected:
-
-  Target: /home/user/.config/hypr
-  Conflicting modules:
-    - hyprland (source: /path/to/hyprland/dotfiles/hypr)
-    - niri (source: /path/to/niri/dotfiles/hypr)
-
-Resolution: Update dotfiles.yaml in conflicting modules to use different target paths.
-```
-
-**✅ Flexible Paths**
-Not limited to `~/.config/` - sync anywhere:
-
-```yaml
-dotfiles:
-  - source: bashrc
-    target: ~/.bashrc
-  - source: config/nvim
-    target: ~/.config/nvim
-  - source: bin/my-script
-    target: ~/.local/bin/my-script
-```
-
-**✅ Backwards Compatible**
-Existing modules with `dotfiles/` directories work without changes. Migrate when ready:
-
-```yaml
-# Option 1: Keep automatic behavior explicitly
-automatic: true
-
-# Option 2: List what to sync (more control)
-dotfiles:
-  - hypr
-  - waybar
-  # kitty intentionally not synced
-```
-
-### Configuration Modes
-
-**Mode 1: Automatic (Legacy)**
-```yaml
-automatic: true
-```
-Syncs everything in `dotfiles/` to `~/.config/` (only directories)
-
-**Mode 2: Shorthand**
-```yaml
-dotfiles:
-  - hypr                    # → ~/.config/hypr
-  - waybar                  # → ~/.config/waybar
-  - config/nvim             # → ~/.config/config/nvim (nested source)
-```
-
-**Mode 3: Explicit**
-```yaml
-dotfiles:
-  - source: zshrc
-    target: ~/.zshrc
-  - source: local/bin/script.sh
-    target: ~/.local/bin/script.sh
-```
-
-**Mode 4: Mixed**
-```yaml
-dotfiles:
-  - hypr                    # Shorthand
-  - source: bashrc          # Explicit
-    target: ~/.bashrc
-```
-
-### Resolving Conflicts
-
-When two modules have overlapping dotfiles:
-
-```yaml
-# modules/hyprland/dotfiles.yaml
-dotfiles:
-  - hypr
-  - source: kitty
-    target: ~/.config/kitty-hypr
-
-# modules/niri/dotfiles.yaml
-dotfiles:
-  - niri
-  - source: kitty
-    target: ~/.config/kitty-niri
-```
-
-### Directory Structure Examples
-
-**Basic Module:**
-```
-modules/hyprland/
-├── module.yaml
-├── dotfiles.yaml          # NEW: explicit control
-└── dotfiles/
-    ├── hypr/
-    └── waybar/
-```
-
-**Flexible Source Paths:**
-```
-modules/shell/
-├── module.yaml
-├── dotfiles.yaml
-├── zshrc                  # Source: zshrc (not in dotfiles/)
-├── bashrc                 # Source: bashrc
-└── config/
-    └── starship.toml      # Source: config/starship.toml
-```
-
-`dotfiles.yaml`:
-```yaml
-dotfiles:
-  - source: zshrc
-    target: ~/.zshrc
-  - source: bashrc
-    target: ~/.bashrc
-  - source: config/starship.toml
-    target: ~/.config/starship.toml
-```
-
-### Commands
-
-```bash
-dcli sync                    # Sync dotfiles during normal sync
-dcli sync --force-dotfiles   # Force re-sync even if already synced
-dcli sync --prune            # Remove dotfiles from disabled modules
-```
-
-### Validation Rules
-
-- `automatic` and `dotfiles` list are mutually exclusive
-- Source paths are relative to module root
-- Source paths must exist when syncing
-- Target paths support `~` expansion
-- Parent directories are created automatically
-- Backups are created before replacing existing files
-
-### Migration Guide
-
-**From Legacy to Explicit:**
-
-Before (automatic):
-```
-modules/hyprland/dotfiles/
-├── hypr/
-├── waybar/
-└── kitty/
-```
-
-After (explicit with same behavior):
-```yaml
-# dotfiles.yaml
-dotfiles:
-  - hypr
-  - waybar
-  - kitty
-```
-
-After (selective sync):
-```yaml
-# dotfiles.yaml
-dotfiles:
-  - hypr
-  - waybar
-  # kitty not included - won't sync
 ```
 
 ---
