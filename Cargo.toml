@@ -52,6 +52,10 @@ hostname = "0.4"
 # Progress bars and terminal UI
 indicatif = "0.17"
 
+# TUI framework
+ratatui = "0.28"
+crossterm = "0.28"
+
 # Temporary files and directories
 tempfile = "3.8"
 

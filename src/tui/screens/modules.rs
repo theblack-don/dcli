@@ -1,0 +1,46 @@
+use anyhow::Result;
+use crossterm::event::KeyEvent;
+use ratatui::{
+    layout::Rect,
+    style::{Color, Style},
+    text::Line,
+    widgets::{Block, Borders, Paragraph},
+    Frame,
+};
+
+use crate::config::{Config, ConfigPaths};
+use crate::tui::screens::{ScreenAction, ScreenTrait};
+
+#[derive(Clone, Default)]
+pub struct ModulesScreenState {
+    // Module list will go here
+}
+
+impl ScreenTrait for ModulesScreenState {
+    fn handle_key(&mut self, _key: KeyEvent) -> Result<Option<ScreenAction>> {
+        Ok(None)
+    }
+
+    fn render(
+        &mut self,
+        _paths: &ConfigPaths,
+        _config: &Config,
+        frame: &mut Frame,
+        area: Rect,
+    ) -> Result<()> {
+        let placeholder = Paragraph::new(vec![
+            Line::from("Modules Screen"),
+            Line::from(""),
+            Line::from("Coming soon..."),
+        ])
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Blue))
+                .title(" Modules "),
+        );
+
+        frame.render_widget(placeholder, area);
+        Ok(())
+    }
+}

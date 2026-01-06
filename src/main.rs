@@ -5,6 +5,7 @@ mod module;
 mod package;
 mod progress;
 mod services;
+mod tui;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -159,6 +160,9 @@ enum Commands {
 
     /// Edit configuration files with interactive TUI selector
     Edit,
+
+    /// Launch interactive TUI
+    Tui,
 }
 
 #[derive(Subcommand)]
@@ -384,6 +388,12 @@ fn main() -> Result<()> {
         }
         Commands::Edit => {
             commands::edit::run(&paths)?;
+        }
+        Commands::Tui => {
+            let terminal = tui::terminal::init()?;
+            let result = tui::run(paths, terminal);
+            tui::terminal::restore()?;
+            result?;
         }
     }
 
