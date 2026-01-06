@@ -770,6 +770,75 @@ packages:
 post_install_hook: scripts/setup-media.sh
 ```
 
+### Window Manager with Dotfiles
+
+```yaml
+# modules/bdots-niri/module.yaml
+description: "Niri scrollable-tiling Wayland compositor with dotfiles"
+
+# Conflicts with other desktop environments
+conflicts:
+  - bdots-kde
+
+# Auto-sync dotfiles from dotfiles/ to ~/.config/
+dotfiles_sync: true
+
+# Post-install hook for additional setup
+post_install_hook: "scripts/install-niri-dotfiles.sh"
+hook_behavior: ask
+
+# Load multiple package files
+package_files:
+  - niri-packages.yaml
+  - niri-themes.yaml
+  - dependencies.yaml
+  - default-apps.yaml
+```
+
+```yaml
+# modules/bdots-niri/niri-packages.yaml
+description: Niri scrollable-tiling Wayland compositor core packages
+
+packages:
+  - niri                           # Niri Wayland compositor
+  - xdg-desktop-portal-gnome       # Desktop portal
+  - wl-clipboard                   # Clipboard utilities
+  - cliphist                       # Clipboard history
+  - grim                           # Screenshot tool
+  - slurp                          # Region selector
+  - satty                          # Screenshot annotation
+  - swaybg                         # Background manager
+  - brightnessctl                  # Brightness control
+  - fuzzel                         # Application launcher
+  - mako                           # Notification daemon
+  - waybar                         # Status bar
+```
+
+**Directory Structure:**
+```
+modules/bdots-niri/
+├── module.yaml                    # Main module config
+├── niri-packages.yaml             # Core packages
+├── niri-themes.yaml               # Theme packages
+├── dependencies.yaml              # Dependencies
+├── default-apps.yaml              # Default applications
+├── scripts/
+│   └── install-niri-dotfiles.sh  # Post-install setup
+└── dotfiles/                      # Auto-synced to ~/.config/
+    ├── niri/
+    ├── waybar/
+    ├── mako/
+    ├── kitty/
+    ├── fish/
+    └── gtk-3.0/
+```
+
+**Usage:**
+```bash
+dcli module enable bdots-niri
+dcli sync                          # Installs packages & syncs dotfiles
+```
+
 ---
 
 ## Documentation
