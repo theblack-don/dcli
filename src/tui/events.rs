@@ -3,6 +3,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent}
 use std::time::Duration;
 
 /// Events that the TUI can handle
+#[allow(dead_code)]
 pub enum TuiEvent {
     /// Keyboard input
     Key(KeyEvent),

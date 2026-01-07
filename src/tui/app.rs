@@ -44,6 +44,7 @@ pub struct SidebarItem {
     pub icon: &'static str,
 }
 
+#[allow(dead_code)]
 pub enum Dialog {
     Confirm {
         title: String,
@@ -67,6 +68,7 @@ pub struct StatusMessage {
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub enum MessageLevel {
     Info,
     Success,
@@ -110,6 +112,7 @@ impl App {
     }
 
     /// Show a status message for N seconds
+    #[allow(dead_code)]
     pub fn show_message(&mut self, text: String, level: MessageLevel, duration_secs: u64) {
         self.status_message = Some(StatusMessage {
             text,
