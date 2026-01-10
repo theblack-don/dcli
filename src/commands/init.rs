@@ -213,6 +213,12 @@ system_backups:
   tool: {}                # Backup tool: timeshift or snapper
   snapper_config: root    # Snapper config name (if using snapper)
 
+# Update hooks (optional - run scripts before/after system updates)
+# update_hooks:
+#   pre_update: "scripts/pre-update.sh"   # Run before yay -Syu
+#   post_update: "scripts/post-update.sh" # Run after flatpak update
+#   behavior: ask                          # Options: ask, always, once, skip
+
 # Settings
 flatpak_scope: user
 auto_prune: false
@@ -473,6 +479,12 @@ system_backups:
   backup_on_update: true  # Create backup during dcli update
   tool: timeshift         # Backup tool: timeshift or snapper
   snapper_config: root    # Snapper config name (if using snapper)
+
+# Update hooks (optional - run scripts before/after system updates)
+# update_hooks:
+#   pre_update: "scripts/pre-update.sh"   # Run before yay -Syu
+#   post_update: "scripts/post-update.sh" # Run after flatpak update
+#   behavior: ask                          # Options: ask, always, once, skip
 
 # Settings
 flatpak_scope: user

@@ -323,6 +323,12 @@ system_backups:
   backup_on_update: true # Backup during update
   tool: timeshift       # timeshift or snapper
   snapper_config: root  # Snapper config name
+
+# Update hooks (optional)
+update_hooks:
+  pre_update: "scripts/pre-update.sh"   # Run before system update
+  post_update: "scripts/post-update.sh" # Run after system update
+  behavior: ask                          # ask | always | once | skip
 ```
 
 ### Module Format
@@ -460,7 +466,19 @@ modules/dotfiles/
 
 ### Hook Behaviors
 
-Control when post-install hooks run:
+Control when hooks run with independent behaviors for pre/post install:
+
+```yaml
+# Module hooks with separate behaviors
+pre_install_hook: "scripts/pre-setup.sh"
+pre_hook_behavior: "always"    # Runs every sync without asking
+
+post_install_hook: "scripts/post-setup.sh"
+post_hook_behavior: "ask"      # Prompts user each time
+
+# Legacy format (still supported)
+hook_behavior: "once"          # Applied to both if new fields not set
+```
 
 | Behavior | Description |
 |----------|-------------|
@@ -468,6 +486,24 @@ Control when post-install hooks run:
 | `always` | Run every sync, no questions |
 | `once` | Run once without prompting |
 | `skip` | Never run this hook |
+
+**Update Hooks** - Run scripts before/after system updates:
+
+```yaml
+# In host configuration
+update_hooks:
+  pre_update: "scripts/pre-update.sh"   # Before yay -Syu
+  post_update: "scripts/post-update.sh" # After flatpak update
+  behavior: ask                          # ask | always | once | skip
+```
+
+```bash
+dcli update               # Runs hooks (if configured)
+dcli update --no-hooks    # Skip hooks
+dcli hooks list           # Shows update hooks too
+dcli hooks reset update_pre    # Reset pre-update hook
+dcli hooks skip update_post    # Skip post-update hook
+```
 
 ---
 

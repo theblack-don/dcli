@@ -514,7 +514,7 @@ fn run_pre_install_hooks(
                 continue;
             }
 
-            let hook_behavior = module.hook_behavior();
+            let hook_behavior = module.pre_hook_behavior();
 
             // Check hook status
             match check_hook_status(paths, &format!("pre_{}", module_name), &hook_path)? {
@@ -715,7 +715,7 @@ fn run_post_install_hooks(
                 continue;
             }
 
-            let hook_behavior = module.hook_behavior();
+            let hook_behavior = module.post_hook_behavior();
 
             // Check hook status
             match check_hook_status(paths, module_name, &hook_path)? {
@@ -1042,14 +1042,14 @@ fn get_flatpak_version(package: &str) -> Result<Option<String>> {
     }
 }
 
-enum HookStatus {
+pub enum HookStatus {
     NotRun,
     Executed,
     Skipped,
     Modified, // Hook exists but script has been modified
 }
 
-fn check_hook_status(
+pub fn check_hook_status(
     paths: &ConfigPaths,
     module: &str,
     hook_path: &std::path::PathBuf,
@@ -1109,7 +1109,7 @@ fn check_hook_status(
     Ok(HookStatus::NotRun)
 }
 
-fn mark_hook_skipped(paths: &ConfigPaths, module: &str) -> Result<()> {
+pub fn mark_hook_skipped(paths: &ConfigPaths, module: &str) -> Result<()> {
     // Initialize or load hooks state file
     let mut yaml: serde_yaml::Value = if paths.hooks_state_file.exists() {
         let content = std::fs::read_to_string(&paths.hooks_state_file)?;

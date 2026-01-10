@@ -122,6 +122,51 @@ pub fn list(paths: &ConfigPaths, json: bool) -> Result<()> {
         }
     }
 
+    // Check for update hooks
+    if let Some(pre_script) = &config.update_hooks.pre_update {
+        let hook_path = if std::path::Path::new(pre_script).is_absolute() {
+            std::path::PathBuf::from(pre_script)
+        } else {
+            paths.config_dir.join(pre_script)
+        };
+
+        if hook_path.exists() && !hook_path.is_dir() {
+            let status_info = hooks_state.get("update_pre");
+            hooks.push(HookStatus {
+                module: "global".to_string(),
+                hook_type: "pre-update".to_string(),
+                script: Some(hook_path.display().to_string()),
+                status: status_info
+                    .map(|s| s.status.clone())
+                    .unwrap_or_else(|| "not_run".to_string()),
+                executed_at: status_info.and_then(|s| s.executed_at.clone()),
+                script_hash: status_info.and_then(|s| s.script_hash.clone()),
+            });
+        }
+    }
+
+    if let Some(post_script) = &config.update_hooks.post_update {
+        let hook_path = if std::path::Path::new(post_script).is_absolute() {
+            std::path::PathBuf::from(post_script)
+        } else {
+            paths.config_dir.join(post_script)
+        };
+
+        if hook_path.exists() && !hook_path.is_dir() {
+            let status_info = hooks_state.get("update_post");
+            hooks.push(HookStatus {
+                module: "global".to_string(),
+                hook_type: "post-update".to_string(),
+                script: Some(hook_path.display().to_string()),
+                status: status_info
+                    .map(|s| s.status.clone())
+                    .unwrap_or_else(|| "not_run".to_string()),
+                executed_at: status_info.and_then(|s| s.executed_at.clone()),
+                script_hash: status_info.and_then(|s| s.script_hash.clone()),
+            });
+        }
+    }
+
     if json {
         let output = HooksListOutput { hooks };
         println!("{}", serde_json::to_string_pretty(&output)?);
@@ -140,10 +185,12 @@ pub fn list(paths: &ConfigPaths, json: bool) -> Result<()> {
                     _ => "? Unknown".red(),
                 };
 
-                let type_label = if hook.hook_type == "pre-install" {
-                    "Pre ".yellow()
-                } else {
-                    "Post".cyan()
+                let type_label = match hook.hook_type.as_str() {
+                    "pre-install" => "Pre ".yellow(),
+                    "post-install" => "Post".cyan(),
+                    "pre-update" => "PreU".magenta(),
+                    "post-update" => "PstU".magenta(),
+                    _ => "    ".white(),
                 };
 
                 println!("{} {} {}", status_display, type_label, hook.module.cyan());
@@ -169,10 +216,16 @@ pub fn reset(paths: &ConfigPaths, module: &str) -> Result<()> {
     let mut hooks_state = load_hooks_state(paths)?;
 
     if !hooks_state.contains_key(module) {
+        let hook_desc = if module == "update_pre" || module == "update_post" {
+            format!("{} hook", module.replace('_', "-"))
+        } else {
+            format!("hook for module '{}'", module)
+        };
+
         println!(
-            "{} Hook for module '{}' is already in 'not run' state",
+            "{} {} is already in 'not run' state",
             "→".blue(),
-            module.yellow()
+            hook_desc.yellow()
         );
         return Ok(());
     }
@@ -180,10 +233,16 @@ pub fn reset(paths: &ConfigPaths, module: &str) -> Result<()> {
     hooks_state.remove(module);
     save_hooks_state(paths, &hooks_state)?;
 
+    let hook_desc = if module == "update_pre" || module == "update_post" {
+        format!("{} hook", module.replace('_', "-"))
+    } else {
+        format!("hook for module '{}'", module)
+    };
+
     println!(
-        "{} Reset hook for module '{}' - will run on next sync",
+        "{} Reset {} - will run on next invocation",
         "✓".green(),
-        module.yellow()
+        hook_desc.yellow()
     );
 
     Ok(())
@@ -193,7 +252,42 @@ pub fn reset(paths: &ConfigPaths, module: &str) -> Result<()> {
 pub fn skip(paths: &ConfigPaths, module: &str) -> Result<()> {
     let mut hooks_state = load_hooks_state(paths)?;
 
-    // Get module to check if it has a hook
+    // Handle update hooks specially
+    if module == "update_pre" || module == "update_post" {
+        let config = load_config(paths)?;
+
+        // Verify the hook exists in config
+        let hook_exists = if module == "update_pre" {
+            config.update_hooks.pre_update.is_some()
+        } else {
+            config.update_hooks.post_update.is_some()
+        };
+
+        if !hook_exists {
+            anyhow::bail!("{} hook is not configured", module.replace('_', "-"));
+        }
+
+        hooks_state.insert(
+            module.to_string(),
+            HookStateEntry {
+                status: "skipped".to_string(),
+                script_hash: None,
+                executed_at: None,
+            },
+        );
+
+        save_hooks_state(paths, &hooks_state)?;
+
+        println!(
+            "{} Marked {} hook as skipped - will not run during updates",
+            "✓".green(),
+            module.replace('_', "-").yellow()
+        );
+
+        return Ok(());
+    }
+
+    // Handle module hooks
     let config = load_config(paths)?;
     if !config.enabled_modules.contains(&module.to_string()) {
         anyhow::bail!("Module '{}' is not enabled", module);

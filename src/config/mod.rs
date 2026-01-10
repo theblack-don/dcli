@@ -66,6 +66,10 @@ pub struct Config {
     #[serde(default)]
     pub services: ServicesConfig,
 
+    /// Update hooks configuration
+    #[serde(default)]
+    pub update_hooks: UpdateHooksConfig,
+
     /// Editor to use for config file editing (falls back to $EDITOR env var)
     #[serde(default)]
     pub editor: Option<String>,
@@ -230,6 +234,32 @@ fn default_max_backups() -> u32 {
     5
 }
 
+/// Update hooks configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateHooksConfig {
+    /// Pre-update hook script (runs before system update)
+    #[serde(default)]
+    pub pre_update: Option<String>,
+
+    /// Post-update hook script (runs after system update)
+    #[serde(default)]
+    pub post_update: Option<String>,
+
+    /// Hook behavior: "ask" (default), "always", "once", "skip"
+    #[serde(default = "default_hook_behavior")]
+    pub behavior: String,
+}
+
+impl Default for UpdateHooksConfig {
+    fn default() -> Self {
+        Self {
+            pre_update: None,
+            post_update: None,
+            behavior: "ask".to_string(),
+        }
+    }
+}
+
 /// System services configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServicesConfig {
@@ -330,8 +360,17 @@ pub struct PackageList {
     pub post_install_hook: Option<String>,
 
     /// Hook behavior: "ask" (default), "always", "skip", "once" (only in modules)
+    /// DEPRECATED: Use pre_hook_behavior and post_hook_behavior for independent control
     #[serde(default = "default_hook_behavior")]
     pub hook_behavior: String,
+
+    /// Pre-install hook behavior (overrides hook_behavior for pre-install hook)
+    #[serde(default)]
+    pub pre_hook_behavior: Option<String>,
+
+    /// Post-install hook behavior (overrides hook_behavior for post-install hook)
+    #[serde(default)]
+    pub post_hook_behavior: Option<String>,
 }
 
 /// Module structure - can be either legacy (single file) or directory-based
@@ -377,10 +416,41 @@ impl ModuleStructure {
     }
 
     /// Get hook behavior from either format
+    #[allow(dead_code)]
     pub fn hook_behavior(&self) -> &str {
         match self {
             ModuleStructure::Legacy { content, .. } => &content.hook_behavior,
             ModuleStructure::Directory(dir) => &dir.manifest.hook_behavior,
+        }
+    }
+
+    /// Get pre-install hook behavior (with fallback to hook_behavior)
+    pub fn pre_hook_behavior(&self) -> &str {
+        match self {
+            ModuleStructure::Legacy { content, .. } => content
+                .pre_hook_behavior
+                .as_deref()
+                .unwrap_or(&content.hook_behavior),
+            ModuleStructure::Directory(dir) => dir
+                .manifest
+                .pre_hook_behavior
+                .as_deref()
+                .unwrap_or(&dir.manifest.hook_behavior),
+        }
+    }
+
+    /// Get post-install hook behavior (with fallback to hook_behavior)
+    pub fn post_hook_behavior(&self) -> &str {
+        match self {
+            ModuleStructure::Legacy { content, .. } => content
+                .post_hook_behavior
+                .as_deref()
+                .unwrap_or(&content.hook_behavior),
+            ModuleStructure::Directory(dir) => dir
+                .manifest
+                .post_hook_behavior
+                .as_deref()
+                .unwrap_or(&dir.manifest.hook_behavior),
         }
     }
 
@@ -461,8 +531,17 @@ pub struct ModuleManifest {
     pub post_install_hook: Option<String>,
 
     /// Hook behavior: "ask" (default), "always", "skip", "once"
+    /// DEPRECATED: Use pre_hook_behavior and post_hook_behavior for independent control
     #[serde(default = "default_hook_behavior")]
     pub hook_behavior: String,
+
+    /// Pre-install hook behavior (overrides hook_behavior for pre-install hook)
+    #[serde(default)]
+    pub pre_hook_behavior: Option<String>,
+
+    /// Post-install hook behavior (overrides hook_behavior for post-install hook)
+    #[serde(default)]
+    pub post_hook_behavior: Option<String>,
 
     /// Explicit list of package files to load (empty = auto-discover)
     #[serde(default)]

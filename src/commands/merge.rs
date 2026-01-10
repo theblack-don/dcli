@@ -227,6 +227,8 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             pre_install_hook: None,
             post_install_hook: None,
             hook_behavior: "ask".to_string(),
+            pre_hook_behavior: None,
+            post_hook_behavior: None,
         }
     };
 
@@ -451,6 +453,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             config_backups: crate::config::ConfigBackupsSettings::default(),
             system_backups: crate::config::SystemBackupsSettings::default(),
             services: crate::config::ServicesConfig::default(),
+            update_hooks: crate::config::UpdateHooksConfig::default(),
             editor: None,
             aur_helper: None,
         }

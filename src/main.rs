@@ -86,6 +86,10 @@ enum Commands {
         /// Skip automatic backup
         #[arg(long)]
         no_backup: bool,
+
+        /// Skip update hooks
+        #[arg(long)]
+        no_hooks: bool,
     },
 
     /// Add unmanaged installed packages to system-packages.yaml
@@ -292,8 +296,11 @@ fn main() -> Result<()> {
                 }
             }
         },
-        Commands::Update { no_backup } => {
-            commands::update::run(&paths, no_backup)?;
+        Commands::Update {
+            no_backup,
+            no_hooks,
+        } => {
+            commands::update::run(&paths, no_backup, no_hooks)?;
         }
         Commands::Merge { dry_run, services } => {
             commands::merge::run(&paths, dry_run, services)?;
