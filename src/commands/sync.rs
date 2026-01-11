@@ -61,6 +61,22 @@ impl Default for ModulesState {
     }
 }
 
+/// Summary of package installation results
+#[derive(Debug, Clone)]
+struct InstallationSummary {
+    succeeded: Vec<String>,
+    failed: Vec<(String, String)>, // (package_name, error_message)
+}
+
+impl InstallationSummary {
+    fn new() -> Self {
+        Self {
+            succeeded: Vec::new(),
+            failed: Vec::new(),
+        }
+    }
+}
+
 fn load_modules_state(state_file: &Path) -> Result<ModulesState> {
     if !state_file.exists() {
         return Ok(ModulesState::default());
@@ -176,9 +192,11 @@ fn install_module_packages(
     paths: &ConfigPaths,
     packages: &[Package],
     flatpak_scope: &FlatpakScope,
-) -> Result<()> {
+) -> Result<InstallationSummary> {
+    let mut summary = InstallationSummary::new();
+
     if packages.is_empty() {
-        return Ok(());
+        return Ok(summary);
     }
 
     // Separate pacman and flatpak packages
@@ -202,7 +220,19 @@ fn install_module_packages(
             .context("Failed to install pacman packages")?;
 
         if !status.success() {
-            return Err(anyhow!("Package installation failed"));
+            // On failure, mark all pacman packages as failed
+            let error_msg = format!(
+                "Batch installation failed (exit code: {})",
+                status.code().unwrap_or(-1)
+            );
+            for pkg in pacman_pkgs {
+                summary.failed.push((pkg.name.clone(), error_msg.clone()));
+            }
+        } else {
+            // On success, mark all pacman packages as succeeded
+            for pkg in pacman_pkgs {
+                summary.succeeded.push(pkg.name.clone());
+            }
         }
     }
 
@@ -223,12 +253,127 @@ fn install_module_packages(
                 .context(format!("Failed to install flatpak: {}", pkg.name))?;
 
             if !status.success() {
-                return Err(anyhow!("Flatpak installation failed: {}", pkg.name));
+                let error_msg = format!(
+                    "Installation failed (exit code: {})",
+                    status.code().unwrap_or(-1)
+                );
+                summary.failed.push((pkg.name.clone(), error_msg));
+            } else {
+                summary.succeeded.push(pkg.name.clone());
             }
         }
     }
 
-    Ok(())
+    Ok(summary)
+}
+
+/// Install packages one-at-a-time in strict order
+fn install_module_packages_strict_order(
+    paths: &ConfigPaths,
+    packages: &[Package],
+    flatpak_scope: &FlatpakScope,
+) -> Result<InstallationSummary> {
+    let mut summary = InstallationSummary::new();
+
+    if packages.is_empty() {
+        return Ok(summary);
+    }
+
+    // Separate pacman and flatpak packages (preserving order within each type)
+    let (pacman_pkgs, flatpak_pkgs): (Vec<_>, Vec<_>) = packages
+        .iter()
+        .partition(|p| matches!(p.package_type, PackageType::Pacman));
+
+    // Get AUR helper once
+    let config = load_config(paths)?;
+    let aur_helper = crate::config::resolve_aur_helper(&config)?;
+
+    // Install pacman packages one at a time
+    let pacman_total = pacman_pkgs.len();
+    for (idx, pkg) in pacman_pkgs.iter().enumerate() {
+        let pkg_num = idx + 1;
+        print!(
+            "  {} Installing package {}/{}: {}... ",
+            "→".blue(),
+            pkg_num,
+            pacman_total,
+            pkg.name.cyan()
+        );
+        io::Write::flush(&mut io::stdout()).ok();
+
+        let result = std::process::Command::new(&aur_helper)
+            .args(&["-S", "--needed", "--noconfirm", &pkg.name])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+
+        match result {
+            Ok(status) if status.success() => {
+                println!("{}", "✓".green());
+                summary.succeeded.push(pkg.name.clone());
+            }
+            Ok(status) => {
+                println!("{}", "✗".red());
+                let error_msg = format!(
+                    "Installation failed (exit code: {})",
+                    status.code().unwrap_or(-1)
+                );
+                summary.failed.push((pkg.name.clone(), error_msg));
+            }
+            Err(e) => {
+                println!("{}", "✗".red());
+                let error_msg = format!("Failed to execute installer: {}", e);
+                summary.failed.push((pkg.name.clone(), error_msg));
+            }
+        }
+    }
+
+    // Install flatpak packages one at a time
+    let flatpak_total = flatpak_pkgs.len();
+    let scope_flag = match flatpak_scope {
+        FlatpakScope::User => "--user",
+        FlatpakScope::System => "--system",
+    };
+
+    for (idx, pkg) in flatpak_pkgs.iter().enumerate() {
+        let pkg_num = idx + 1;
+        print!(
+            "  {} Installing flatpak {}/{}: {}... ",
+            "→".blue(),
+            pkg_num,
+            flatpak_total,
+            pkg.name.cyan()
+        );
+        io::Write::flush(&mut io::stdout()).ok();
+
+        let result = std::process::Command::new("flatpak")
+            .args(&["install", "-y", scope_flag, &pkg.name])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+
+        match result {
+            Ok(status) if status.success() => {
+                println!("{}", "✓".green());
+                summary.succeeded.push(pkg.name.clone());
+            }
+            Ok(status) => {
+                println!("{}", "✗".red());
+                let error_msg = format!(
+                    "Installation failed (exit code: {})",
+                    status.code().unwrap_or(-1)
+                );
+                summary.failed.push((pkg.name.clone(), error_msg));
+            }
+            Err(e) => {
+                println!("{}", "✗".red());
+                let error_msg = format!("Failed to execute flatpak: {}", e);
+                summary.failed.push((pkg.name.clone(), error_msg));
+            }
+        }
+    }
+
+    Ok(summary)
 }
 
 /// Refresh package database after repo changes
@@ -369,18 +514,54 @@ fn sync_modules_sequential(
                 .collect();
 
             if !packages_to_install.is_empty() {
-                println!(
-                    "  {} Installing {} package{} (from {} total)...",
-                    "→".blue(),
-                    packages_to_install.len(),
-                    if packages_to_install.len() == 1 {
-                        ""
-                    } else {
-                        "s"
-                    },
-                    total_packages
-                );
-                install_module_packages(paths, &packages_to_install, &config.flatpak_scope)?;
+                let summary = if config.strict_package_order {
+                    println!(
+                        "  {} Installing packages sequentially (strict order)...",
+                        "→".blue()
+                    );
+                    install_module_packages_strict_order(
+                        paths,
+                        &packages_to_install,
+                        &config.flatpak_scope,
+                    )?
+                } else {
+                    println!(
+                        "  {} Installing {} package{} (from {} total)...",
+                        "→".blue(),
+                        packages_to_install.len(),
+                        if packages_to_install.len() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        },
+                        total_packages
+                    );
+                    install_module_packages(paths, &packages_to_install, &config.flatpak_scope)?
+                };
+
+                // Print summary
+                if !summary.failed.is_empty() {
+                    println!(
+                        "  {} {} succeeded, {} failed",
+                        "!".yellow(),
+                        summary.succeeded.len(),
+                        summary.failed.len()
+                    );
+                    for (pkg, err) in &summary.failed {
+                        println!("    {} {}: {}", "✗".red(), pkg, err);
+                    }
+                } else if !summary.succeeded.is_empty() {
+                    println!(
+                        "  {} All {} package{} installed successfully",
+                        "✓".green(),
+                        summary.succeeded.len(),
+                        if summary.succeeded.len() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    );
+                }
             } else {
                 println!(
                     "  {} All {} package{} already installed",
@@ -519,6 +700,114 @@ pub fn run(
             // Sync default applications
             if !dry_run {
                 sync_defaults(paths, &config, json)?;
+            }
+
+            // Prune packages from disabled modules if auto_prune is enabled
+            if should_prune {
+                let pkg_manager = PackageManager::new(paths.clone());
+                let declared = pkg_manager.get_declared_packages(&config)?;
+
+                println!();
+                println!("{}", "Checking for packages to prune...".bold());
+
+                // Load state file to find packages from disabled modules
+                if let Ok(state) = load_state_file(paths) {
+                    let declared_names: HashSet<String> =
+                        declared.iter().map(|p| p.name.clone()).collect();
+
+                    let mut pacman_to_remove: Vec<String> = Vec::new();
+                    let mut flatpak_to_remove: Vec<String> = Vec::new();
+
+                    // Get currently installed packages
+                    let installed_pacman = pkg_manager.get_installed_pacman_packages()?;
+                    let installed_pacman_map: HashMap<String, String> =
+                        installed_pacman.into_iter().collect();
+
+                    let flatpak_scope_str = match config.flatpak_scope {
+                        FlatpakScope::User => "--user",
+                        FlatpakScope::System => "--system",
+                    };
+                    let installed_flatpaks =
+                        pkg_manager.get_installed_flatpaks(flatpak_scope_str)?;
+                    let installed_flatpak_set: HashSet<String> =
+                        installed_flatpaks.into_iter().collect();
+
+                    for state_pkg in state.packages {
+                        if !declared_names.contains(&state_pkg.name) {
+                            match state_pkg.pkg_type.as_deref() {
+                                Some("flatpak") => {
+                                    if installed_flatpak_set.contains(&state_pkg.name) {
+                                        flatpak_to_remove.push(state_pkg.name);
+                                    }
+                                }
+                                _ => {
+                                    // Pacman package (default)
+                                    if installed_pacman_map.contains_key(&state_pkg.name) {
+                                        pacman_to_remove.push(state_pkg.name);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Remove packages
+                    if !pacman_to_remove.is_empty() {
+                        println!(
+                            "  {} Removing {} pacman package{} from disabled modules...",
+                            "→".blue(),
+                            pacman_to_remove.len(),
+                            if pacman_to_remove.len() == 1 { "" } else { "s" }
+                        );
+
+                        let aur_helper = crate::config::resolve_aur_helper(&config)?;
+                        let status = std::process::Command::new(&aur_helper)
+                            .args(&["-R", "--noconfirm"])
+                            .args(&pacman_to_remove)
+                            .status()
+                            .context("Failed to remove pacman packages")?;
+
+                        if status.success() {
+                            println!("  {} Removed pacman packages", "✓".green());
+                        } else {
+                            println!("  {} Failed to remove some pacman packages", "!".yellow());
+                        }
+                    }
+
+                    if !flatpak_to_remove.is_empty() {
+                        println!(
+                            "  {} Removing {} flatpak{} from disabled modules...",
+                            "→".blue(),
+                            flatpak_to_remove.len(),
+                            if flatpak_to_remove.len() == 1 {
+                                ""
+                            } else {
+                                "s"
+                            }
+                        );
+
+                        let scope_flag = match config.flatpak_scope {
+                            FlatpakScope::User => "--user",
+                            FlatpakScope::System => "--system",
+                        };
+
+                        for pkg in &flatpak_to_remove {
+                            let status = std::process::Command::new("flatpak")
+                                .args(&["uninstall", "-y", scope_flag, pkg])
+                                .status()
+                                .context(format!("Failed to remove flatpak: {}", pkg))?;
+
+                            if !status.success() {
+                                println!("  {} Failed to remove {}", "!".yellow(), pkg);
+                            }
+                        }
+
+                        println!("  {} Removed flatpak packages", "✓".green());
+                    }
+
+                    if pacman_to_remove.is_empty() && flatpak_to_remove.is_empty() {
+                        println!("  {} No packages to prune", "✓".green());
+                    }
+                }
             }
 
             // Update state file with all packages

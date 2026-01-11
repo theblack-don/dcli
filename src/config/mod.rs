@@ -58,6 +58,11 @@ pub struct Config {
     #[serde(default = "default_module_processing")]
     pub module_processing: ModuleProcessing,
 
+    /// Install packages one-at-a-time in strict order (default: false)
+    /// Only applies when module_processing is "sequential"
+    #[serde(default = "default_strict_package_order")]
+    pub strict_package_order: bool,
+
     /// Configuration backup settings
     #[serde(default)]
     pub config_backups: ConfigBackupsSettings,
@@ -321,6 +326,10 @@ pub enum ModuleProcessing {
 
 fn default_module_processing() -> ModuleProcessing {
     ModuleProcessing::Parallel
+}
+
+fn default_strict_package_order() -> bool {
+    false
 }
 
 /// Default applications configuration

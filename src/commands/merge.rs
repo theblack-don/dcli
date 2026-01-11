@@ -469,6 +469,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             update_hooks: crate::config::UpdateHooksConfig::default(),
             default_apps: crate::config::DefaultAppsConfig::default(),
             module_processing: crate::config::ModuleProcessing::Parallel,
+            strict_package_order: false,
             editor: None,
             aur_helper: None,
         }
@@ -756,6 +757,7 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             update_hooks: crate::config::UpdateHooksConfig::default(),
             default_apps: crate::config::DefaultAppsConfig::default(),
             module_processing: crate::config::ModuleProcessing::Parallel,
+            strict_package_order: false,
             editor: None,
             aur_helper: None,
         }

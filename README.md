@@ -676,6 +676,41 @@ After all modules:
   6. Sync services & defaults
 ```
 
+### Strict Package Order
+
+When using sequential module processing, you can enable strict package ordering to install packages one-at-a-time in the exact order they appear in the module:
+
+```yaml
+module_processing: sequential
+strict_package_order: true  # Install packages one at a time (default: false)
+```
+
+**With `strict_package_order: true`:**
+- Packages install one-at-a-time instead of in batches
+- Installation order matches the package order in module files
+- All pacman/AUR packages install first, then all flatpaks
+- Installation continues even if individual packages fail
+- A summary shows which packages succeeded or failed
+- Uses `--noconfirm` flag for non-interactive installation
+
+**Example output:**
+```
+→ Processing module 2/3: gaming
+  → Installing packages sequentially (strict order)...
+  → Installing package 1/5: steam
+  → Installing package 2/5: lutris
+  → Installing package 3/5: wine
+  → Installing package 4/5: proton-ge
+  → Installing package 5/5: gamemode
+  ✓ All 5 packages installed successfully
+```
+
+**When to use:**
+- Package installation order matters (e.g., dependencies between packages)
+- You want visibility into which specific package is installing
+- You need to debug package installation issues
+- Certain packages must install before others in the same module
+
 ### Use Cases
 
 **Custom Repository Module:**

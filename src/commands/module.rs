@@ -165,6 +165,15 @@ fn display_module_inline(name: &str, description: &str, pkg_count: usize, is_ena
 }
 
 pub fn enable(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<()> {
+    enable_internal(paths, module_name, json, true)
+}
+
+fn enable_internal(
+    paths: &ConfigPaths,
+    module_name: &str,
+    json: bool,
+    prompt_sync: bool,
+) -> Result<()> {
     let spinner = if !json {
         Some(crate::progress::create_spinner("Checking module..."))
     } else {
@@ -270,22 +279,26 @@ pub fn enable(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<()> 
             "{}",
             format!("✓ Enabled module '{}'", resolved_name).green()
         );
-        println!();
 
-        // Prompt to sync
-        print!("Run sync now to install packages? [Y/n] ");
-        io::stdout().flush()?;
-
-        let mut input = String::new();
-        io::stdin().read_line(&mut input)?;
-        let input = input.trim().to_lowercase();
-
-        if input.is_empty() || input == "y" || input == "yes" {
+        // Only prompt to sync if this is a single module enable (not bulk)
+        if prompt_sync {
             println!();
-            // Run sync command
-            crate::commands::sync::run(paths, false, false, false, false, false, false, false)?;
-        } else {
-            println!("Skipped sync. Run 'dcli sync' later to install packages.");
+
+            // Prompt to sync
+            print!("Run sync now to install packages? [Y/n] ");
+            io::stdout().flush()?;
+
+            let mut input = String::new();
+            io::stdin().read_line(&mut input)?;
+            let input = input.trim().to_lowercase();
+
+            if input.is_empty() || input == "y" || input == "yes" {
+                println!();
+                // Run sync command
+                crate::commands::sync::run(paths, false, false, false, false, false, false, false)?;
+            } else {
+                println!("Skipped sync. Run 'dcli sync' later to install packages.");
+            }
         }
     }
 
@@ -436,7 +449,7 @@ pub fn enable_interactive(paths: &ConfigPaths) -> Result<()> {
     for module_name in &module_names {
         println!("{} Enabling: {}", "→".blue(), module_name.green());
 
-        if let Err(e) = enable(paths, module_name, false) {
+        if let Err(e) = enable_internal(paths, module_name, false, false) {
             failed_count += 1;
             eprintln!("{} Failed to enable: {} - {}", "✗".red(), module_name, e);
         } else {
@@ -451,7 +464,22 @@ pub fn enable_interactive(paths: &ConfigPaths) -> Result<()> {
             "✓".green(),
             enabled_count
         );
-        println!("Run 'dcli sync' to install packages");
+
+        // Prompt to sync once for all modules
+        print!("Run sync now to install packages? [Y/n] ");
+        io::stdout().flush()?;
+
+        let mut input = String::new();
+        io::stdin().read_line(&mut input)?;
+        let input = input.trim().to_lowercase();
+
+        if input.is_empty() || input == "y" || input == "yes" {
+            println!();
+            // Run sync command
+            crate::commands::sync::run(paths, false, false, false, false, false, false, false)?;
+        } else {
+            println!("Skipped sync. Run 'dcli sync' later to install packages.");
+        }
     }
     if failed_count > 0 {
         println!(
