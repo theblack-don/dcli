@@ -1,5 +1,6 @@
 mod commands;
 mod config;
+mod defaults;
 mod dotfiles;
 mod module;
 mod package;
@@ -101,6 +102,10 @@ enum Commands {
         /// Merge currently enabled services instead of packages
         #[arg(long)]
         services: bool,
+
+        /// Merge current default applications
+        #[arg(long)]
+        defaults: bool,
     },
 
     /// Migrate from old structure (packages/) to new structure (hosts/, modules/)
@@ -302,8 +307,12 @@ fn main() -> Result<()> {
         } => {
             commands::update::run(&paths, no_backup, no_hooks)?;
         }
-        Commands::Merge { dry_run, services } => {
-            commands::merge::run(&paths, dry_run, services)?;
+        Commands::Merge {
+            dry_run,
+            services,
+            defaults,
+        } => {
+            commands::merge::run(&paths, dry_run, services, defaults)?;
         }
         Commands::Migrate { dry_run } => {
             commands::migrate::run(&paths, dry_run)?;

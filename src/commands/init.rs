@@ -194,6 +194,11 @@ description: {}
 # Enabled modules
 enabled_modules: []
 
+# Module processing mode
+# parallel: Collect and install all modules at once (faster, default)
+# sequential: Process modules one-by-one in enabled_modules order (more control)
+module_processing: parallel
+
 # Host-specific packages
 packages: []
 
@@ -460,6 +465,11 @@ description: {}
 
 # Enabled modules
 enabled_modules: []
+
+# Module processing mode
+# parallel: Collect and install all modules at once (faster, default)
+# sequential: Process modules one-by-one in enabled_modules order (more control)
+module_processing: parallel
 
 # Host-specific packages
 packages: []

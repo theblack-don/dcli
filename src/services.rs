@@ -1,11 +1,11 @@
-use anyhow::{Context, Result, anyhow};
-use serde::{Deserialize, Serialize};
-use std::process::Command;
-use std::path::Path;
-use std::fs;
-use colored::Colorize;
-use log::{debug, warn, info};
+use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
+use colored::Colorize;
+use log::{debug, info, warn};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
 
 /// Represents the state of a systemd service
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,7 +131,10 @@ impl ServiceManager {
             _ => ServiceState::Unknown,
         };
 
-        debug!("Service {} enabled state: {:?} (raw: {})", service, state, state_str);
+        debug!(
+            "Service {} enabled state: {:?} (raw: {})",
+            service, state, state_str
+        );
         Ok(state)
     }
 
@@ -162,7 +165,12 @@ impl ServiceManager {
         debug!("Checking if service exists: {}", service);
 
         let output = Command::new("systemctl")
-            .args(["list-unit-files", "--type=service", "--no-pager", "--no-legend"])
+            .args([
+                "list-unit-files",
+                "--type=service",
+                "--no-pager",
+                "--no-legend",
+            ])
             .output();
 
         if let Ok(output) = output {
@@ -198,7 +206,10 @@ impl ServiceManager {
             return Err(anyhow!("Service name cannot be empty"));
         }
 
-        if !service.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '@') {
+        if !service
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '@')
+        {
             return Err(anyhow!(
                 "Invalid service name '{}': service names can only contain alphanumeric characters, dashes, underscores, dots, and @",
                 service
@@ -285,7 +296,13 @@ impl ServiceManager {
         debug!("Getting all enabled services");
 
         let output = Command::new("systemctl")
-            .args(["list-unit-files", "--type=service", "--state=enabled", "--no-pager", "--no-legend"])
+            .args([
+                "list-unit-files",
+                "--type=service",
+                "--state=enabled",
+                "--no-pager",
+                "--no-legend",
+            ])
             .output()
             .context("Failed to get enabled services")?;
 
@@ -339,7 +356,10 @@ impl ServiceManager {
         // Check for conflicts (service in both enabled and disabled)
         for service in enabled_services {
             if disabled_services.contains(service) {
-                warn!("Service {} is in both enabled and disabled lists, skipping", service);
+                warn!(
+                    "Service {} is in both enabled and disabled lists, skipping",
+                    service
+                );
                 report.errors.push(ServiceError {
                     service_name: service.clone(),
                 });
@@ -373,15 +393,28 @@ impl ServiceManager {
                 }
             };
 
+            // Track if we just enabled this service in this sync
+            let mut just_enabled = false;
+
             // Enable if not already enabled
             if !current_state.is_enabled() {
                 match Self::enable_service(service) {
                     Ok(_) => {
-                        println!("  {} {}", "✓".green(), format!("Enabled {}", service).green());
+                        println!(
+                            "  {} {}",
+                            "✓".green(),
+                            format!("Enabled {}", service).green()
+                        );
                         report.services_enabled.push(service.clone());
+                        just_enabled = true;
                     }
                     Err(e) => {
-                        eprintln!("  {} {}: {}", "✗".red(), format!("Failed to enable {}", service).red(), e);
+                        eprintln!(
+                            "  {} {}: {}",
+                            "✗".red(),
+                            format!("Failed to enable {}", service).red(),
+                            e
+                        );
                         report.errors.push(ServiceError {
                             service_name: service.clone(),
                         });
@@ -390,28 +423,40 @@ impl ServiceManager {
                 }
             }
 
-            // Start if not already active
-            let active_state = match Self::get_active_state(service) {
-                Ok(state) => state,
-                Err(_e) => {
-                    report.errors.push(ServiceError {
-                        service_name: service.clone(),
-                    });
-                    continue;
-                }
-            };
-
-            if active_state != ServiceActiveState::Active {
-                match Self::start_service(service) {
-                    Ok(_) => {
-                        println!("  {} {}", "✓".green(), format!("Started {}", service).green());
-                        report.services_started.push(service.clone());
-                    }
-                    Err(e) => {
-                        eprintln!("  {} {}: {}", "✗".red(), format!("Failed to start {}", service).red(), e);
+            // Only start if we just enabled it (not already running)
+            // This prevents trying to start already-running services on every sync
+            if just_enabled {
+                let active_state = match Self::get_active_state(service) {
+                    Ok(state) => state,
+                    Err(_e) => {
                         report.errors.push(ServiceError {
                             service_name: service.clone(),
                         });
+                        continue;
+                    }
+                };
+
+                if active_state != ServiceActiveState::Active {
+                    match Self::start_service(service) {
+                        Ok(_) => {
+                            println!(
+                                "  {} {}",
+                                "✓".green(),
+                                format!("Started {}", service).green()
+                            );
+                            report.services_started.push(service.clone());
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "  {} {}: {}",
+                                "✗".red(),
+                                format!("Failed to start {}", service).red(),
+                                e
+                            );
+                            report.errors.push(ServiceError {
+                                service_name: service.clone(),
+                            });
+                        }
                     }
                 }
             }
@@ -458,11 +503,20 @@ impl ServiceManager {
             if active_state == ServiceActiveState::Active {
                 match Self::stop_service(service) {
                     Ok(_) => {
-                        println!("  {} {}", "✓".green(), format!("Stopped {}", service).green());
+                        println!(
+                            "  {} {}",
+                            "✓".green(),
+                            format!("Stopped {}", service).green()
+                        );
                         report.services_stopped.push(service.clone());
                     }
                     Err(e) => {
-                        eprintln!("  {} {}: {}", "✗".red(), format!("Failed to stop {}", service).red(), e);
+                        eprintln!(
+                            "  {} {}: {}",
+                            "✗".red(),
+                            format!("Failed to stop {}", service).red(),
+                            e
+                        );
                         report.errors.push(ServiceError {
                             service_name: service.clone(),
                         });
@@ -475,11 +529,20 @@ impl ServiceManager {
             if current_state.is_enabled() {
                 match Self::disable_service(service) {
                     Ok(_) => {
-                        println!("  {} {}", "✓".green(), format!("Disabled {}", service).green());
+                        println!(
+                            "  {} {}",
+                            "✓".green(),
+                            format!("Disabled {}", service).green()
+                        );
                         report.services_disabled.push(service.clone());
                     }
                     Err(e) => {
-                        eprintln!("  {} {}: {}", "✗".red(), format!("Failed to disable {}", service).red(), e);
+                        eprintln!(
+                            "  {} {}: {}",
+                            "✗".red(),
+                            format!("Failed to disable {}", service).red(),
+                            e
+                        );
                         report.errors.push(ServiceError {
                             service_name: service.clone(),
                         });
@@ -509,7 +572,11 @@ impl ServiceManager {
 
         if !report.errors.is_empty() {
             println!();
-            eprintln!("{}: {} service operations failed", "Warning".yellow(), report.errors.len());
+            eprintln!(
+                "{}: {} service operations failed",
+                "Warning".yellow(),
+                report.errors.len()
+            );
         }
 
         Ok(report)
@@ -523,11 +590,13 @@ pub fn load_services_state(state_file: &Path) -> Result<ServicesState> {
         return Ok(ServicesState::default());
     }
 
-    let content = fs::read_to_string(state_file)
-        .context(format!("Failed to read services state file: {:?}", state_file))?;
+    let content = fs::read_to_string(state_file).context(format!(
+        "Failed to read services state file: {:?}",
+        state_file
+    ))?;
 
-    let state: ServicesState = serde_yaml::from_str(&content)
-        .context("Failed to parse services state YAML")?;
+    let state: ServicesState =
+        serde_yaml::from_str(&content).context("Failed to parse services state YAML")?;
 
     debug!("Loaded services state from {:?}", state_file);
     Ok(state)
@@ -541,11 +610,13 @@ pub fn save_services_state(state_file: &Path, state: &ServicesState) -> Result<(
             .context(format!("Failed to create state directory: {:?}", parent))?;
     }
 
-    let yaml = serde_yaml::to_string(state)
-        .context("Failed to serialize services state to YAML")?;
+    let yaml =
+        serde_yaml::to_string(state).context("Failed to serialize services state to YAML")?;
 
-    fs::write(state_file, yaml)
-        .context(format!("Failed to write services state file: {:?}", state_file))?;
+    fs::write(state_file, yaml).context(format!(
+        "Failed to write services state file: {:?}",
+        state_file
+    ))?;
 
     debug!("Saved services state to {:?}", state_file);
     Ok(())

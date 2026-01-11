@@ -54,6 +54,10 @@ pub struct Config {
     #[serde(default)]
     pub auto_prune: bool,
 
+    /// Module processing mode: "parallel" (default) or "sequential"
+    #[serde(default = "default_module_processing")]
+    pub module_processing: ModuleProcessing,
+
     /// Configuration backup settings
     #[serde(default)]
     pub config_backups: ConfigBackupsSettings,
@@ -69,6 +73,10 @@ pub struct Config {
     /// Update hooks configuration
     #[serde(default)]
     pub update_hooks: UpdateHooksConfig,
+
+    /// Default applications configuration
+    #[serde(default)]
+    pub default_apps: DefaultAppsConfig,
 
     /// Editor to use for config file editing (falls back to $EDITOR env var)
     #[serde(default)]
@@ -278,6 +286,128 @@ impl Default for ServicesConfig {
             enabled: Vec::new(),
             disabled: Vec::new(),
         }
+    }
+}
+
+/// Scope for setting default applications
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DefaultsScope {
+    User,
+    System,
+}
+
+impl DefaultsScope {
+    #[allow(dead_code)]
+    pub fn as_flag(&self) -> &str {
+        match self {
+            DefaultsScope::User => "--user",
+            DefaultsScope::System => "--system",
+        }
+    }
+}
+
+fn default_defaults_scope() -> DefaultsScope {
+    DefaultsScope::System
+}
+
+/// Module processing mode
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ModuleProcessing {
+    Parallel,
+    Sequential,
+}
+
+fn default_module_processing() -> ModuleProcessing {
+    ModuleProcessing::Parallel
+}
+
+/// Default applications configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DefaultAppsConfig {
+    /// Scope for setting defaults: "user" or "system" (default: system)
+    #[serde(default = "default_defaults_scope")]
+    pub scope: DefaultsScope,
+
+    /// High-level app categories
+    #[serde(default)]
+    pub browser: Option<String>,
+
+    #[serde(default)]
+    pub text_editor: Option<String>,
+
+    #[serde(default)]
+    pub file_manager: Option<String>,
+
+    #[serde(default)]
+    pub terminal: Option<String>,
+
+    #[serde(default)]
+    pub video_player: Option<String>,
+
+    #[serde(default)]
+    pub audio_player: Option<String>,
+
+    #[serde(default)]
+    pub image_viewer: Option<String>,
+
+    #[serde(default)]
+    pub pdf_viewer: Option<String>,
+
+    /// Custom MIME type mappings for fine-grained control
+    #[serde(default)]
+    pub mime_types: std::collections::HashMap<String, String>,
+}
+
+impl Default for DefaultAppsConfig {
+    fn default() -> Self {
+        Self {
+            scope: DefaultsScope::System,
+            browser: None,
+            text_editor: None,
+            file_manager: None,
+            terminal: None,
+            video_player: None,
+            audio_player: None,
+            image_viewer: None,
+            pdf_viewer: None,
+            mime_types: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl DefaultAppsConfig {
+    /// Convert config to HashMap for processing (only non-None values)
+    pub fn to_apps_map(&self) -> std::collections::HashMap<String, String> {
+        let mut map = std::collections::HashMap::new();
+
+        if let Some(ref app) = self.browser {
+            map.insert("browser".to_string(), app.clone());
+        }
+        if let Some(ref app) = self.text_editor {
+            map.insert("text_editor".to_string(), app.clone());
+        }
+        if let Some(ref app) = self.file_manager {
+            map.insert("file_manager".to_string(), app.clone());
+        }
+        if let Some(ref app) = self.terminal {
+            map.insert("terminal".to_string(), app.clone());
+        }
+        if let Some(ref app) = self.video_player {
+            map.insert("video_player".to_string(), app.clone());
+        }
+        if let Some(ref app) = self.audio_player {
+            map.insert("audio_player".to_string(), app.clone());
+        }
+        if let Some(ref app) = self.image_viewer {
+            map.insert("image_viewer".to_string(), app.clone());
+        }
+        if let Some(ref app) = self.pdf_viewer {
+            map.insert("pdf_viewer".to_string(), app.clone());
+        }
+
+        map
     }
 }
 
@@ -607,6 +737,7 @@ pub struct ConfigPaths {
     pub state_file: PathBuf,
     pub hooks_state_file: PathBuf,
     pub services_state_file: PathBuf,
+    pub defaults_state_file: PathBuf,
     pub config_backups_dir: PathBuf,
 }
 
@@ -626,6 +757,7 @@ impl ConfigPaths {
         let state_file = state_dir.join("installed.yaml");
         let hooks_state_file = state_dir.join("hooks-executed.yaml");
         let services_state_file = state_dir.join("services-state.yaml");
+        let defaults_state_file = state_dir.join("defaults-state.yaml");
         let config_backups_dir = state_dir.join("config-backups");
 
         Ok(Self {
@@ -636,6 +768,7 @@ impl ConfigPaths {
             state_file,
             hooks_state_file,
             services_state_file,
+            defaults_state_file,
             config_backups_dir,
         })
     }

@@ -412,7 +412,178 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
         }
     }
 
-    // 6. Check state directory
+    // 6. Validate services configuration
+    if !json {
+        println!("{} Checking services configuration...", "→".blue());
+    }
+    if paths.config_file.exists() {
+        if let Ok(config) = load_config(paths) {
+            let total_services = config.services.enabled.len() + config.services.disabled.len();
+
+            if total_services == 0 {
+                if !json {
+                    println!("  {} No services configured", "✓".green());
+                }
+            } else {
+                // Validate that systemctl is available
+                let systemctl_available = Command::new("which")
+                    .arg("systemctl")
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+
+                if !systemctl_available {
+                    errors += 1;
+                    if !json {
+                        println!(
+                            "  {} systemctl not found but services are configured",
+                            "✗".red()
+                        );
+                        println!("      Services feature requires systemd");
+                    }
+                } else {
+                    // Validate service names (basic check - must not be empty)
+                    let mut invalid_services = Vec::new();
+
+                    for service in config
+                        .services
+                        .enabled
+                        .iter()
+                        .chain(config.services.disabled.iter())
+                    {
+                        if service.trim().is_empty() {
+                            invalid_services.push(service.clone());
+                        }
+                    }
+
+                    if !invalid_services.is_empty() {
+                        errors += invalid_services.len();
+                        if !json {
+                            println!(
+                                "  {} Found {} invalid service name(s):",
+                                "✗".red(),
+                                invalid_services.len()
+                            );
+                            for svc in &invalid_services {
+                                println!("      - '{}'", svc);
+                            }
+                        }
+                    } else {
+                        if !json {
+                            println!(
+                                "  {} {} service(s) configured ({} enabled, {} disabled)",
+                                "✓".green(),
+                                total_services,
+                                config.services.enabled.len(),
+                                config.services.disabled.len()
+                            );
+                        }
+                        checks.push(json!({
+                            "check": "services",
+                            "status": "ok",
+                            "enabled": config.services.enabled.len(),
+                            "disabled": config.services.disabled.len()
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    // 7. Validate default applications configuration
+    if !json {
+        println!("{} Checking default applications...", "→".blue());
+    }
+    if paths.config_file.exists() {
+        if let Ok(config) = load_config(paths) {
+            let apps_map = config.default_apps.to_apps_map();
+            let total_defaults = apps_map.len() + config.default_apps.mime_types.len();
+
+            if total_defaults == 0 {
+                if !json {
+                    println!("  {} No default applications configured", "✓".green());
+                }
+            } else {
+                // Validate that xdg-mime is available
+                let xdg_mime_available = Command::new("which")
+                    .arg("xdg-mime")
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+
+                if !xdg_mime_available {
+                    warnings += 1;
+                    if !json {
+                        println!(
+                            "  {} xdg-mime not found but default apps are configured",
+                            "⚠".yellow()
+                        );
+                        println!("      Install xdg-utils to enable default applications feature");
+                    }
+                } else {
+                    // Validate .desktop files exist
+                    let mut invalid_apps = Vec::new();
+
+                    for (app_type, desktop_file) in &apps_map {
+                        let resolved = if desktop_file.ends_with(".desktop") {
+                            desktop_file.clone()
+                        } else {
+                            format!("{}.desktop", desktop_file)
+                        };
+
+                        // Check if .desktop file exists in standard locations
+                        let desktop_exists = [
+                            format!("/usr/share/applications/{}", resolved),
+                            format!("/usr/local/share/applications/{}", resolved),
+                            format!(
+                                "{}/.local/share/applications/{}",
+                                std::env::var("HOME").unwrap_or_default(),
+                                resolved
+                            ),
+                        ]
+                        .iter()
+                        .any(|path| std::path::Path::new(path).exists());
+
+                        if !desktop_exists {
+                            invalid_apps.push((app_type.clone(), desktop_file.clone()));
+                        }
+                    }
+
+                    if !invalid_apps.is_empty() {
+                        errors += invalid_apps.len();
+                        if !json {
+                            println!(
+                                "  {} Found {} invalid .desktop file(s):",
+                                "✗".red(),
+                                invalid_apps.len()
+                            );
+                            for (app_type, desktop_file) in &invalid_apps {
+                                println!("      - {} -> {}", app_type, desktop_file);
+                            }
+                            println!(
+                                "      These .desktop files don't exist in standard locations"
+                            );
+                        }
+                    } else {
+                        if !json {
+                            println!(
+                                "  {} {} default application(s) configured",
+                                "✓".green(),
+                                total_defaults
+                            );
+                        }
+                        checks.push(json!({
+                            "check": "default_apps",
+                            "status": "ok",
+                            "count": total_defaults
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    // 8. Check state directory
     if !json {
         println!("{} Checking state directory...", "→".blue());
     }
@@ -447,7 +618,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
         }
     }
 
-    // 7. Validate package existence (optional)
+    // 9. Validate package existence (optional)
     if check_packages {
         if !json {
             println!(

@@ -5,11 +5,14 @@ use std::io::{self, Write};
 use std::process::Command;
 
 use crate::config::{load_config, Config, ConfigPaths};
+use crate::defaults::DefaultsManager;
 use crate::package::PackageManager;
 use crate::services::ServiceManager;
 
-pub fn run(paths: &ConfigPaths, dry_run: bool, services: bool) -> Result<()> {
-    if services {
+pub fn run(paths: &ConfigPaths, dry_run: bool, services: bool, defaults: bool) -> Result<()> {
+    if defaults {
+        run_defaults_merge(paths, dry_run)
+    } else if services {
         run_services_merge(paths, dry_run)
     } else {
         run_packages_merge(paths, dry_run)
@@ -20,10 +23,10 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     println!("{} Loading configuration...", "→".blue());
 
     let config = load_config(paths)?;
-    // Use host-specific system-packages file
-    let system_packages_file = paths
-        .config_dir
-        .join(format!("system-packages-{}.yaml", config.host));
+    // Use host-specific system-packages file in modules directory
+    let module_name = format!("system-packages-{}", config.host);
+    let module_dir = paths.config_dir.join("modules").join(&module_name);
+    let system_packages_file = module_dir.join("packages.yaml");
 
     // Initialize package manager
     let pkg_manager = PackageManager::new(paths.clone());
@@ -157,11 +160,11 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         println!("These {} items would be added to:", total_count);
         println!("  {}", system_packages_file.display().to_string().cyan());
         println!();
-        println!("{}", "What is system-packages.yaml?".bold());
-        println!("  • Auto-loaded during 'dcli sync' (like base.yaml)");
-        println!("  • Separate from your declarative config");
+        println!("{}", "What is this module?".bold());
+        println!("  • A module containing your manually installed packages");
+        println!("  • Enable it in your host config to use these packages");
         println!("  • Handles both pacman packages and flatpaks");
-        println!("  • You can gradually move packages to modules/host files");
+        println!("  • You can gradually move packages to other modules");
         return Ok(());
     }
 
@@ -266,32 +269,42 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     // Sort packages alphabetically for easier reading
     system_list.packages.sort_by(|a, b| a.name().cmp(b.name()));
 
-    // Save updated system-packages.yaml
-    let yaml =
-        serde_yaml::to_string(&system_list).context("Failed to serialize system-packages.yaml")?;
-    std::fs::write(&system_packages_file, yaml).context("Failed to write system-packages.yaml")?;
+    // Create module directory if it doesn't exist
+    std::fs::create_dir_all(&module_dir).context(format!(
+        "Failed to create module directory: {:?}",
+        module_dir
+    ))?;
+
+    // Save updated packages.yaml in the module directory
+    let yaml = serde_yaml::to_string(&system_list).context("Failed to serialize packages.yaml")?;
+    std::fs::write(&system_packages_file, yaml).context("Failed to write packages.yaml")?;
 
     println!();
     if !unmanaged_packages.is_empty() && !unmanaged_flatpaks.is_empty() {
         println!(
-            "{} Added {} packages and {} flatpaks to system-packages.yaml",
+            "{} Added {} packages and {} flatpaks",
             "✓".green(),
             unmanaged_packages.len().to_string().green(),
             unmanaged_flatpaks.len().to_string().green()
         );
     } else {
         println!(
-            "{} Added {} items to system-packages.yaml",
+            "{} Added {} items",
             "✓".green(),
             added_count.to_string().green()
         );
     }
     println!();
     println!("{}", "What's next:".bold());
-    println!("  • These packages are now managed by dcli");
+    println!("  • Module created: {}", module_name.cyan());
     println!("  • File: {}", system_packages_file.display());
-    println!("  • Auto-loaded during 'dcli sync'");
-    println!("  • Gradually move packages to modules/host files for better organization");
+    println!();
+    println!("  {} this module in your host config:", "Enable".bold());
+    println!("    {}", "enabled_modules:".dimmed());
+    println!("    {}", format!("  - {}", module_name).cyan());
+    println!();
+    println!("  • Then run 'dcli sync' to maintain these packages");
+    println!("  • Gradually move packages to other modules for better organization");
 
     Ok(())
 }
@@ -454,6 +467,8 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             system_backups: crate::config::SystemBackupsSettings::default(),
             services: crate::config::ServicesConfig::default(),
             update_hooks: crate::config::UpdateHooksConfig::default(),
+            default_apps: crate::config::DefaultAppsConfig::default(),
+            module_processing: crate::config::ModuleProcessing::Parallel,
             editor: None,
             aur_helper: None,
         }
@@ -560,4 +575,275 @@ fn get_system_critical_services() -> HashSet<&'static str> {
         "kmod-static-nodes",
         "systemd-update-utmp-runlevel",
     ])
+}
+
+fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
+    use std::collections::{HashMap, HashSet};
+
+    println!("{} Loading configuration...", "→".blue());
+
+    let config = load_config(paths)?;
+    let host_file = paths.hosts_dir().join(format!("{}.yaml", config.host));
+
+    println!("{} Scanning current default applications...", "→".blue());
+
+    // Define all MIME types we care about
+    let mime_types_to_check = vec![
+        (
+            "browser",
+            vec![
+                "text/html",
+                "x-scheme-handler/http",
+                "x-scheme-handler/https",
+            ],
+        ),
+        ("text_editor", vec!["text/plain"]),
+        ("file_manager", vec!["inode/directory"]),
+        ("video_player", vec!["video/mp4", "video/x-matroska"]),
+        ("audio_player", vec!["audio/mpeg", "audio/x-flac"]),
+        ("image_viewer", vec!["image/png", "image/jpeg"]),
+        ("pdf_viewer", vec!["application/pdf"]),
+    ];
+
+    let mut discovered_apps: HashMap<String, String> = HashMap::new();
+    let mut discovered_desktop_files: HashSet<String> = HashSet::new();
+
+    // Query current defaults for each category
+    for (category, mime_list) in mime_types_to_check {
+        // Try the first MIME type in the list as representative
+        if let Some(mime_type) = mime_list.first() {
+            match DefaultsManager::get_current_default_for_mime(mime_type) {
+                Ok(Some(desktop_file)) => {
+                    // Verify desktop file exists
+                    if DefaultsManager::desktop_file_exists(&desktop_file) {
+                        discovered_apps.insert(category.to_string(), desktop_file.clone());
+                        discovered_desktop_files.insert(desktop_file);
+                    }
+                }
+                Ok(None) => {
+                    // No default set for this category
+                }
+                Err(e) => {
+                    eprintln!(
+                        "{} Failed to query default for {}: {}",
+                        "⚠".yellow(),
+                        category,
+                        e
+                    );
+                }
+            }
+        }
+    }
+
+    println!(
+        "{} Found {} default applications currently set",
+        "→".blue(),
+        discovered_apps.len().to_string().green()
+    );
+
+    // Get already declared defaults
+    let declared_apps = config.default_apps.to_apps_map();
+
+    println!(
+        "{} Found {} default apps declared in config",
+        "→".blue(),
+        declared_apps.len().to_string().green()
+    );
+
+    // Find unmanaged defaults
+    let unmanaged: HashMap<String, String> = discovered_apps
+        .iter()
+        .filter(|(category, _)| !declared_apps.contains_key(*category))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
+    if unmanaged.is_empty() {
+        println!();
+        println!(
+            "{} All current default applications are already managed by dcli",
+            "✓".green()
+        );
+        return Ok(());
+    }
+
+    println!(
+        "{} Found {} unmanaged default applications",
+        "→".blue(),
+        unmanaged.len().to_string().yellow()
+    );
+    println!();
+
+    // Display unmanaged defaults
+    println!("{}", "=== Unmanaged Default Applications ===".blue().bold());
+    println!();
+    println!(
+        "{}",
+        "These default applications are set but not in your dcli config:".dimmed()
+    );
+    println!();
+    for (category, desktop_file) in &unmanaged {
+        println!(
+            "  • {}: {}",
+            category.replace("_", " "),
+            desktop_file.trim_end_matches(".desktop")
+        );
+    }
+    println!();
+
+    // Dry run mode
+    if dry_run {
+        println!("{}", "[DRY RUN - No changes will be made]".yellow());
+        println!();
+        println!("These {} defaults would be added to:", unmanaged.len());
+        println!("  {}", host_file.display().to_string().cyan());
+        println!();
+        println!("{}", "What will happen:".bold());
+        println!("  • Defaults will be added to 'default_apps' section");
+        println!("  • Your host configuration will be updated");
+        println!("  • Run 'dcli sync' to maintain these settings");
+        return Ok(());
+    }
+
+    // Safety information
+    println!("{}", "ℹ️  Information".blue().bold());
+    println!();
+    println!("This command captures your current default application settings.");
+    println!("  • Review the list carefully before proceeding");
+    println!("  • These settings will be managed by dcli going forward");
+    println!("  • You can modify them later in your host config");
+    println!();
+
+    // Confirm before modifying
+    println!("{}", "What will happen:".bold());
+    println!("  • Update: {}", host_file.display().to_string().cyan());
+    println!("  • Add {} defaults to 'default_apps'", unmanaged.len());
+    println!("  • Settings will be applied during sync");
+    println!();
+    print!("Proceed? [y/N] ");
+    io::stdout().flush()?;
+
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+
+    if input.trim().to_lowercase() != "y" {
+        println!("{}", "Cancelled".yellow());
+        return Ok(());
+    }
+
+    // Load or create host configuration
+    let mut host_config = if host_file.exists() {
+        let content = std::fs::read_to_string(&host_file)
+            .context(format!("Failed to read host file: {:?}", host_file))?;
+        serde_yaml::from_str::<Config>(&content).context("Failed to parse host configuration")?
+    } else {
+        Config {
+            host: config.host.clone(),
+            description: format!("Configuration for {}", config.host),
+            import: Vec::new(),
+            enabled_modules: Vec::new(),
+            packages: Vec::new(),
+            exclude: Vec::new(),
+            additional_packages: Vec::new(),
+            #[allow(deprecated)]
+            backup_tool: None,
+            #[allow(deprecated)]
+            snapper_config: "root".to_string(),
+            flatpak_scope: crate::config::FlatpakScope::User,
+            auto_prune: false,
+            config_backups: crate::config::ConfigBackupsSettings::default(),
+            system_backups: crate::config::SystemBackupsSettings::default(),
+            services: crate::config::ServicesConfig::default(),
+            update_hooks: crate::config::UpdateHooksConfig::default(),
+            default_apps: crate::config::DefaultAppsConfig::default(),
+            module_processing: crate::config::ModuleProcessing::Parallel,
+            editor: None,
+            aur_helper: None,
+        }
+    };
+
+    // Add unmanaged defaults
+    let mut added_count = 0;
+    for (category, desktop_file) in &unmanaged {
+        // Strip .desktop suffix for cleaner config
+        let clean_name = desktop_file.trim_end_matches(".desktop").to_string();
+
+        match category.as_str() {
+            "browser" => {
+                if host_config.default_apps.browser.is_none() {
+                    host_config.default_apps.browser = Some(clean_name);
+                    added_count += 1;
+                }
+            }
+            "text_editor" => {
+                if host_config.default_apps.text_editor.is_none() {
+                    host_config.default_apps.text_editor = Some(clean_name);
+                    added_count += 1;
+                }
+            }
+            "file_manager" => {
+                if host_config.default_apps.file_manager.is_none() {
+                    host_config.default_apps.file_manager = Some(clean_name);
+                    added_count += 1;
+                }
+            }
+            "terminal" => {
+                if host_config.default_apps.terminal.is_none() {
+                    host_config.default_apps.terminal = Some(clean_name);
+                    added_count += 1;
+                }
+            }
+            "video_player" => {
+                if host_config.default_apps.video_player.is_none() {
+                    host_config.default_apps.video_player = Some(clean_name);
+                    added_count += 1;
+                }
+            }
+            "audio_player" => {
+                if host_config.default_apps.audio_player.is_none() {
+                    host_config.default_apps.audio_player = Some(clean_name);
+                    added_count += 1;
+                }
+            }
+            "image_viewer" => {
+                if host_config.default_apps.image_viewer.is_none() {
+                    host_config.default_apps.image_viewer = Some(clean_name);
+                    added_count += 1;
+                }
+            }
+            "pdf_viewer" => {
+                if host_config.default_apps.pdf_viewer.is_none() {
+                    host_config.default_apps.pdf_viewer = Some(clean_name);
+                    added_count += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Create hosts directory if it doesn't exist
+    if let Some(parent) = host_file.parent() {
+        std::fs::create_dir_all(parent)
+            .context(format!("Failed to create hosts directory: {:?}", parent))?;
+    }
+
+    // Save updated host configuration
+    let yaml =
+        serde_yaml::to_string(&host_config).context("Failed to serialize host configuration")?;
+    std::fs::write(&host_file, yaml)
+        .context(format!("Failed to write host file: {:?}", host_file))?;
+
+    println!();
+    println!(
+        "{} Added {} default applications to host configuration",
+        "✓".green(),
+        added_count.to_string().green()
+    );
+    println!();
+    println!("{}", "What's next:".bold());
+    println!("  • These defaults are now managed by dcli");
+    println!("  • File: {}", host_file.display());
+    println!("  • Defaults will be maintained during 'dcli sync'");
+    println!("  • Edit the config to change your default applications");
+
+    Ok(())
 }

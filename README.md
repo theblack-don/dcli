@@ -53,6 +53,8 @@ If dcli saves you time or makes your Arch life easier, consider supporting devel
 ### System Management
 - **Dotfiles Management** - GNU Stow-like dotfiles with conflict detection and flexible path mapping
 - **Services** - Declaratively manage systemd services alongside packages
+- **Default Applications** - Set default apps for browsers, editors, terminals, and custom MIME types
+- **Sequential Module Processing** - Process modules in order with pre/post hooks (perfect for repo setup)
 - **Backups** - Config backups + system snapshots (Timeshift/Snapper)
 - **Post-Install Hooks** - Run scripts after package installation with fine-grained control
 - **Git Integration** - Built-in commands to sync configs across machines
@@ -145,10 +147,11 @@ exclude:
   - steam  # Don't want from gaming module
 
 # Settings
-flatpak_scope: user     # "user" or "system"
-auto_prune: false       # Auto-remove unmanaged packages during sync
-aur_helper: paru        # AUR helper to use (paru, yay, etc.)
-editor: nano            # Editor for config files (falls back to $EDITOR)
+flatpak_scope: user           # "user" or "system"
+auto_prune: false             # Auto-remove unmanaged packages during sync
+module_processing: parallel   # "parallel" (default) or "sequential"
+aur_helper: paru              # AUR helper to use (paru, yay, etc.)
+editor: nano                  # Editor for config files (falls back to $EDITOR)
 
 # Config backups
 config_backups:
@@ -203,6 +206,7 @@ dcli update                    # Update system
 dcli find <package>            # Find where package is defined
 dcli merge                     # Add unmanaged packages to config
 dcli merge --services          # Add enabled services to config
+dcli merge --defaults          # Add current default apps to config
 ```
 
 ### Modules
@@ -306,9 +310,24 @@ services:
   disabled:
     - cups
 
+# Default applications
+default_apps:
+  scope: user           # "user" or "system"
+  browser: firefox
+  text_editor: code
+  file_manager: thunar
+  terminal: kitty
+  email: thunderbird
+  video: vlc
+  music: spotify
+  image: gwenview
+  mime_types:
+    application/pdf: okular
+
 # Settings
-flatpak_scope: user     # "user" or "system"
+flatpak_scope: user           # "user" or "system"
 auto_prune: false
+module_processing: parallel   # "parallel" or "sequential"
 aur_helper: paru
 
 # Config backups
@@ -560,6 +579,145 @@ dcli merge --services --dry-run # Preview first
 ```
 
 Services sync automatically during `dcli sync`.
+
+---
+
+## Default Applications
+
+Declaratively manage default applications using XDG MIME types:
+
+```yaml
+# Default applications configuration
+default_apps:
+  scope: system              # "user" or "system"
+  browser: firefox
+  text_editor: code
+  file_manager: thunar
+  terminal: kitty
+  email: thunderbird
+  video: vlc
+  music: spotify
+  image: gwenview
+  
+  # Custom MIME types
+  mime_types:
+    application/pdf: okular
+    text/html: firefox
+    image/svg+xml: inkscape
+```
+
+### Supported Application Types
+
+| Type | Description | MIME Types |
+|------|-------------|------------|
+| `browser` | Web browser | text/html, x-scheme-handler/http(s) |
+| `text_editor` | Text/code editor | text/plain, text/x-* |
+| `file_manager` | File browser | inode/directory |
+| `terminal` | Terminal emulator | x-scheme-handler/terminal |
+| `email` | Email client | x-scheme-handler/mailto |
+| `video` | Video player | video/* |
+| `music` | Music player | audio/* |
+| `image` | Image viewer | image/* |
+
+### Bootstrap from Current System
+
+```bash
+dcli merge --defaults           # Add current defaults to config
+dcli merge --defaults --dry-run # Preview first
+```
+
+### Features
+
+- ✅ **Pre-flight Validation** - Checks all .desktop files exist before applying
+- ✅ **NixOS-style Fail-fast** - Refuses to apply if any app is invalid
+- ✅ **State Tracking** - Only updates changed defaults
+- ✅ **Flexible Format** - Accepts `firefox` or `firefox.desktop`
+- ✅ **Custom MIME Types** - Full control over any MIME type association
+
+**Requirements:**
+- `xdg-utils` package for `xdg-mime` command
+
+Default apps sync automatically during `dcli sync`.
+
+---
+
+## Sequential Module Processing
+
+Control module installation order for complex setups like custom repositories:
+
+```yaml
+# Enable sequential processing (default: parallel)
+module_processing: sequential
+
+enabled_modules:
+  - cachyos-repo    # 1. Adds CachyOS repository
+  - gaming          # 2. Can now install packages from CachyOS
+  - development     # 3. Processes in order
+```
+
+### How It Works
+
+**Parallel Mode (Default - Fast):**
+- Collects all packages from all modules
+- Installs everything at once
+- Runs hooks after installation
+- Best for most use cases
+
+**Sequential Mode (Ordered - Controlled):**
+```
+For each module in order:
+  1. Run pre-install hook
+  2. Refresh package database (if hook ran)
+  3. Install module packages
+  4. Run post-install hook
+  
+After all modules:
+  5. Sync dotfiles
+  6. Sync services & defaults
+```
+
+### Use Cases
+
+**Custom Repository Module:**
+```yaml
+# modules/cachyos-repo/module.yaml
+description: CachyOS repository setup
+
+pre_install_hook: scripts/add-cachyos-repo.sh
+pre_hook_behavior: once
+
+packages:
+  - cachyos-keyring
+  - cachyos-mirrorlist
+```
+
+```bash
+#!/bin/bash
+# scripts/add-cachyos-repo.sh
+echo "Adding CachyOS repository..."
+sudo tee -a /etc/pacman.conf > /dev/null <<EOF
+[cachyos]
+Include = /etc/pacman.d/cachyos-mirrorlist
+EOF
+```
+
+**Then install packages from that repo:**
+```yaml
+# modules/gaming.yaml
+packages:
+  - cachyos-gaming-meta  # From CachyOS repo
+  - steam
+```
+
+### Benefits
+
+- **Repository Setup** - Add repos before installing packages from them
+- **Dependency Control** - Ensure modules install in correct order
+- **Progress Tracking** - See "Module 2/9" during sync
+- **Fail-Fast** - Stops on first error (NixOS-style)
+- **Hook Respect** - Honors behavior settings (once/always/skip)
+
+Set `module_processing: sequential` in your host configuration to enable.
 
 ---
 
@@ -874,6 +1032,30 @@ modules/bdots-niri/
 dcli module enable bdots-niri
 dcli sync                          # Installs packages & syncs dotfiles
 ```
+
+---
+
+## What's New
+
+### Latest Features
+
+**Default Applications Management** 🎨
+- Declaratively set default apps for browsers, editors, terminals, and more
+- Pre-flight validation ensures .desktop files exist
+- Bootstrap from current system with `dcli merge --defaults`
+- Custom MIME type support for full control
+
+**Sequential Module Processing** 🔄
+- Process modules in order for complex setups
+- Perfect for custom repository workflows (e.g., CachyOS repo)
+- Automatic package database refresh after repo hooks
+- Progress tracking shows "Module 2/9" during sync
+- Fail-fast error handling (NixOS-style)
+
+**Enhanced Commands** 📊
+- `dcli status` now shows services, default apps, and module processing mode
+- `dcli validate` checks services and default apps configuration
+- Improved hook behavior tracking (won't re-run completed hooks)
 
 ---
 

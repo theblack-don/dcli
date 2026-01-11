@@ -19,6 +19,11 @@ struct ConfigInfo {
     config_dir: String,
     backup_tool: String,
     flatpak_scope: String,
+    module_processing: String,
+    auto_prune: bool,
+    services_enabled: usize,
+    services_disabled: usize,
+    default_apps_configured: bool,
 }
 
 #[derive(Serialize)]
@@ -53,6 +58,10 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
     // Check installed packages
     let installed = pkg_manager.get_installed_pacman_packages()?;
 
+    // Check if default apps are configured
+    let default_apps_configured =
+        !config.default_apps.to_apps_map().is_empty() || !config.default_apps.mime_types.is_empty();
+
     if json {
         // Output JSON format
         #[allow(deprecated)]
@@ -69,6 +78,11 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
                 config_dir: paths.config_dir.display().to_string(),
                 backup_tool: backup_tool_display,
                 flatpak_scope: format!("{:?}", config.flatpak_scope),
+                module_processing: format!("{:?}", config.module_processing),
+                auto_prune: config.auto_prune,
+                services_enabled: config.services.enabled.len(),
+                services_disabled: config.services.disabled.len(),
+                default_apps_configured,
             },
             enabled_modules: config.enabled_modules.clone(),
             declared_packages: PackageStats {
@@ -103,6 +117,18 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
             "  Flatpak scope: {}",
             format!("{:?}", config.flatpak_scope).yellow()
         );
+        println!(
+            "  Module processing: {}",
+            format!("{:?}", config.module_processing).yellow()
+        );
+        println!(
+            "  Auto-prune: {}",
+            if config.auto_prune {
+                "enabled".green()
+            } else {
+                "disabled".yellow()
+            }
+        );
         println!();
 
         // Display enabled modules
@@ -119,6 +145,37 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
             }
         }
         println!();
+
+        // Display services configuration
+        if !config.services.enabled.is_empty() || !config.services.disabled.is_empty() {
+            println!("{}", "Services:".cyan().bold());
+            if !config.services.enabled.is_empty() {
+                println!(
+                    "  Enabled: {}",
+                    config.services.enabled.len().to_string().green()
+                );
+            }
+            if !config.services.disabled.is_empty() {
+                println!(
+                    "  Disabled: {}",
+                    config.services.disabled.len().to_string().yellow()
+                );
+            }
+            println!();
+        }
+
+        // Display default apps configuration
+        if default_apps_configured {
+            let apps_map = config.default_apps.to_apps_map();
+            let total_defaults = apps_map.len() + config.default_apps.mime_types.len();
+            println!("{}", "Default Applications:".cyan().bold());
+            println!("  Configured: {}", total_defaults.to_string().green());
+            println!(
+                "  Scope: {}",
+                format!("{:?}", config.default_apps.scope).yellow()
+            );
+            println!();
+        }
 
         println!("{}", "Declared packages:".cyan().bold());
         println!("  Pacman packages: {}", pacman_count.to_string().green());

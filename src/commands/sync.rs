@@ -1,11 +1,18 @@
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
+use chrono::{DateTime, Utc};
 use colored::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::config::{load_config, Config, ConfigPaths, FlatpakScope, PackageType};
+use crate::config::{
+    load_config, Config, ConfigPaths, FlatpakScope, ModuleProcessing, PackageType,
+};
+use crate::defaults::{
+    create_updated_state as create_updated_defaults_state, load_defaults_state,
+    save_defaults_state, DefaultsManager,
+};
 use crate::package::{Package, PackageManager};
 use crate::services::{
     create_updated_state, load_services_state, save_services_state, ServiceManager,
@@ -33,6 +40,410 @@ struct SyncActions {
     remove: Vec<String>,
     flatpak_install: Vec<String>,
     flatpak_remove: Vec<String>,
+}
+
+/// State tracking for sequential module processing
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ModulesState {
+    #[serde(default = "Utc::now")]
+    last_updated: DateTime<Utc>,
+
+    #[serde(default)]
+    completed_modules: HashSet<String>,
+}
+
+impl Default for ModulesState {
+    fn default() -> Self {
+        Self {
+            last_updated: Utc::now(),
+            completed_modules: HashSet::new(),
+        }
+    }
+}
+
+fn load_modules_state(state_file: &Path) -> Result<ModulesState> {
+    if !state_file.exists() {
+        return Ok(ModulesState::default());
+    }
+
+    let content =
+        std::fs::read_to_string(state_file).context("Failed to read modules state file")?;
+
+    let state: ModulesState =
+        serde_yaml::from_str(&content).context("Failed to parse modules state YAML")?;
+
+    Ok(state)
+}
+
+fn save_modules_state(state_file: &Path, state: &ModulesState) -> Result<()> {
+    if let Some(parent) = state_file.parent() {
+        std::fs::create_dir_all(parent).context("Failed to create state directory")?;
+    }
+
+    let yaml = serde_yaml::to_string(state).context("Failed to serialize modules state")?;
+
+    std::fs::write(state_file, yaml).context("Failed to write modules state file")?;
+
+    Ok(())
+}
+
+// ===== Sequential Module Processing Helper Functions =====
+
+/// Load a module by name, searching in modules directory
+fn load_module_by_name(
+    paths: &ConfigPaths,
+    module_name: &str,
+) -> Result<crate::config::ModuleStructure> {
+    use crate::config::load_module;
+
+    let modules_dir = paths.modules_dir();
+    let module_file = modules_dir.join(format!("{}.yaml", module_name));
+    let module_dir = modules_dir.join(module_name);
+
+    let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
+        module_dir
+    } else if module_file.exists() {
+        module_file
+    } else {
+        return Err(anyhow!("Module '{}' not found", module_name));
+    };
+
+    load_module(&module_path)
+}
+
+/// Execute a module hook script with error handling
+fn execute_module_hook(
+    paths: &ConfigPaths,
+    module: &crate::config::ModuleStructure,
+    hook_script: &str,
+    module_name: &str,
+    is_pre_install: bool,
+    json: bool,
+) -> Result<()> {
+    // Resolve hook path
+    let hook_path = if std::path::Path::new(hook_script).is_absolute() {
+        std::path::PathBuf::from(hook_script)
+    } else if module.is_directory() {
+        module.root_dir().join(hook_script)
+    } else {
+        paths.config_dir.join(hook_script)
+    };
+
+    if !hook_path.exists() {
+        return Err(anyhow!("Hook script not found: {:?}", hook_path));
+    }
+
+    let hook_type = if is_pre_install {
+        "pre-install"
+    } else {
+        "post-install"
+    };
+
+    // Execute hook with error handling
+    let status = std::process::Command::new("sudo")
+        .args(&["bash", hook_path.to_str().unwrap()])
+        .stdin(std::process::Stdio::inherit())
+        .stdout(if json {
+            std::process::Stdio::null()
+        } else {
+            std::process::Stdio::inherit()
+        })
+        .stderr(if json {
+            std::process::Stdio::null()
+        } else {
+            std::process::Stdio::inherit()
+        })
+        .status()
+        .context(format!(
+            "Failed to execute {} hook for {}",
+            hook_type, module_name
+        ))?;
+
+    if !status.success() {
+        return Err(anyhow!(
+            "Hook {} failed for module {} (exit code: {})",
+            hook_type,
+            module_name,
+            status.code().unwrap_or(-1)
+        ));
+    }
+
+    Ok(())
+}
+
+/// Install packages from a single module
+fn install_module_packages(
+    paths: &ConfigPaths,
+    packages: &[Package],
+    flatpak_scope: &FlatpakScope,
+) -> Result<()> {
+    if packages.is_empty() {
+        return Ok(());
+    }
+
+    // Separate pacman and flatpak packages
+    let (pacman_pkgs, flatpak_pkgs): (Vec<_>, Vec<_>) = packages
+        .iter()
+        .partition(|p| matches!(p.package_type, PackageType::Pacman));
+
+    // Install pacman packages
+    if !pacman_pkgs.is_empty() {
+        let pkg_names: Vec<String> = pacman_pkgs.iter().map(|p| p.name.clone()).collect();
+        let config = load_config(paths)?;
+        let aur_helper = crate::config::resolve_aur_helper(&config)?;
+
+        let status = std::process::Command::new(&aur_helper)
+            .args(&["-S", "--needed", "--noconfirm"])
+            .args(&pkg_names)
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit())
+            .status()
+            .context("Failed to install pacman packages")?;
+
+        if !status.success() {
+            return Err(anyhow!("Package installation failed"));
+        }
+    }
+
+    // Install flatpak packages
+    if !flatpak_pkgs.is_empty() {
+        let scope_flag = match flatpak_scope {
+            FlatpakScope::User => "--user",
+            FlatpakScope::System => "--system",
+        };
+
+        for pkg in flatpak_pkgs {
+            let status = std::process::Command::new("flatpak")
+                .args(&["install", "-y", scope_flag, &pkg.name])
+                .stdin(std::process::Stdio::inherit())
+                .stdout(std::process::Stdio::inherit())
+                .stderr(std::process::Stdio::inherit())
+                .status()
+                .context(format!("Failed to install flatpak: {}", pkg.name))?;
+
+            if !status.success() {
+                return Err(anyhow!("Flatpak installation failed: {}", pkg.name));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Refresh package database after repo changes
+fn refresh_package_database() -> Result<()> {
+    println!("  {} Refreshing package database...", "→".blue());
+
+    let status = std::process::Command::new("sudo")
+        .args(&["pacman", "-Sy"])
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .status()
+        .context("Failed to refresh package database")?;
+
+    if !status.success() {
+        return Err(anyhow!("Package database refresh failed"));
+    }
+
+    Ok(())
+}
+
+/// Process modules sequentially in order specified by enabled_modules
+fn sync_modules_sequential(
+    paths: &ConfigPaths,
+    config: &Config,
+    force_dotfiles: bool,
+    json: bool,
+) -> Result<()> {
+    println!("{}", "Processing modules in sequential order...".bold());
+
+    let state_file = paths.state_dir.join("modules-state.yaml");
+    let mut modules_state = load_modules_state(&state_file)?;
+
+    for (idx, module_name) in config.enabled_modules.iter().enumerate() {
+        let module_num = idx + 1;
+        let total_modules = config.enabled_modules.len();
+
+        println!();
+        println!(
+            "{} Processing module {}/{}: {}",
+            "→".blue(),
+            module_num,
+            total_modules,
+            module_name.cyan()
+        );
+
+        // Load module
+        let module = match load_module_by_name(paths, module_name) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!(
+                    "{} Failed to load module '{}': {}",
+                    "✗".red(),
+                    module_name,
+                    e
+                );
+                return Err(anyhow!("Module loading failed: {}", module_name));
+            }
+        };
+
+        // Step 1: Run pre-install hook (with behavior checking)
+        let mut ran_pre_hook = false;
+        if let Some(hook_script) = module.pre_install_hook() {
+            // Resolve hook path
+            let hook_path = if std::path::Path::new(hook_script).is_absolute() {
+                std::path::PathBuf::from(hook_script)
+            } else if module.is_directory() {
+                module.root_dir().join(hook_script)
+            } else {
+                paths.config_dir.join(hook_script)
+            };
+
+            if hook_path.exists() && !hook_path.is_dir() {
+                let hook_behavior = module.pre_hook_behavior();
+
+                // Check hook status
+                let should_run =
+                    match check_hook_status(paths, &format!("pre_{}", module_name), &hook_path)? {
+                        HookStatus::Executed => {
+                            // If behavior is "always", still run it
+                            hook_behavior == "always"
+                        }
+                        HookStatus::Skipped => {
+                            // If behavior is "always", override skip
+                            hook_behavior == "always"
+                        }
+                        HookStatus::Modified | HookStatus::NotRun => {
+                            // If behavior is "skip", don't run
+                            hook_behavior != "skip"
+                        }
+                    };
+
+                if should_run {
+                    if !json {
+                        println!("  {} Running pre-install hook...", "→".blue());
+                    }
+                    execute_module_hook(paths, &module, hook_script, module_name, true, json)?;
+                    mark_hook_executed(paths, &format!("pre_{}", module_name), &hook_path)?;
+                    ran_pre_hook = true;
+                }
+            }
+        }
+
+        // Step 1.5: Refresh package database if hook ran (likely repo setup)
+        if ran_pre_hook {
+            refresh_package_database()?;
+        }
+
+        // Step 2: Install module packages
+        let module_packages: Vec<Package> = module
+            .packages()
+            .iter()
+            .map(|entry| Package::from(entry))
+            .collect();
+
+        if !module_packages.is_empty() {
+            // Check which packages need to be installed
+            let total_packages = module_packages.len();
+            let pkg_manager = PackageManager::new(paths.clone());
+            let installed_pacman = pkg_manager.get_installed_pacman_packages()?;
+            let installed_pacman_map: HashMap<String, String> =
+                installed_pacman.into_iter().collect();
+
+            let flatpak_scope_str = match config.flatpak_scope {
+                FlatpakScope::User => "--user",
+                FlatpakScope::System => "--system",
+            };
+            let installed_flatpaks = pkg_manager.get_installed_flatpaks(flatpak_scope_str)?;
+            let installed_flatpak_set: HashSet<String> = installed_flatpaks.into_iter().collect();
+
+            // Filter to only packages that need installation
+            let packages_to_install: Vec<Package> = module_packages
+                .into_iter()
+                .filter(|pkg| match pkg.package_type {
+                    PackageType::Pacman => !installed_pacman_map.contains_key(&pkg.name),
+                    PackageType::Flatpak => !installed_flatpak_set.contains(&pkg.name),
+                })
+                .collect();
+
+            if !packages_to_install.is_empty() {
+                println!(
+                    "  {} Installing {} package{} (from {} total)...",
+                    "→".blue(),
+                    packages_to_install.len(),
+                    if packages_to_install.len() == 1 {
+                        ""
+                    } else {
+                        "s"
+                    },
+                    total_packages
+                );
+                install_module_packages(paths, &packages_to_install, &config.flatpak_scope)?;
+            } else {
+                println!(
+                    "  {} All {} package{} already installed",
+                    "✓".green(),
+                    total_packages,
+                    if total_packages == 1 { " is" } else { "s are" }
+                );
+            }
+        }
+
+        // Step 3: Run post-install hook (with behavior checking)
+        if let Some(hook_script) = module.post_install_hook() {
+            // Resolve hook path
+            let hook_path = if std::path::Path::new(hook_script).is_absolute() {
+                std::path::PathBuf::from(hook_script)
+            } else if module.is_directory() {
+                module.root_dir().join(hook_script)
+            } else {
+                paths.config_dir.join(hook_script)
+            };
+
+            if hook_path.exists() && !hook_path.is_dir() {
+                let hook_behavior = module.post_hook_behavior();
+
+                // Check hook status
+                let should_run = match check_hook_status(paths, module_name, &hook_path)? {
+                    HookStatus::Executed => {
+                        // If behavior is "always", still run it
+                        hook_behavior == "always"
+                    }
+                    HookStatus::Skipped => {
+                        // If behavior is "always", override skip
+                        hook_behavior == "always"
+                    }
+                    HookStatus::Modified | HookStatus::NotRun => {
+                        // If behavior is "skip", don't run
+                        hook_behavior != "skip"
+                    }
+                };
+
+                if should_run {
+                    if !json {
+                        println!("  {} Running post-install hook...", "→".blue());
+                    }
+                    execute_module_hook(paths, &module, hook_script, module_name, false, json)?;
+                    mark_hook_executed(paths, module_name, &hook_path)?;
+                }
+            }
+        }
+
+        println!("  {} Module {} complete", "✓".green(), module_name.cyan());
+
+        // Update state: mark module as completed
+        modules_state.completed_modules.insert(module_name.clone());
+        modules_state.last_updated = Utc::now();
+        save_modules_state(&state_file, &modules_state)?;
+    }
+
+    // Step 4: Sync ALL dotfiles after all modules complete
+    println!();
+    crate::dotfiles::sync_dotfiles(paths, config, force_dotfiles, json)?;
+
+    Ok(())
 }
 
 pub fn run(
@@ -70,10 +481,85 @@ pub fn run(
 
     // Load configuration
     let config = load_config(paths)?;
-    let pkg_manager = PackageManager::new(paths.clone());
 
     // Use auto_prune from config if prune flag not explicitly set
     let should_prune = prune || config.auto_prune;
+
+    // Branch based on module processing mode
+    match config.module_processing {
+        ModuleProcessing::Sequential => {
+            // Sequential mode: process modules one by one in order
+            println!();
+            println!("{}", "=== Sequential Module Processing ===".bold());
+
+            if dry_run {
+                println!();
+                println!(
+                    "{}",
+                    "Dry run mode not yet supported for sequential processing".yellow()
+                );
+                println!("{}", "Skipping module processing...".yellow());
+            } else {
+                // Run sequential module processing
+                sync_modules_sequential(paths, &config, force_dotfiles, json)?;
+
+                // Prune old dotfiles if needed
+                if should_prune {
+                    println!();
+                    println!("{}", "Pruning old dotfiles...".bold());
+                    crate::dotfiles::prune_dotfiles(paths, &config, json)?;
+                }
+            }
+
+            // Sync system services
+            if !dry_run {
+                sync_services(paths, &config, json)?;
+            }
+
+            // Sync default applications
+            if !dry_run {
+                sync_defaults(paths, &config, json)?;
+            }
+
+            // Update state file with all packages
+            let pkg_manager = PackageManager::new(paths.clone());
+            let declared = pkg_manager.get_declared_packages(&config)?;
+
+            let state_spinner = if !json {
+                let spinner = crate::progress::create_spinner("Updating package state...");
+                spinner.enable_steady_tick(std::time::Duration::from_millis(100));
+                Some(spinner)
+            } else {
+                None
+            };
+
+            if let Err(e) = update_state_file(paths, &declared) {
+                if let Some(spinner) = state_spinner {
+                    spinner.finish_and_clear();
+                }
+                eprintln!("Error updating state file: {}", e);
+                return Err(e);
+            }
+
+            if let Some(spinner) = state_spinner {
+                spinner.finish_and_clear();
+            }
+
+            if !json {
+                println!();
+                println!("{}", "Sync complete!".green());
+            }
+
+            return Ok(());
+        }
+        ModuleProcessing::Parallel => {
+            // Parallel mode: existing behavior (all packages at once)
+            // Continue with existing logic below
+        }
+    }
+
+    // === PARALLEL MODE (existing behavior) ===
+    let pkg_manager = PackageManager::new(paths.clone());
 
     if !json {
         println!("{}", "Loading package configuration...".blue());
@@ -343,6 +829,11 @@ pub fn run(
         sync_services(paths, &config, json)?;
     }
 
+    // Sync default applications
+    if !dry_run {
+        sync_defaults(paths, &config, json)?;
+    }
+
     // Run post-install hooks
     if !no_hooks {
         run_post_install_hooks(paths, &config, json)?;
@@ -372,6 +863,55 @@ pub fn run(
     if !json {
         println!();
         println!("{}", "Sync complete!".green());
+    }
+
+    Ok(())
+}
+
+/// Sync default applications based on configuration
+fn sync_defaults(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()> {
+    // Skip if no default apps are configured
+    let apps_map = config.default_apps.to_apps_map();
+    if apps_map.is_empty() && config.default_apps.mime_types.is_empty() {
+        return Ok(());
+    }
+
+    if !json {
+        println!();
+    }
+
+    // Load previous defaults state
+    let previous_state = load_defaults_state(&paths.defaults_state_file)
+        .context("Failed to load previous defaults state")?;
+
+    // Sync defaults
+    let report = DefaultsManager::sync_defaults(
+        &apps_map,
+        &config.default_apps.mime_types,
+        &config.default_apps.scope,
+        &previous_state,
+    )
+    .context("Failed to sync default applications")?;
+
+    // Update state file with new configuration
+    let new_state = create_updated_defaults_state(
+        &apps_map,
+        &config.default_apps.mime_types,
+        &config.default_apps.scope,
+    );
+
+    save_defaults_state(&paths.defaults_state_file, &new_state)
+        .context("Failed to save defaults state")?;
+
+    // Check for errors
+    if report.has_errors() {
+        if !json {
+            eprintln!();
+            eprintln!(
+                "{}: Some default app operations failed. Check the output above for details.",
+                "Warning".yellow()
+            );
+        }
     }
 
     Ok(())
