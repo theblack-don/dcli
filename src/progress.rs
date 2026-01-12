@@ -1,5 +1,5 @@
 use colored::*;
-use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
+use indicatif::{ProgressBar, ProgressStyle};
 use std::time::Duration;
 
 /// Create a dot-style spinner for indeterminate operations
@@ -71,7 +71,7 @@ impl DetailedProgress {
             .set_message(format!("Installing {}...", package_name.cyan()));
     }
 
-    pub fn package_completed(&mut self, package_name: &str, duration_secs: f64, success: bool) {
+    pub fn package_completed(&mut self, package_name: &str, _duration_secs: f64, success: bool) {
         // Hide the spinner immediately when package completes
         self.spinner.set_message("".to_string());
 
@@ -105,44 +105,4 @@ impl DetailedProgress {
 
         println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n");
     }
-}
-
-/// Simple inline progress for compact display
-pub fn create_inline_progress(package_name: &str, current: usize, total: usize) {
-    let percent = (current as f32 / total as f32 * 100.0) as usize;
-    let filled = percent / 5; // 20 chars total
-    let empty = 20 - filled;
-
-    let bar = format!("{}{}", "▓".repeat(filled), "░".repeat(empty));
-
-    print!(
-        "\r  {} {}/{} ⟳ {}",
-        bar.cyan(),
-        current,
-        total,
-        package_name.cyan()
-    );
-    std::io::Write::flush(&mut std::io::stdout()).ok();
-}
-
-pub fn complete_inline_progress(
-    package_name: &str,
-    current: usize,
-    total: usize,
-    duration_secs: f64,
-    success: bool,
-) {
-    let percent = (current as f32 / total as f32 * 100.0) as usize;
-    let filled = percent / 5;
-    let empty = 20 - filled;
-
-    let bar = format!("{}{}", "▓".repeat(filled), "░".repeat(empty));
-
-    let status = if success {
-        format!("✓ {} ({:.1}s)", package_name.green(), duration_secs)
-    } else {
-        format!("✗ {} (failed)", package_name.red())
-    };
-
-    println!("\r  {} {}/{} {}", bar.cyan(), current, total, status);
 }
