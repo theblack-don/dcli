@@ -272,6 +272,9 @@ fn install_module_packages_strict_order(
     paths: &ConfigPaths,
     packages: &[Package],
     flatpak_scope: &FlatpakScope,
+    module_name: &str,
+    module_num: usize,
+    total_modules: usize,
 ) -> Result<InstallationSummary> {
     let mut summary = InstallationSummary::new();
 
@@ -288,32 +291,33 @@ fn install_module_packages_strict_order(
     let config = load_config(paths)?;
     let aur_helper = crate::config::resolve_aur_helper(&config)?;
 
-    // Install pacman packages one at a time
-    let pacman_total = pacman_pkgs.len();
-    for (idx, pkg) in pacman_pkgs.iter().enumerate() {
-        let pkg_num = idx + 1;
-        print!(
-            "  {} Installing package {}/{}: {}... ",
-            "→".blue(),
-            pkg_num,
-            pacman_total,
-            pkg.name.cyan()
-        );
-        io::Write::flush(&mut io::stdout()).ok();
+    let total_packages = packages.len() as u64;
 
+    // Create detailed progress display
+    use crate::progress::DetailedProgress;
+    let mut progress =
+        DetailedProgress::new(module_name, module_num, total_modules, total_packages);
+
+    // Install pacman packages one at a time
+    for pkg in pacman_pkgs.iter() {
+        progress.set_current_package(&pkg.name);
+
+        let start = std::time::Instant::now();
         let result = std::process::Command::new(&aur_helper)
             .args(&["-S", "--needed", "--noconfirm", &pkg.name])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
 
+        let duration = start.elapsed().as_secs_f64();
+
         match result {
             Ok(status) if status.success() => {
-                println!("{}", "✓".green());
+                progress.package_completed(&pkg.name, duration, true);
                 summary.succeeded.push(pkg.name.clone());
             }
             Ok(status) => {
-                println!("{}", "✗".red());
+                progress.package_completed(&pkg.name, duration, false);
                 let error_msg = format!(
                     "Installation failed (exit code: {})",
                     status.code().unwrap_or(-1)
@@ -321,7 +325,7 @@ fn install_module_packages_strict_order(
                 summary.failed.push((pkg.name.clone(), error_msg));
             }
             Err(e) => {
-                println!("{}", "✗".red());
+                progress.package_completed(&pkg.name, duration, false);
                 let error_msg = format!("Failed to execute installer: {}", e);
                 summary.failed.push((pkg.name.clone(), error_msg));
             }
@@ -329,36 +333,30 @@ fn install_module_packages_strict_order(
     }
 
     // Install flatpak packages one at a time
-    let flatpak_total = flatpak_pkgs.len();
     let scope_flag = match flatpak_scope {
         FlatpakScope::User => "--user",
         FlatpakScope::System => "--system",
     };
 
-    for (idx, pkg) in flatpak_pkgs.iter().enumerate() {
-        let pkg_num = idx + 1;
-        print!(
-            "  {} Installing flatpak {}/{}: {}... ",
-            "→".blue(),
-            pkg_num,
-            flatpak_total,
-            pkg.name.cyan()
-        );
-        io::Write::flush(&mut io::stdout()).ok();
+    for pkg in flatpak_pkgs.iter() {
+        progress.set_current_package(&pkg.name);
 
+        let start = std::time::Instant::now();
         let result = std::process::Command::new("flatpak")
             .args(&["install", "-y", scope_flag, &pkg.name])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
 
+        let duration = start.elapsed().as_secs_f64();
+
         match result {
             Ok(status) if status.success() => {
-                println!("{}", "✓".green());
+                progress.package_completed(&pkg.name, duration, true);
                 summary.succeeded.push(pkg.name.clone());
             }
             Ok(status) => {
-                println!("{}", "✗".red());
+                progress.package_completed(&pkg.name, duration, false);
                 let error_msg = format!(
                     "Installation failed (exit code: {})",
                     status.code().unwrap_or(-1)
@@ -366,13 +364,14 @@ fn install_module_packages_strict_order(
                 summary.failed.push((pkg.name.clone(), error_msg));
             }
             Err(e) => {
-                println!("{}", "✗".red());
+                progress.package_completed(&pkg.name, duration, false);
                 let error_msg = format!("Failed to execute flatpak: {}", e);
                 summary.failed.push((pkg.name.clone(), error_msg));
             }
         }
     }
 
+    progress.finish(module_name);
     Ok(summary)
 }
 
@@ -515,14 +514,14 @@ fn sync_modules_sequential(
 
             if !packages_to_install.is_empty() {
                 let summary = if config.strict_package_order {
-                    println!(
-                        "  {} Installing packages sequentially (strict order)...",
-                        "→".blue()
-                    );
+                    // Don't print the old message - the progress display will handle it
                     install_module_packages_strict_order(
                         paths,
                         &packages_to_install,
                         &config.flatpak_scope,
+                        module_name,
+                        module_num,
+                        total_modules,
                     )?
                 } else {
                     println!(
