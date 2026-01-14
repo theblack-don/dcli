@@ -401,8 +401,6 @@ fn sync_modules_sequential(
     force_dotfiles: bool,
     json: bool,
 ) -> Result<()> {
-    println!("{}", "Processing modules in sequential order...".bold());
-
     let state_file = paths.state_dir.join("modules-state.yaml");
     let mut modules_state = load_modules_state(&state_file)?;
 
@@ -670,7 +668,7 @@ pub fn run(
         ModuleProcessing::Sequential => {
             // Sequential mode: process modules one by one in order
             println!();
-            println!("{}", "=== Sequential Module Processing ===".bold());
+            println!("{}", "Processing Modules".bold());
 
             if dry_run {
                 println!();
@@ -752,10 +750,11 @@ pub fn run(
                     // Remove packages
                     if !pacman_to_remove.is_empty() {
                         println!(
-                            "  {} Removing {} pacman package{} from disabled modules...",
+                            "  {} Removing {} pacman package{} from disabled modules: {}",
                             "→".blue(),
                             pacman_to_remove.len(),
-                            if pacman_to_remove.len() == 1 { "" } else { "s" }
+                            if pacman_to_remove.len() == 1 { "" } else { "s" },
+                            pacman_to_remove.join(", ")
                         );
 
                         let aur_helper = crate::config::resolve_aur_helper(&config)?;
@@ -774,14 +773,15 @@ pub fn run(
 
                     if !flatpak_to_remove.is_empty() {
                         println!(
-                            "  {} Removing {} flatpak{} from disabled modules...",
+                            "  {} Removing {} flatpak{} from disabled modules: {}",
                             "→".blue(),
                             flatpak_to_remove.len(),
                             if flatpak_to_remove.len() == 1 {
                                 ""
                             } else {
                                 "s"
-                            }
+                            },
+                            flatpak_to_remove.join(", ")
                         );
 
                         let scope_flag = match config.flatpak_scope {

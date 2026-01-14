@@ -500,7 +500,7 @@ pub struct PackageList {
 
     /// Hook behavior: "ask" (default), "always", "skip", "once" (only in modules)
     /// DEPRECATED: Use pre_hook_behavior and post_hook_behavior for independent control
-    #[serde(default = "default_hook_behavior")]
+    #[serde(default = "default_hook_behavior", alias = "hooks_behavior")]
     pub hook_behavior: String,
 
     /// Pre-install hook behavior (overrides hook_behavior for pre-install hook)
@@ -671,7 +671,7 @@ pub struct ModuleManifest {
 
     /// Hook behavior: "ask" (default), "always", "skip", "once"
     /// DEPRECATED: Use pre_hook_behavior and post_hook_behavior for independent control
-    #[serde(default = "default_hook_behavior")]
+    #[serde(default = "default_hook_behavior", alias = "hooks_behavior")]
     pub hook_behavior: String,
 
     /// Pre-install hook behavior (overrides hook_behavior for pre-install hook)
