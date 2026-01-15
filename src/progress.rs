@@ -65,25 +65,14 @@ impl DetailedProgress {
     }
 
     pub fn set_current_package(&mut self, package_name: &str) {
-        // Clear the spinner first to avoid getting stuck
-        self.spinner.finish_and_clear();
-
-        // Create a new spinner for this package
-        self.spinner = ProgressBar::new_spinner();
-        self.spinner.set_style(
-            ProgressStyle::default_spinner()
-                .tick_strings(&["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"])
-                .template(" {spinner:.cyan} {msg}")
-                .unwrap(),
-        );
+        // Simply update the spinner message without recreating it
         self.spinner
             .set_message(format!("Installing {}...", package_name.cyan()));
-        self.spinner.enable_steady_tick(Duration::from_millis(100));
     }
 
     pub fn package_completed(&mut self, package_name: &str, _duration_secs: f64, success: bool) {
-        // Stop and clear the spinner immediately when package completes
-        self.spinner.finish_and_clear();
+        // Clear the spinner message temporarily (but keep it running)
+        self.spinner.set_message("".to_string());
 
         let status = if success {
             format!("✓ {}", package_name.green())
