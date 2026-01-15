@@ -65,8 +65,7 @@ impl DetailedProgress {
     }
 
     pub fn set_current_package(&mut self, package_name: &str) {
-        // Clear and reset spinner for new package
-        self.spinner.reset();
+        // Update spinner message without resetting (avoid duplicate lines)
         self.spinner
             .set_message(format!("Installing {}...", package_name.cyan()));
     }
