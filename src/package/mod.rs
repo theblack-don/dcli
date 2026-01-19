@@ -75,17 +75,20 @@ impl PackageManager {
             excluded.extend(host_list.exclude.iter().cloned());
         }
 
-        // 4. Load enabled module packages (supports both legacy and directory modules)
+        // 4. Load enabled module packages (supports legacy yaml, lua, and directory modules)
         for module_name in &config.enabled_modules {
             // Try to find module as either file or directory
             let modules_dir = self.paths.modules_dir();
-            let module_file = modules_dir.join(format!("{}.yaml", module_name));
+            let module_yaml = modules_dir.join(format!("{}.yaml", module_name));
+            let module_lua = modules_dir.join(format!("{}.lua", module_name));
             let module_dir = modules_dir.join(module_name);
 
             let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
                 module_dir
-            } else if module_file.exists() {
-                module_file
+            } else if module_yaml.exists() {
+                module_yaml
+            } else if module_lua.exists() {
+                module_lua
             } else {
                 log::warn!("Module '{}' not found", module_name);
                 continue;

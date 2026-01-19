@@ -59,6 +59,12 @@ crossterm = "0.28"
 # Temporary files and directories
 tempfile = "3.8"
 
+# Lua scripting support
+mlua = { version = "0.10", features = ["lua54", "vendored", "serialize"] }
+
+# XDG directory support
+dirs = "5.0"
+
 [profile.release]
 opt-level = 3
 lto = true

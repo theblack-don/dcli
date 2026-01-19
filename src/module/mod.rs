@@ -36,24 +36,31 @@ impl ModuleManager {
             if path == modules_dir {
                 continue;
             }
-            if path.join("module.yaml").exists() {
+            // Check for both module.lua and module.yaml
+            if path.join("module.lua").exists() || path.join("module.yaml").exists() {
                 dir_module_paths.insert(path.to_path_buf());
             }
         }
 
-        // Find all legacy YAML files
+        // Find all legacy YAML files and Lua files
         for entry in WalkDir::new(&modules_dir)
             .max_depth(3)
             .follow_links(false)
             .into_iter()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_type().is_file())
-            .filter(|e| e.path().extension().map(|s| s == "yaml").unwrap_or(false))
+            .filter(|e| {
+                let ext = e.path().extension().and_then(|s| s.to_str());
+                ext == Some("yaml") || ext == Some("lua")
+            })
         {
             let path = entry.path();
+            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
 
-            // Skip module.yaml files (they're part of directory modules)
-            if path.file_name() == Some(std::ffi::OsStr::new("module.yaml")) {
+            // Skip module.yaml and module.lua files (they're part of directory modules)
+            if path.file_name() == Some(std::ffi::OsStr::new("module.yaml"))
+                || path.file_name() == Some(std::ffi::OsStr::new("module.lua"))
+            {
                 continue;
             }
 
@@ -77,6 +84,7 @@ impl ModuleManager {
                 .to_str()
                 .context("Invalid UTF-8 in path")?
                 .trim_end_matches(".yaml")
+                .trim_end_matches(".lua")
                 .to_string();
 
             // Load module using new loader
@@ -90,6 +98,7 @@ impl ModuleManager {
                 conflicts: module.conflicts().to_vec(),
                 post_install_hook: module.post_install_hook().map(|s| s.to_string()),
                 is_directory: module.is_directory(),
+                is_lua: ext == "lua",
             });
 
             seen_names.insert(module_name);
@@ -110,9 +119,10 @@ impl ModuleManager {
                 continue;
             }
 
-            // Check if this directory contains a module.yaml
-            let module_yaml = path.join("module.yaml");
-            if !module_yaml.exists() {
+            // Check if this directory contains a module.lua or module.yaml
+            let has_lua_manifest = path.join("module.lua").exists();
+            let has_yaml_manifest = path.join("module.yaml").exists();
+            if !has_lua_manifest && !has_yaml_manifest {
                 continue;
             }
 
@@ -145,6 +155,7 @@ impl ModuleManager {
                 conflicts: module.conflicts().to_vec(),
                 post_install_hook: module.post_install_hook().map(|s| s.to_string()),
                 is_directory: module.is_directory(),
+                is_lua: false,
             });
 
             seen_names.insert(module_name);
@@ -156,26 +167,40 @@ impl ModuleManager {
         Ok(modules)
     }
 
-    /// Resolve module name to full path (handles both short names, full paths, and directory modules)
+    /// Resolve module name to full path (handles short names, full paths, directory modules, and Lua modules)
     pub fn resolve_module_path(&self, module_input: &str) -> Result<String> {
         let modules_dir = self.paths.modules_dir();
 
-        // Check for naming conflicts (file + directory with same base name)
+        // Check for naming conflicts (yaml + lua + directory with same base name)
         let base_name = module_input.split('/').next().unwrap();
-        let file_path = modules_dir.join(format!("{}.yaml", base_name));
+        let yaml_path = modules_dir.join(format!("{}.yaml", base_name));
+        let lua_path = modules_dir.join(format!("{}.lua", base_name));
         let dir_path = modules_dir.join(base_name);
 
-        if file_path.exists() && dir_path.exists() && dir_path.join("module.yaml").exists() {
+        let yaml_exists = yaml_path.exists();
+        let lua_exists = lua_path.exists();
+        let dir_exists = dir_path.exists()
+            && (dir_path.join("module.lua").exists() || dir_path.join("module.yaml").exists());
+
+        let count = [yaml_exists, lua_exists, dir_exists]
+            .iter()
+            .filter(|&&x| x)
+            .count();
+
+        if count > 1 {
             anyhow::bail!(
-                "Naming conflict: both '{}.yaml' and '{}/' exist. Please rename one.",
+                "Naming conflict: multiple module formats exist for '{}'. Found: {}{}{}",
                 base_name,
-                base_name
+                if yaml_exists { "YAML " } else { "" },
+                if lua_exists { "Lua " } else { "" },
+                if dir_exists { "Directory" } else { "" }
             );
         }
 
         // If input contains /, treat as full relative path
         if module_input.contains('/') {
-            let module_file = modules_dir.join(format!("{}.yaml", module_input));
+            let module_yaml = modules_dir.join(format!("{}.yaml", module_input));
+            let module_lua = modules_dir.join(format!("{}.lua", module_input));
             let module_dir = modules_dir.join(module_input);
 
             // Check nesting depth (warn if > 2 levels)
@@ -187,16 +212,22 @@ impl ModuleManager {
                 );
             }
 
-            // Prefer directory module over file
-            if module_dir.exists() && module_dir.join("module.yaml").exists() {
+            // Prefer directory module over file, then yaml, then lua
+            if module_dir.exists()
+                && (module_dir.join("module.lua").exists()
+                    || module_dir.join("module.yaml").exists())
+            {
                 return Ok(module_input.to_string());
-            } else if module_file.exists() {
+            } else if module_yaml.exists() {
+                return Ok(module_input.to_string());
+            } else if module_lua.exists() {
                 return Ok(module_input.to_string());
             } else {
                 anyhow::bail!(
-                    "Module '{}' not found at {:?} or {:?}",
+                    "Module '{}' not found at {:?}, {:?}, or {:?}",
                     module_input,
-                    module_file,
+                    module_yaml,
+                    module_lua,
                     module_dir
                 );
             }
@@ -205,7 +236,7 @@ impl ModuleManager {
         // Search for module by name (files and directories)
         let mut found_modules = Vec::new();
 
-        // Search for legacy file modules
+        // Search for file modules (yaml and lua)
         for entry in WalkDir::new(&modules_dir)
             .max_depth(3)
             .follow_links(false)
@@ -215,21 +246,25 @@ impl ModuleManager {
         {
             let path = entry.path();
 
-            // Skip module.yaml files (they're part of directory modules)
-            if path.file_name() == Some(std::ffi::OsStr::new("module.yaml")) {
+            // Skip module.yaml and module.lua files (they're part of directory modules)
+            if path.file_name() == Some(std::ffi::OsStr::new("module.yaml"))
+                || path.file_name() == Some(std::ffi::OsStr::new("module.lua"))
+            {
                 continue;
             }
 
-            if path.file_stem().and_then(|s| s.to_str()) == Some(module_input)
-                && path.extension().map(|s| s == "yaml").unwrap_or(false)
-            {
+            let ext = path.extension().and_then(|s| s.to_str());
+            let is_module_file = ext == Some("yaml") || ext == Some("lua");
+
+            if path.file_stem().and_then(|s| s.to_str()) == Some(module_input) && is_module_file {
                 let rel_path = path
                     .strip_prefix(&modules_dir)
                     .context("Failed to strip prefix")?;
                 let module_path = rel_path
                     .to_str()
                     .context("Invalid UTF-8")?
-                    .trim_end_matches(".yaml");
+                    .trim_end_matches(".yaml")
+                    .trim_end_matches(".lua");
                 found_modules.push(module_path.to_string());
             }
         }
@@ -248,8 +283,8 @@ impl ModuleManager {
                 continue;
             }
 
-            // Check if it's a directory module
-            if !path.join("module.yaml").exists() {
+            // Check if it's a directory module (has module.lua or module.yaml)
+            if !path.join("module.lua").exists() && !path.join("module.yaml").exists() {
                 continue;
             }
 
@@ -315,6 +350,7 @@ pub struct ModuleInfo {
     pub conflicts: Vec<String>,
     pub post_install_hook: Option<String>,
     pub is_directory: bool,
+    pub is_lua: bool,
 }
 
 #[cfg(test)]

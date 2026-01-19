@@ -483,6 +483,50 @@ modules/dotfiles/
     └── zsh/
 ```
 
+### Lua Modules
+
+For dynamic, conditional configurations, use Lua instead of YAML:
+
+```lua
+-- modules/gpu-drivers.lua
+local packages = {}
+
+-- Auto-detect CPU and add microcode
+if dcli.hardware.cpu_vendor() == "intel" then
+    table.insert(packages, "intel-ucode")
+elseif dcli.hardware.cpu_vendor() == "amd" then
+    table.insert(packages, "amd-ucode")
+end
+
+-- Auto-detect GPU and add drivers
+if dcli.hardware.has_nvidia() then
+    table.insert(packages, "nvidia")
+    table.insert(packages, "nvidia-utils")
+elseif dcli.hardware.has_amd_gpu() then
+    table.insert(packages, "mesa")
+    table.insert(packages, "vulkan-radeon")
+end
+
+return {
+    description = "GPU drivers (auto-detected)",
+    packages = packages,
+}
+```
+
+**Available APIs:**
+
+| Namespace | Functions |
+|-----------|-----------|
+| `dcli.hardware` | `cpu_vendor()`, `gpu_vendors()`, `has_nvidia()`, `has_amd_gpu()`, `has_intel_gpu()`, `is_laptop()`, `has_battery()`, `chassis_type()` |
+| `dcli.system` | `hostname()`, `kernel_version()`, `arch()`, `os()`, `distro()`, `distro_name()`, `distro_version()`, `memory_total_mb()`, `cpu_cores()` |
+| `dcli.file` | `exists(path)`, `is_file(path)`, `is_dir(path)`, `read(path)`, `read_lines(path)` |
+| `dcli.env` | `get(name)`, `home()`, `user()`, `config_dir()`, `data_dir()`, `cache_dir()`, `shell()` |
+| `dcli.package` | `is_installed(name)`, `version(name)`, `is_available(name)`, `repo(name)`, `flatpak_installed(id)`, `aur_available(name)` |
+| `dcli.util` | `contains(t, v)`, `merge(t1, t2)`, `extend(t, s)`, `version_compare(v1, v2)`, `split(s, d)`, `trim(s)` |
+| `dcli.log` | `info(msg)`, `warn(msg)`, `error(msg)`, `debug(msg)` |
+
+See [LUA-MODULES.md](LUA-MODULES.md) for complete documentation and examples.
+
 ### Hook Behaviors
 
 Control when hooks run with independent behaviors for pre/post install:
@@ -1099,8 +1143,8 @@ dcli sync                          # Installs packages & syncs dotfiles
 - **Configuration Guide:** See examples above
 - **Hook System:** Run `dcli hooks list` for overview
 - **Service Management:** [SERVICES.md](SERVICES.md)
-- **Module Sharing:** [MODULE_SHARING_PLAN.md](MODULE_SHARING_PLAN.md)
 - **Directory Modules:** [DIRECTORY-MODULES.md](DIRECTORY-MODULES.md)
+- **Lua Modules:** [LUA-MODULES.md](LUA-MODULES.md)
 - **Dotfiles:** [DOTFILES-SYMLINK-GUIDE.md](DOTFILES-SYMLINK-GUIDE.md)
 
 ---

@@ -6,6 +6,7 @@ use std::process::Command;
 use walkdir::WalkDir;
 
 use crate::config::{load_config, ConfigPaths};
+use crate::lua::service_profile::load_service_profile;
 use crate::package::PackageManager;
 
 pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> {
@@ -50,26 +51,37 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
         "status": "ok"
     }));
 
-    // 2. Check config.yaml
+    // 2. Check config (config.yaml or config.lua)
+    let lua_config_file = paths.config_dir.join("config.lua");
+    let config_path = if lua_config_file.exists() {
+        lua_config_file
+    } else {
+        paths.config_file.clone()
+    };
+    let has_config = config_path.exists();
     if !json {
-        println!("{} Checking config.yaml...", "→".blue());
+        println!("{} Checking config.yaml/config.lua...", "→".blue());
     }
-    if !paths.config_file.exists() {
+    if !has_config {
         errors += 1;
         if json {
             checks.push(json!({
                 "check": "config_yaml",
                 "status": "error",
-                "message": "config.yaml not found"
+                "message": "config.yaml or config.lua not found"
             }));
         } else {
-            println!("  {} config.yaml not found", "✗".red());
+            println!("  {} config.yaml or config.lua not found", "✗".red());
         }
     } else {
         match load_config(paths) {
             Ok(config) => {
                 if !json {
-                    println!("  {} Valid YAML syntax", "✓".green());
+                    println!(
+                        "  {} Valid config syntax ({})",
+                        "✓".green(),
+                        config_path.file_name().unwrap().to_string_lossy()
+                    );
                 }
 
                 if config.host.is_empty() {
@@ -108,10 +120,10 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                     checks.push(json!({
                         "check": "config_yaml",
                         "status": "error",
-                        "message": format!("config.yaml has invalid YAML syntax: {}", e)
+                        "message": format!("config has invalid syntax: {}", e)
                     }));
                 } else {
-                    println!("  {} config.yaml has invalid YAML syntax: {}", "✗".red(), e);
+                    println!("  {} config has invalid syntax: {}", "✗".red(), e);
                 }
             }
         }
@@ -235,7 +247,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
         let mut module_names: HashMap<String, String> = HashMap::new();
         let mut module_count = 0;
 
-        // Find all YAML files in modules
+        // Find all YAML and Lua files in modules
         for entry in WalkDir::new(&modules_dir)
             .max_depth(3)
             .into_iter()
@@ -246,7 +258,11 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             }
 
             let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("yaml") {
+            let ext = path.extension().and_then(|s| s.to_str());
+            let is_yaml = ext == Some("yaml");
+            let is_lua = ext == Some("lua");
+
+            if !is_yaml && !is_lua {
                 continue;
             }
 
@@ -256,6 +272,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             let module_name = rel_path
                 .to_string_lossy()
                 .trim_end_matches(".yaml")
+                .trim_end_matches(".lua")
                 .to_string();
             let base_name = path.file_stem().unwrap().to_string_lossy().to_string();
 
@@ -264,28 +281,66 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                 continue;
             }
 
-            // Skip any YAML files that are inside a directory module
-            // (i.e., if there's a module.yaml in the same directory)
+            // Skip any YAML/Lua files that are inside a directory module
+            // (i.e., if there's a module.yaml or module.lua in the same directory)
             if let Some(parent) = path.parent() {
-                if parent != modules_dir && parent.join("module.yaml").exists() {
+                if parent != modules_dir
+                    && (parent.join("module.yaml").exists() || parent.join("module.lua").exists())
+                {
                     continue;
                 }
             }
 
-            // Check YAML syntax
-            match std::fs::read_to_string(path) {
-                Ok(content) => {
-                    if serde_yaml::from_str::<serde_yaml::Value>(&content).is_err() {
+            // Check syntax based on file type
+            if is_yaml {
+                match std::fs::read_to_string(path) {
+                    Ok(content) => {
+                        if serde_yaml::from_str::<serde_yaml::Value>(&content).is_err() {
+                            errors += 1;
+                            if !json {
+                                println!("  {} Invalid YAML syntax: {}", "✗".red(), module_name);
+                            }
+                        }
+                    }
+                    Err(e) => {
                         errors += 1;
                         if !json {
-                            println!("  {} Invalid YAML syntax: {}", "✗".red(), module_name);
+                            println!("  {} Failed to read {}: {}", "✗".red(), module_name, e);
                         }
                     }
                 }
-                Err(e) => {
-                    errors += 1;
+            } else if is_lua {
+                // Validate Lua module with detailed error reporting
+                let lua_result = crate::lua::validate_lua_module_detailed(path);
+
+                if lua_result.valid {
                     if !json {
-                        println!("  {} Failed to read {}: {}", "✗".red(), module_name, e);
+                        println!("  {} Valid Lua module: {}", "✓".green(), module_name);
+                    }
+                    // Show warnings even for valid modules
+                    for warning in &lua_result.warnings {
+                        warnings += 1;
+                        if !json {
+                            println!("    {} {}", "⚠".yellow(), warning);
+                        }
+                    }
+                } else {
+                    errors += lua_result.errors.len();
+                    warnings += lua_result.warnings.len();
+                    if !json {
+                        println!("  {} Invalid Lua module: {}", "✗".red(), module_name);
+                        for error in &lua_result.errors {
+                            println!("    {} {}", "✗".red(), error.message);
+                            if let Some(line) = error.line {
+                                println!("      Line: {}", line);
+                            }
+                            if let Some(hint) = &error.hint {
+                                println!("      {}: {}", "HINT".cyan(), hint);
+                            }
+                        }
+                        for warning in &lua_result.warnings {
+                            println!("    {} {}", "⚠".yellow(), warning);
+                        }
                     }
                 }
             }
@@ -350,15 +405,22 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             }
 
             let dir_name = dir_path.file_name().unwrap().to_string_lossy();
-            let potential_conflict = modules_dir.join(format!("{}.yaml", dir_name));
+            let yaml_conflict = modules_dir.join(format!("{}.yaml", dir_name));
+            let lua_conflict = modules_dir.join(format!("{}.lua", dir_name));
 
-            if potential_conflict.exists() {
+            if yaml_conflict.exists() || lua_conflict.exists() {
                 errors += 1;
                 if !json {
+                    let conflict_type = if yaml_conflict.exists() {
+                        "yaml"
+                    } else {
+                        "lua"
+                    };
                     println!(
-                        "  {} Naming conflict: Both '{}.yaml' and '{}/' directory exist",
+                        "  {} Naming conflict: Both '{}.{}' and '{}/' directory exist",
                         "✗".red(),
                         dir_name,
+                        conflict_type,
                         dir_name
                     );
                     println!("      This creates ambiguity - rename one of them");
@@ -371,7 +433,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     if !json {
         println!("{} Checking enabled modules...", "→".blue());
     }
-    if paths.config_file.exists() {
+    if has_config {
         if let Ok(config) = load_config(paths) {
             if config.enabled_modules.is_empty() {
                 if !json {
@@ -380,11 +442,13 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             } else {
                 let mut all_exist = true;
                 for module in &config.enabled_modules {
-                    let module_file = modules_dir.join(format!("{}.yaml", module));
+                    let module_yaml = modules_dir.join(format!("{}.yaml", module));
+                    let module_lua = modules_dir.join(format!("{}.lua", module));
                     let module_dir = modules_dir.join(module);
 
-                    // Check for either legacy file or directory module
-                    let exists = module_file.exists()
+                    // Check for legacy file, Lua file, or directory module
+                    let exists = module_yaml.exists()
+                        || module_lua.exists()
                         || (module_dir.exists() && module_dir.join("module.yaml").exists());
 
                     if !exists {
@@ -393,8 +457,9 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                         if !json {
                             println!("  {} Enabled module not found: {}", "✗".red(), module);
                             println!(
-                                "      Expected: {} or {}/module.yaml",
-                                module_file.display(),
+                                "      Expected: {}, {}, or {}/module.yaml",
+                                module_yaml.display(),
+                                module_lua.display(),
                                 module_dir.display()
                             );
                         }
@@ -416,7 +481,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     if !json {
         println!("{} Checking services configuration...", "→".blue());
     }
-    if paths.config_file.exists() {
+    if has_config {
         if let Ok(config) = load_config(paths) {
             let total_services = config.services.enabled.len() + config.services.disabled.len();
 
@@ -494,7 +559,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     if !json {
         println!("{} Checking default applications...", "→".blue());
     }
-    if paths.config_file.exists() {
+    if has_config {
         if let Ok(config) = load_config(paths) {
             let apps_map = config.default_apps.to_apps_map();
             let total_defaults = apps_map.len() + config.default_apps.mime_types.len();
@@ -702,6 +767,80 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                     }
                 }
             }
+        }
+    }
+
+    // 7. Validate service profiles
+    let services_dir = paths.services_dir();
+    if services_dir.exists() {
+        if !json {
+            println!("{} Checking service profiles...", "→".blue());
+        }
+
+        let mut profile_count = 0;
+        let mut profile_errors = 0;
+
+        for entry in WalkDir::new(&services_dir)
+            .max_depth(2)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("lua") {
+                continue;
+            }
+            if path.is_dir() {
+                continue;
+            }
+
+            profile_count += 1;
+            let relative_name = path
+                .strip_prefix(&services_dir)
+                .unwrap_or(path)
+                .with_extension("")
+                .to_string_lossy()
+                .to_string();
+
+            match load_service_profile(path) {
+                Ok(_) => {
+                    if !json {
+                        println!("  {} {}", "✓".green(), relative_name);
+                    }
+                }
+                Err(e) => {
+                    profile_errors += 1;
+                    errors += 1;
+                    if json {
+                        checks.push(json!({
+                            "check": "service_profile",
+                            "status": "error",
+                            "profile": relative_name,
+                            "message": format!("{}", e)
+                        }));
+                    } else {
+                        println!("  {} {} - {}", "✗".red(), relative_name, e);
+                    }
+                }
+            }
+        }
+
+        if profile_count == 0 {
+            if !json {
+                println!("  {} No service profiles found", "ℹ".blue());
+            }
+        } else if profile_errors == 0 {
+            if !json {
+                println!(
+                    "  {} All {} service profile(s) valid",
+                    "✓".green(),
+                    profile_count
+                );
+            }
+            checks.push(json!({
+                "check": "service_profiles",
+                "status": "ok",
+                "count": profile_count
+            }));
         }
     }
 

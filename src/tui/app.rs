@@ -159,7 +159,9 @@ impl App {
                     0 => Screen::Overview(Default::default()),
                     1 => Screen::Modules(Default::default()),
                     2 => Screen::Packages(Default::default()),
-                    3 => Screen::Sync(Default::default()),
+                    3 => Screen::Upload(Default::default()),
+                    4 => Screen::Download(Default::default()),
+                    5 => Screen::Sync(Default::default()),
                     _ => return Ok(false),
                 };
                 self.navigate_to(new_screen);
@@ -190,6 +192,14 @@ impl SidebarState {
                     icon: "🔍",
                 },
                 SidebarItem {
+                    name: "Upload Modules",
+                    icon: "⬆️",
+                },
+                SidebarItem {
+                    name: "Download Modules",
+                    icon: "⬇️",
+                },
+                SidebarItem {
                     name: "Sync",
                     icon: "🔄",
                 },
@@ -199,6 +209,10 @@ impl SidebarState {
 
     pub fn toggle(&mut self) {
         self.collapsed = !self.collapsed;
+    }
+
+    pub fn index_for(&self, name: &str) -> Option<usize> {
+        self.items.iter().position(|item| item.name == name)
     }
 
     pub fn select_next(&mut self) {

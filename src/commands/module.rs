@@ -607,6 +607,11 @@ pub fn disable_interactive(paths: &ConfigPaths) -> Result<()> {
     Ok(())
 }
 
+/// Check if a file path is a Lua config file
+fn is_lua_config(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("lua")
+}
+
 fn save_config(paths: &ConfigPaths, config: &crate::config::Config) -> Result<()> {
     // Determine the correct file to save to
     // If config.yaml is a pointer (minimal), save to host file
@@ -639,6 +644,20 @@ fn save_config(paths: &ConfigPaths, config: &crate::config::Config) -> Result<()
         // Can't read, default to config.yaml
         paths.config_file.clone()
     };
+
+    // Check if target is a Lua file - we cannot auto-modify Lua configs
+    if is_lua_config(&save_path) {
+        anyhow::bail!(
+            "Cannot automatically save config changes to Lua file: {}\n\n\
+             Lua configs contain code and cannot be auto-modified.\n\
+             Please edit the file manually to update enabled_modules.\n\n\
+             Alternatively, rename to .yaml to use automatic management:\n\
+             mv {} {}",
+            save_path.display(),
+            save_path.display(),
+            save_path.with_extension("yaml").display()
+        );
+    }
 
     let yaml = serde_yaml::to_string(config).context("Failed to serialize config")?;
     std::fs::write(&save_path, yaml)

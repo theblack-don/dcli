@@ -9,23 +9,26 @@ Directory modules are an advanced module format in dcli that provides better org
 A directory module follows this structure:
 
 ```
-packages/modules/module-name/
-├── module.yaml                 # Required: Module manifest
+modules/module-name/
+├── module.yaml                 # Module manifest (YAML)
+├── module.lua                  # OR Module manifest (Lua) - takes precedence
 ├── packages.yaml               # Optional: Package files (auto-discovered)
 ├── packages-*.yaml             # Optional: Additional package files
 ├── scripts/                    # Optional: Post-install scripts
 │   ├── setup.sh
 │   └── config.sh
-└── dotfiles/                   # Optional: Configuration files (not yet implemented)
+└── dotfiles/                   # Optional: Configuration files
     └── ...
 ```
+
+> **Note:** If both `module.lua` and `module.yaml` exist, `module.lua` takes precedence.
 
 ### Nested Modules
 
 Modules can be organized in nested directories (up to 3 levels supported, 2 recommended):
 
 ```
-packages/modules/
+modules/
 ├── hyprland-dots/
 │   ├── hyprland/
 │   │   ├── module.yaml
@@ -43,9 +46,18 @@ packages/modules/
         └── packages.yaml
 ```
 
-## Module Manifest (module.yaml)
+## Module Manifest (module.yaml or module.lua)
 
-The `module.yaml` file defines the module's metadata and configuration.
+The module manifest file defines the module's metadata and configuration. You can use either:
+
+- **`module.yaml`** - Static YAML configuration (simpler)
+- **`module.lua`** - Dynamic Lua configuration (more powerful)
+
+If both exist, `module.lua` takes precedence.
+
+### YAML Manifest (module.yaml)
+
+The `module.yaml` file defines static module configuration.
 
 ### Fields
 
@@ -72,6 +84,44 @@ package_files:
 - **`conflicts`** (array): List of module names that cannot be enabled simultaneously
 - **`post_install_hook`** (string): Path to a script that runs after package installation (relative to module root)
 - **`package_files`** (array): Explicit list of package files to load. If empty or omitted, all `*.yaml` files (except `module.yaml`) are auto-discovered
+
+### Lua Manifest (module.lua)
+
+For dynamic configuration, use `module.lua` instead of `module.yaml`. This allows conditional package file selection based on hardware, hostname, or system state.
+
+```lua
+-- module.lua
+local hostname = dcli.system.hostname()
+local memory_mb = dcli.system.memory_total_mb()
+
+-- Dynamically select package files
+local package_files = { "packages-core.yaml" }
+
+if memory_mb >= 16000 then
+    table.insert(package_files, "packages-heavy.yaml")
+end
+
+if dcli.hardware.chassis_type() == "desktop" then
+    table.insert(package_files, "packages-desktop.yaml")
+end
+
+return {
+    description = string.format("Dev tools for %s (%d MB RAM)", hostname, memory_mb),
+    package_files = package_files,
+    conflicts = { "minimal" },
+    post_install_hook = "scripts/setup.sh",
+    hook_behavior = "once",
+    dotfiles_sync = (hostname == "workstation"),
+}
+```
+
+**When to use module.lua:**
+- Different machines need different package file subsets
+- Description should include runtime system information
+- Dotfiles sync should be conditional
+- Hook behavior depends on environment
+
+See [LUA-MODULES.md](LUA-MODULES.md) for complete Lua API documentation.
 
 ## Package Files
 
@@ -428,13 +478,13 @@ To convert a legacy module to directory format:
 
 1. **Create directory:**
    ```bash
-   mkdir -p packages/modules/module-name
+   mkdir -p modules/module-name
    ```
 
 2. **Move and split the legacy file:**
    ```bash
    # Copy original
-   cp packages/modules/module-name.yaml packages/modules/module-name/packages.yaml
+   cp modules/module-name.yaml modules/module-name/packages.yaml
    
    # Optionally split into multiple files
    # Edit packages.yaml, create packages-optional.yaml, etc.
@@ -454,7 +504,7 @@ To convert a legacy module to directory format:
 
 5. **Add scripts if needed:**
    ```bash
-   mkdir -p packages/modules/module-name/scripts
+   mkdir -p modules/module-name/scripts
    # Create your setup scripts
    ```
 
@@ -470,7 +520,7 @@ To convert a legacy module to directory format:
 
 8. **Remove legacy file:**
    ```bash
-   rm packages/modules/module-name.yaml
+   rm modules/module-name.yaml
    ```
 
 ## Troubleshooting
@@ -521,7 +571,7 @@ Error: Duplicate package across files: steam
 ## File Locations
 
 - **Config Root**: `~/.config/arch-config/` (or `$ARCH_CONFIG_DIR`)
-- **Modules Directory**: `~/.config/arch-config/packages/modules/`
+- **Modules Directory**: `~/.config/arch-config/modules/`
 - **Main Config**: `~/.config/arch-config/config.yaml`
 - **Hook State**: `~/.config/arch-config/state/hooks-executed.yaml`
 

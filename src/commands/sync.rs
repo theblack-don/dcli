@@ -7,13 +7,14 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    load_config, Config, ConfigPaths, FlatpakScope, ModuleProcessing, PackageType,
+    load_config, Config, ConfigPaths, FlatpakScope, ModuleProcessing, PackageType, ServicesConfig,
 };
 use crate::defaults::{
     create_updated_state as create_updated_defaults_state, load_defaults_state,
     save_defaults_state, DefaultsManager,
 };
 use crate::package::{Package, PackageManager};
+use crate::service_profile::ServiceProfileManager;
 use crate::services::{
     create_updated_state, load_services_state, save_services_state, ServiceManager,
 };
@@ -113,13 +114,16 @@ fn load_module_by_name(
     use crate::config::load_module;
 
     let modules_dir = paths.modules_dir();
-    let module_file = modules_dir.join(format!("{}.yaml", module_name));
+    let module_yaml = modules_dir.join(format!("{}.yaml", module_name));
+    let module_lua = modules_dir.join(format!("{}.lua", module_name));
     let module_dir = modules_dir.join(module_name);
 
     let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
         module_dir
-    } else if module_file.exists() {
-        module_file
+    } else if module_yaml.exists() {
+        module_yaml
+    } else if module_lua.exists() {
+        module_lua
     } else {
         return Err(anyhow!("Module '{}' not found", module_name));
     };
@@ -139,7 +143,7 @@ fn execute_module_hook(
     // Resolve hook path
     let hook_path = if std::path::Path::new(hook_script).is_absolute() {
         std::path::PathBuf::from(hook_script)
-    } else if module.is_directory() {
+    } else if module.is_directory() || module.is_lua() {
         module.root_dir().join(hook_script)
     } else {
         paths.config_dir.join(hook_script)
@@ -2052,11 +2056,14 @@ fn run_preflight_validation(paths: &ConfigPaths, json: bool) -> Result<usize> {
         // Try to find the module (file or directory)
         let module_path = if module_name.contains('/') {
             // Full path like "window-managers/hyprland"
-            let file_path = modules_dir.join(format!("{}.yaml", module_name));
+            let yaml_path = modules_dir.join(format!("{}.yaml", module_name));
+            let lua_path = modules_dir.join(format!("{}.lua", module_name));
             let dir_path = modules_dir.join(module_name);
 
-            if file_path.exists() {
-                file_path
+            if yaml_path.exists() {
+                yaml_path
+            } else if lua_path.exists() {
+                lua_path
             } else if dir_path.exists() {
                 dir_path
             } else {
@@ -2070,10 +2077,13 @@ fn run_preflight_validation(paths: &ConfigPaths, json: bool) -> Result<usize> {
             // Short name - search for it
             let mut found = None;
 
-            // First try direct file
-            let direct_file = modules_dir.join(format!("{}.yaml", module_name));
-            if direct_file.exists() {
-                found = Some(direct_file);
+            // First try direct yaml file
+            let direct_yaml = modules_dir.join(format!("{}.yaml", module_name));
+            let direct_lua = modules_dir.join(format!("{}.lua", module_name));
+            if direct_yaml.exists() {
+                found = Some(direct_yaml);
+            } else if direct_lua.exists() {
+                found = Some(direct_lua);
             } else {
                 // Try direct directory
                 let direct_dir = modules_dir.join(module_name);
@@ -2087,9 +2097,12 @@ fn run_preflight_validation(paths: &ConfigPaths, json: bool) -> Result<usize> {
                         .filter_map(|e| e.ok())
                     {
                         let path = entry.path();
+                        let ext = path.extension().and_then(|s| s.to_str());
+                        let is_module_file = ext == Some("yaml") || ext == Some("lua");
+
                         if path.is_file()
                             && path.file_stem().and_then(|s| s.to_str()) == Some(module_name)
-                            && path.extension().map(|s| s == "yaml").unwrap_or(false)
+                            && is_module_file
                         {
                             found = Some(path.to_path_buf());
                             break;
@@ -2122,11 +2135,19 @@ fn run_preflight_validation(paths: &ConfigPaths, json: bool) -> Result<usize> {
                 if !validation.is_clean() {
                     if !json {
                         // Print module name
-                        if module.is_directory() {
-                            println!("  {} Module '{}' (directory):", "→".blue(), module_name);
+                        let module_type = if module.is_directory() {
+                            "directory"
+                        } else if module.is_lua() {
+                            "lua"
                         } else {
-                            println!("  {} Module '{}' (legacy):", "→".blue(), module_name);
-                        }
+                            "yaml"
+                        };
+                        println!(
+                            "  {} Module '{}' ({}):",
+                            "→".blue(),
+                            module_name,
+                            module_type
+                        );
 
                         // Print errors
                         for error in &validation.errors {
@@ -2165,10 +2186,47 @@ fn run_preflight_validation(paths: &ConfigPaths, json: bool) -> Result<usize> {
     Ok(total_errors)
 }
 
+/// Collect all services from config and enabled service profiles
+fn collect_all_services(paths: &ConfigPaths, config: &Config) -> Result<ServicesConfig> {
+    let mut all_services = config.services.clone();
+
+    // Load enabled service profiles and merge their services
+    if !config.enabled_service_profiles.is_empty() {
+        let profile_manager = ServiceProfileManager::new(paths.clone());
+
+        for profile_name in &config.enabled_service_profiles {
+            match profile_manager.load_profile(profile_name) {
+                Ok(profile) => {
+                    // Merge enabled services (deduplicate)
+                    for svc in profile.services.enabled {
+                        if !all_services.enabled.contains(&svc) {
+                            all_services.enabled.push(svc);
+                        }
+                    }
+                    // Merge disabled services (deduplicate)
+                    for svc in profile.services.disabled {
+                        if !all_services.disabled.contains(&svc) {
+                            all_services.disabled.push(svc);
+                        }
+                    }
+                }
+                Err(e) => {
+                    log::warn!("Failed to load service profile '{}': {}", profile_name, e);
+                }
+            }
+        }
+    }
+
+    Ok(all_services)
+}
+
 /// Sync system services based on configuration
 fn sync_services(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()> {
+    // Collect services from config and all enabled service profiles
+    let all_services = collect_all_services(paths, config)?;
+
     // Skip if no services are configured
-    if config.services.enabled.is_empty() && config.services.disabled.is_empty() {
+    if all_services.enabled.is_empty() && all_services.disabled.is_empty() {
         return Ok(());
     }
 
@@ -2182,14 +2240,14 @@ fn sync_services(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()>
 
     // Sync services
     let report = ServiceManager::sync_services(
-        &config.services.enabled,
-        &config.services.disabled,
+        &all_services.enabled,
+        &all_services.disabled,
         &previous_state,
     )
     .context("Failed to sync services")?;
 
     // Update state file with new service configuration
-    let new_state = create_updated_state(&config.services.enabled, &config.services.disabled);
+    let new_state = create_updated_state(&all_services.enabled, &all_services.disabled);
 
     save_services_state(&paths.services_state_file, &new_state)
         .context("Failed to save services state")?;

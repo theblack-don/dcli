@@ -38,6 +38,8 @@ pub enum Screen {
     Modules(ModulesScreenState),
     Packages(PackagesScreenState),
     Sync(SyncScreenState),
+    Upload(UploadScreenState),
+    Download(DownloadScreenState),
 }
 
 impl Screen {
@@ -48,15 +50,25 @@ impl Screen {
             Screen::Modules(s) => s.handle_key(key),
             Screen::Packages(s) => s.handle_key(key),
             Screen::Sync(s) => s.handle_key(key),
+            Screen::Upload(s) => s.handle_key(key),
+            Screen::Download(s) => s.handle_key(key),
         }
     }
 
-    pub fn render(&mut self, paths: &ConfigPaths, config: &Config, frame: &mut Frame, area: Rect) -> Result<()> {
+    pub fn render(
+        &mut self,
+        paths: &ConfigPaths,
+        config: &Config,
+        frame: &mut Frame,
+        area: Rect,
+    ) -> Result<()> {
         match self {
             Screen::Overview(s) => s.render(paths, config, frame, area),
             Screen::Modules(s) => s.render(paths, config, frame, area),
             Screen::Packages(s) => s.render(paths, config, frame, area),
             Screen::Sync(s) => s.render(paths, config, frame, area),
+            Screen::Upload(s) => s.render(paths, config, frame, area),
+            Screen::Download(s) => s.render(paths, config, frame, area),
         }
     }
 
@@ -66,17 +78,23 @@ impl Screen {
             Screen::Modules(s) => s.on_activate(paths, config),
             Screen::Packages(s) => s.on_activate(paths, config),
             Screen::Sync(s) => s.on_activate(paths, config),
+            Screen::Upload(s) => s.on_activate(paths, config),
+            Screen::Download(s) => s.on_activate(paths, config),
         }
     }
 }
 
 // Re-export screen states
+pub use download::DownloadScreenState;
 pub use modules::ModulesScreenState;
 pub use overview::OverviewScreenState;
 pub use packages::PackagesScreenState;
 pub use sync::SyncScreenState;
+pub use upload::UploadScreenState;
 
+mod download;
 mod modules;
 mod overview;
 mod packages;
 mod sync;
+mod upload;

@@ -1,6 +1,10 @@
 use colored::*;
-use indicatif::{ProgressBar, ProgressStyle};
-use std::time::Duration;
+use indicatif::ProgressBar;
+use indicatif::ProgressStyle;
+use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
 
 /// Create a dot-style spinner for indeterminate operations
 pub fn create_spinner(message: &str) -> ProgressBar {
@@ -15,11 +19,16 @@ pub fn create_spinner(message: &str) -> ProgressBar {
     spinner
 }
 
-/// Creates a detailed progress display for module processing
+/// Creates a simple text-based progress display for module processing
+/// No spinners or progress bars - just clean text output with elapsed time
 pub struct DetailedProgress {
-    package_bar: ProgressBar,
-    spinner: ProgressBar,
+    total_packages: u64,
+    completed: u64,
     failed: Vec<String>,
+    package_start: Instant,
+    current_package: String,
+    timer_active: Arc<AtomicBool>,
+    timer_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl DetailedProgress {
@@ -38,70 +47,125 @@ impl DetailedProgress {
         );
         println!("{}", header);
 
-        // Single package progress bar that updates in place
-        let package_bar = ProgressBar::new(total_packages);
-        package_bar.set_style(
-            ProgressStyle::default_bar()
-                .template(" [{bar:30.cyan/blue}] {pos}/{len} {msg}")
-                .unwrap()
-                .progress_chars("█▓░"),
-        );
-
-        // Spinner for current package (separate, non-multi)
-        let spinner = ProgressBar::new_spinner();
-        spinner.set_style(
-            ProgressStyle::default_spinner()
-                .tick_strings(&["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"])
-                .template(" {spinner:.cyan} {msg}")
-                .unwrap(),
-        );
-        spinner.enable_steady_tick(Duration::from_millis(100));
-
         Self {
-            package_bar,
-            spinner,
+            total_packages,
+            completed: 0,
             failed: Vec::new(),
+            package_start: Instant::now(),
+            current_package: String::new(),
+            timer_active: Arc::new(AtomicBool::new(false)),
+            timer_thread: None,
         }
     }
 
     pub fn set_current_package(&mut self, package_name: &str) {
-        // Simply update the spinner message without recreating it
-        self.spinner
-            .set_message(format!("Installing {}...", package_name.cyan()));
+        // Stop any existing timer thread
+        self.stop_timer();
+
+        self.package_start = Instant::now();
+        self.current_package = package_name.to_string();
+
+        // Print the package being installed
+        print!(
+            "\r [{}/{}] Installing {}... 0s",
+            self.completed + 1,
+            self.total_packages,
+            package_name.cyan()
+        );
+        let _ = io::stdout().flush();
+
+        // Start the timer update thread
+        self.start_timer();
     }
 
-    pub fn package_completed(&mut self, package_name: &str, _duration_secs: f64, success: bool) {
-        // Clear the spinner message temporarily (but keep it running)
-        self.spinner.set_message("".to_string());
+    fn start_timer(&mut self) {
+        self.timer_active.store(true, Ordering::SeqCst);
+        let timer_active = Arc::clone(&self.timer_active);
+        let package_name = self.current_package.clone();
+        let completed = self.completed;
+        let total_packages = self.total_packages;
+        let start_time = Instant::now();
 
-        let status = if success {
-            format!("✓ {}", package_name.green())
-        } else {
-            format!("✗ {}", package_name.red())
-        };
+        let handle = std::thread::spawn(move || {
+            while timer_active.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(500));
 
-        self.package_bar.set_message(status.clone());
-        self.package_bar.inc(1);
+                if timer_active.load(Ordering::SeqCst) {
+                    let elapsed = start_time.elapsed().as_secs();
+                    print!(
+                        "\r [{}/{}] Installing {}... {}s",
+                        completed + 1,
+                        total_packages,
+                        package_name.cyan(),
+                        elapsed
+                    );
+                    let _ = io::stdout().flush();
+                }
+            }
+        });
 
-        // Only track failures
-        if !success {
-            let failure_entry = format!("✗ {} (failed)", package_name.red());
-            self.failed.push(failure_entry);
+        self.timer_thread = Some(handle);
+    }
+
+    fn stop_timer(&mut self) {
+        if self.timer_thread.is_some() {
+            self.timer_active.store(false, Ordering::SeqCst);
+            if let Some(handle) = self.timer_thread.take() {
+                let _ = handle.join();
+            }
         }
     }
 
-    pub fn finish(&self, _module_name: &str) {
-        self.spinner.finish_and_clear();
-        self.package_bar.finish_and_clear();
+    pub fn package_completed(&mut self, package_name: &str, _duration_secs: f64, success: bool) {
+        // Stop the timer thread first
+        self.stop_timer();
 
-        // Only show failures if any occurred
+        let elapsed = self.package_start.elapsed().as_secs();
+        self.completed += 1;
+
+        // Clear the entire line first, then print the final status
+        // \r moves to start, \x1B[K clears from cursor to end of line
+        if success {
+            println!(
+                "\r\x1B[K [{}/{}] {} {} ({}s)",
+                self.completed,
+                self.total_packages,
+                "✓".green(),
+                package_name.green(),
+                elapsed
+            );
+        } else {
+            println!(
+                "\r\x1B[K [{}/{}] {} {} ({}s)",
+                self.completed,
+                self.total_packages,
+                "✗".red(),
+                package_name.red(),
+                elapsed
+            );
+            self.failed.push(package_name.to_string());
+        }
+    }
+
+    pub fn finish(mut self, _module_name: &str) {
+        // Ensure timer is stopped
+        self.stop_timer();
+
+        // Show failures if any occurred
         if !self.failed.is_empty() {
             println!("\n {} Failed packages:", "✗".red());
-            for entry in &self.failed {
-                println!("  {}", entry);
+            for pkg in &self.failed {
+                println!("   {} {}", "✗".red(), pkg);
             }
         }
 
         println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n");
+    }
+}
+
+impl Drop for DetailedProgress {
+    fn drop(&mut self) {
+        // Ensure the timer thread is stopped when the struct is dropped
+        self.stop_timer();
     }
 }

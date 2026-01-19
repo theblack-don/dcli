@@ -2,10 +2,13 @@ mod commands;
 mod config;
 mod defaults;
 mod dotfiles;
+mod lua;
 mod module;
 mod package;
 mod progress;
+mod service_profile;
 mod services;
+mod sharing;
 mod tui;
 
 use anyhow::Result;
@@ -32,6 +35,10 @@ enum Commands {
         /// Bootstrap from BlackDon's config
         #[arg(short = 'b', long = "bd")]
         bd: bool,
+
+        /// Advanced setup with Lua configuration files
+        #[arg(short = 'a', long = "adv")]
+        adv: bool,
     },
 
     /// Install a package with pacman
@@ -80,6 +87,12 @@ enum Commands {
     Module {
         #[command(subcommand)]
         action: ModuleAction,
+    },
+
+    /// Service profile management commands
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
     },
 
     /// Update system (respects version constraints)
@@ -172,6 +185,12 @@ enum Commands {
 
     /// Launch interactive TUI
     Tui,
+
+    /// Generate configuration files
+    Generate {
+        #[command(subcommand)]
+        action: GenerateAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -253,6 +272,78 @@ enum ModuleAction {
         /// Module name or path (if not provided, shows interactive list)
         name: Option<String>,
     },
+
+    /// Upload module(s) to the community repository
+    Upload {
+        /// Module name (if not provided, shows interactive TUI)
+        name: Option<String>,
+
+        /// Set up Git credentials for module uploads
+        #[arg(long)]
+        git: bool,
+    },
+
+    /// Download module(s) from the community repository
+    Download {
+        /// Module name (if not provided, shows interactive TUI)
+        name: Option<String>,
+
+        /// Filter by category
+        #[arg(short, long)]
+        category: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceAction {
+    /// List all available service profiles
+    List,
+
+    /// Enable a service profile
+    Enable {
+        /// Service profile name
+        name: Option<String>,
+    },
+
+    /// Disable a service profile
+    Disable {
+        /// Service profile name
+        name: Option<String>,
+    },
+
+    /// Show details of a service profile
+    Show {
+        /// Service profile name
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum GenerateAction {
+    /// Generate hardware.lua module with auto-detection
+    Hardware {
+        /// Overwrite existing hardware.lua if it exists
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Generate service.lua module with detected services
+    Service {
+        /// Overwrite existing service.lua if it exists
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Generate storage.lua module with detected storage configuration
+    Storage {
+        /// Overwrite existing storage.lua if it exists
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Generate util.lua module with system utilities
+    Util {
+        /// Overwrite existing util.lua if it exists
+        #[arg(short, long)]
+        force: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -263,8 +354,8 @@ fn main() -> Result<()> {
     let paths = ConfigPaths::new()?;
 
     match cli.command {
-        Commands::Init { bd } => {
-            commands::init::run(&paths, bd)?;
+        Commands::Init { bd, adv } => {
+            commands::init::run(&paths, bd, adv)?;
         }
         Commands::Install { package } => {
             commands::simple::install(&package, &paths)?;
@@ -299,6 +390,46 @@ fn main() -> Result<()> {
                 } else {
                     commands::module::run_hook_interactive(&paths)?;
                 }
+            }
+            ModuleAction::Upload { name, git } => {
+                if git {
+                    commands::sharing::setup_git(cli.json)?;
+                } else if let Some(name) = name {
+                    commands::sharing::upload(&paths, &name, cli.json)?;
+                } else {
+                    // Launch TUI upload screen
+                    tui::run_upload(paths)?;
+                }
+            }
+            ModuleAction::Download { name, category } => {
+                if let Some(name) = name {
+                    commands::sharing::download(&paths, &name, category.as_deref(), cli.json)?;
+                } else {
+                    // Launch TUI download screen
+                    tui::run_download(paths)?;
+                }
+            }
+        },
+        Commands::Service { action } => match action {
+            ServiceAction::List => {
+                commands::service::list(&paths, cli.json)?;
+            }
+            ServiceAction::Enable { name } => {
+                if let Some(name) = name {
+                    commands::service::enable(&paths, &name, cli.json)?;
+                } else {
+                    commands::service::enable_interactive(&paths)?;
+                }
+            }
+            ServiceAction::Disable { name } => {
+                if let Some(name) = name {
+                    commands::service::disable(&paths, &name, cli.json)?;
+                } else {
+                    commands::service::disable_interactive(&paths)?;
+                }
+            }
+            ServiceAction::Show { name } => {
+                commands::service::show(&paths, &name)?;
             }
         },
         Commands::Update {
@@ -411,6 +542,20 @@ fn main() -> Result<()> {
             tui::terminal::restore()?;
             result?;
         }
+        Commands::Generate { action } => match action {
+            GenerateAction::Hardware { force } => {
+                commands::generate::hardware(&paths, force)?;
+            }
+            GenerateAction::Service { force } => {
+                commands::generate::service(&paths, force)?;
+            }
+            GenerateAction::Storage { force } => {
+                commands::generate::storage(&paths, force)?;
+            }
+            GenerateAction::Util { force } => {
+                commands::generate::util(&paths, force)?;
+            }
+        },
     }
 
     Ok(())

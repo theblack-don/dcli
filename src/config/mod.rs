@@ -75,6 +75,10 @@ pub struct Config {
     #[serde(default)]
     pub services: ServicesConfig,
 
+    /// List of enabled service profile names (from services/ directory)
+    #[serde(default)]
+    pub enabled_service_profiles: Vec<String>,
+
     /// Update hooks configuration
     #[serde(default)]
     pub update_hooks: UpdateHooksConfig,
@@ -134,6 +138,13 @@ impl Config {
         for service in other.services.disabled {
             if !self.services.disabled.contains(&service) {
                 self.services.disabled.push(service);
+            }
+        }
+
+        // Merge enabled_service_profiles (deduplicate)
+        for profile in other.enabled_service_profiles {
+            if !self.enabled_service_profiles.contains(&profile) {
+                self.enabled_service_profiles.push(profile);
             }
         }
 
@@ -292,6 +303,26 @@ impl Default for ServicesConfig {
             disabled: Vec::new(),
         }
     }
+}
+
+/// Service profile structure (Lua-based service configuration)
+/// Loaded from services/ directory
+#[derive(Debug, Clone)]
+pub struct ServiceProfile {
+    /// Profile name (filename without extension)
+    pub name: String,
+
+    /// Path to the profile file
+    pub path: std::path::PathBuf,
+
+    /// Description of what this profile does
+    pub description: String,
+
+    /// Services to enable/disable
+    pub services: ServicesConfig,
+
+    /// Conflicting profiles (cannot be enabled together)
+    pub conflicts: Vec<String>,
 }
 
 /// Scope for setting default applications
@@ -512,54 +543,61 @@ pub struct PackageList {
     pub post_hook_behavior: Option<String>,
 }
 
-/// Module structure - can be either legacy (single file) or directory-based
+/// Module structure - can be legacy (single file), directory-based, or Lua
 #[derive(Debug, Clone)]
 pub enum ModuleStructure {
     /// Legacy format: single .yaml file with all content
     Legacy { path: PathBuf, content: PackageList },
     /// Directory format: module/ directory with module.yaml manifest
     Directory(DirectoryModule),
+    /// Lua format: single .lua file with dynamic configuration
+    Lua(crate::lua::LuaModule),
 }
 
 impl ModuleStructure {
-    /// Get the description from either format
+    /// Get the description from any format
     pub fn description(&self) -> &str {
         match self {
             ModuleStructure::Legacy { content, .. } => &content.description,
             ModuleStructure::Directory(dir) => &dir.manifest.description,
+            ModuleStructure::Lua(lua) => &lua.description,
         }
     }
 
-    /// Get conflicts from either format
+    /// Get conflicts from any format
     pub fn conflicts(&self) -> &[String] {
         match self {
             ModuleStructure::Legacy { content, .. } => &content.conflicts,
             ModuleStructure::Directory(dir) => &dir.manifest.conflicts,
+            ModuleStructure::Lua(lua) => &lua.conflicts,
         }
     }
 
-    /// Get pre-install hook from either format
+    /// Get pre-install hook from any format
     pub fn pre_install_hook(&self) -> Option<&str> {
         match self {
             ModuleStructure::Legacy { content, .. } => content.pre_install_hook.as_deref(),
             ModuleStructure::Directory(dir) => dir.manifest.pre_install_hook.as_deref(),
+            ModuleStructure::Lua(lua) => lua.pre_install_hook.as_deref(),
         }
     }
 
-    /// Get post-install hook from either format
+    /// Get post-install hook from any format
     pub fn post_install_hook(&self) -> Option<&str> {
         match self {
             ModuleStructure::Legacy { content, .. } => content.post_install_hook.as_deref(),
             ModuleStructure::Directory(dir) => dir.manifest.post_install_hook.as_deref(),
+            ModuleStructure::Lua(lua) => lua.post_install_hook.as_deref(),
         }
     }
 
-    /// Get hook behavior from either format
+    /// Get hook behavior from any format
     #[allow(dead_code)]
     pub fn hook_behavior(&self) -> &str {
         match self {
             ModuleStructure::Legacy { content, .. } => &content.hook_behavior,
             ModuleStructure::Directory(dir) => &dir.manifest.hook_behavior,
+            ModuleStructure::Lua(lua) => &lua.hook_behavior,
         }
     }
 
@@ -575,6 +613,10 @@ impl ModuleStructure {
                 .pre_hook_behavior
                 .as_deref()
                 .unwrap_or(&dir.manifest.hook_behavior),
+            ModuleStructure::Lua(lua) => lua
+                .pre_hook_behavior
+                .as_deref()
+                .unwrap_or(&lua.hook_behavior),
         }
     }
 
@@ -590,10 +632,14 @@ impl ModuleStructure {
                 .post_hook_behavior
                 .as_deref()
                 .unwrap_or(&dir.manifest.hook_behavior),
+            ModuleStructure::Lua(lua) => lua
+                .post_hook_behavior
+                .as_deref()
+                .unwrap_or(&lua.hook_behavior),
         }
     }
 
-    /// Get all packages from either format
+    /// Get all packages from any format
     pub fn packages(&self) -> Vec<PackageEntry> {
         match self {
             ModuleStructure::Legacy { content, .. } => content.packages.clone(),
@@ -605,6 +651,7 @@ impl ModuleStructure {
                 }
                 all_packages
             }
+            ModuleStructure::Lua(lua) => lua.packages.clone(),
         }
     }
 
@@ -618,12 +665,78 @@ impl ModuleStructure {
                     .unwrap_or_else(|| PathBuf::from("."))
             }
             ModuleStructure::Directory(dir) => dir.root.clone(),
+            ModuleStructure::Lua(lua) => {
+                // For Lua modules, use the parent directory
+                lua.path
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("."))
+            }
         }
     }
 
     /// Check if this is a directory module
     pub fn is_directory(&self) -> bool {
         matches!(self, ModuleStructure::Directory(_))
+    }
+
+    /// Check if this is a Lua module
+    pub fn is_lua(&self) -> bool {
+        matches!(self, ModuleStructure::Lua(_))
+    }
+
+    /// Get services configuration (only available for Lua modules currently)
+    #[allow(dead_code)]
+    pub fn services(&self) -> Option<&ServicesConfig> {
+        match self {
+            ModuleStructure::Legacy { .. } => None,
+            ModuleStructure::Directory(_) => None,
+            ModuleStructure::Lua(lua) => Some(&lua.services),
+        }
+    }
+
+    /// Get sharing metadata for upload/download functionality
+    /// Returns None for legacy modules (they must be converted to directory format)
+    pub fn sharing_metadata(&self) -> Option<crate::sharing::SharingMetadata> {
+        match self {
+            ModuleStructure::Legacy { .. } => None,
+            ModuleStructure::Directory(dir) => {
+                let author = dir.manifest.author.clone()?;
+                let version = dir.manifest.version.clone()?;
+                Some(crate::sharing::SharingMetadata {
+                    author,
+                    version,
+                    description: dir.manifest.description.clone(),
+                    category: dir.manifest.category.clone(),
+                    tags: dir.manifest.tags.clone(),
+                    license: dir.manifest.license.clone(),
+                    upstream_url: dir.manifest.upstream_url.clone(),
+                })
+            }
+            ModuleStructure::Lua(lua) => {
+                let author = lua.author.clone()?;
+                let version = lua.version.clone()?;
+                Some(crate::sharing::SharingMetadata {
+                    author,
+                    version,
+                    description: lua.description.clone(),
+                    category: lua.category.clone(),
+                    tags: lua.tags.clone(),
+                    license: lua.license.clone(),
+                    upstream_url: lua.upstream_url.clone(),
+                })
+            }
+        }
+    }
+
+    /// Check if this module can be uploaded (has required sharing metadata)
+    #[allow(dead_code)]
+    pub fn can_upload(&self) -> bool {
+        if let Some(meta) = self.sharing_metadata() {
+            meta.validate().is_ok()
+        } else {
+            false
+        }
     }
 }
 
@@ -693,6 +806,31 @@ pub struct ModuleManifest {
     /// Explicit dotfiles list with custom source/target
     #[serde(default)]
     pub dotfiles: Vec<DotfileEntry>,
+
+    // === Sharing metadata fields (for module upload/download) ===
+    /// Module author (GitHub/GitLab username) - required for upload
+    #[serde(default)]
+    pub author: Option<String>,
+
+    /// Module version (semver format: X.Y.Z) - required for upload
+    #[serde(default)]
+    pub version: Option<String>,
+
+    /// Category for repository organization (defaults to "other" if not specified)
+    #[serde(default)]
+    pub category: Option<String>,
+
+    /// Tags for search/filtering
+    #[serde(default)]
+    pub tags: Vec<String>,
+
+    /// License identifier (e.g., "MIT", "GPL-3.0")
+    #[serde(default)]
+    pub license: Option<String>,
+
+    /// URL to upstream project/documentation
+    #[serde(default)]
+    pub upstream_url: Option<String>,
 }
 
 fn default_hook_behavior() -> String {
@@ -804,6 +942,11 @@ impl ConfigPaths {
         }
     }
 
+    /// Get the services profiles directory
+    pub fn services_dir(&self) -> PathBuf {
+        self.config_dir.join("services")
+    }
+
     /// Get the base packages file (supports both old and new structure)
     pub fn base_packages_file(&self) -> PathBuf {
         // Check new location first (modules/base.yaml)
@@ -817,17 +960,36 @@ impl ConfigPaths {
     }
 
     /// Get a host-specific configuration file (supports both old and new structure)
+    /// Now supports both .yaml and .lua files, preferring .lua if both exist
     pub fn host_packages_file(&self, hostname: &str) -> PathBuf {
-        let filename = format!("{}.yaml", hostname);
+        let lua_filename = format!("{}.lua", hostname);
+        let yaml_filename = format!("{}.yaml", hostname);
 
-        // Check new location first (hosts/{hostname}.yaml)
-        let new_path = self.config_dir.join("hosts").join(&filename);
-        if new_path.exists() {
-            new_path
-        } else {
-            // Fallback to old location (packages/hosts/{hostname}.yaml)
-            self.packages_dir.join("hosts").join(&filename)
+        // Check new location first (hosts/{hostname}.lua or .yaml)
+        let new_lua_path = self.config_dir.join("hosts").join(&lua_filename);
+        let new_yaml_path = self.config_dir.join("hosts").join(&yaml_filename);
+
+        // Prefer Lua over YAML
+        if new_lua_path.exists() {
+            return new_lua_path;
         }
+        if new_yaml_path.exists() {
+            return new_yaml_path;
+        }
+
+        // Fallback to old location (packages/hosts/{hostname}.lua or .yaml)
+        let old_lua_path = self.packages_dir.join("hosts").join(&lua_filename);
+        let old_yaml_path = self.packages_dir.join("hosts").join(&yaml_filename);
+
+        if old_lua_path.exists() {
+            return old_lua_path;
+        }
+        if old_yaml_path.exists() {
+            return old_yaml_path;
+        }
+
+        // Default to new yaml path if nothing exists (for error messages)
+        new_yaml_path
     }
 
     pub fn module_file(&self, module_name: &str) -> PathBuf {
@@ -844,7 +1006,14 @@ impl Default for ConfigPaths {
 /// Load main configuration file
 /// Supports both pointer configs (just host field) and full configs (legacy)
 /// Also handles import: directive for loading additional config files
+/// Now supports both YAML and Lua config files
 pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
+    // Check if config.lua exists (preferred over config.yaml)
+    let lua_config_file = paths.config_dir.join("config.lua");
+    if lua_config_file.exists() {
+        return load_config_from_file(paths, &lua_config_file);
+    }
+
     let content = std::fs::read_to_string(&paths.config_file).context(format!(
         "Failed to read config file: {:?}",
         paths.config_file
@@ -857,7 +1026,7 @@ pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
         let config: Config =
             serde_yaml::from_str(&content).context("Failed to parse config.yaml")?;
 
-        // Load the actual config from the host file
+        // Load the actual config from the host file (could be .lua or .yaml)
         let host_file = paths.host_packages_file(&config.host);
         if !host_file.exists() {
             anyhow::bail!(
@@ -904,14 +1073,48 @@ fn is_pointer_config_raw(yaml_content: &str) -> bool {
 }
 
 /// Load a config file from a specific path (used for host files)
+/// Supports both YAML and Lua config files based on extension
 fn load_config_from_file(paths: &ConfigPaths, file_path: &Path) -> Result<Config> {
-    let content = std::fs::read_to_string(file_path)
-        .context(format!("Failed to read config file: {:?}", file_path))?;
+    let extension = file_path.extension().and_then(|e| e.to_str());
 
-    let config: Config = serde_yaml::from_str(&content)
-        .context(format!("Failed to parse config: {:?}", file_path))?;
+    let config = match extension {
+        Some("lua") => {
+            // Load Lua config file
+            // First, check if the file actually contains YAML (common mistake after save_config overwrote it)
+            let content = std::fs::read_to_string(file_path)
+                .context(format!("Failed to read Lua config: {:?}", file_path))?;
 
-    // Process imports if any
+            // If the file starts with YAML-like content, provide a helpful error
+            if content.trim_start().starts_with("host:") || content.trim_start().starts_with("---")
+            {
+                anyhow::bail!(
+                    "Failed to execute Lua config {:?}: syntax error\n\n\
+                     The file appears to contain YAML content but has a .lua extension.\n\
+                     This can happen if the config was previously overwritten.\n\n\
+                     To fix this, rename the file to use the correct extension:\n\
+                     mv {} {}",
+                    file_path,
+                    file_path.display(),
+                    file_path.with_extension("yaml").display()
+                );
+            }
+
+            crate::lua::load_lua_config(file_path)?
+        }
+        Some("yaml") | Some("yml") | None => {
+            // Load YAML config file
+            let content = std::fs::read_to_string(file_path)
+                .context(format!("Failed to read config file: {:?}", file_path))?;
+
+            serde_yaml::from_str(&content)
+                .context(format!("Failed to parse config: {:?}", file_path))?
+        }
+        _ => {
+            anyhow::bail!("Unsupported config file type: {:?}", file_path)
+        }
+    };
+
+    // Process imports if any (for both YAML and Lua configs)
     if !config.import.is_empty() {
         return load_config_with_imports(paths, file_path, &mut std::collections::HashSet::new());
     }
@@ -920,6 +1123,7 @@ fn load_config_from_file(paths: &ConfigPaths, file_path: &Path) -> Result<Config
 }
 
 /// Load a config with imports, handling circular import detection
+/// Supports both YAML and Lua config files
 fn load_config_with_imports(
     paths: &ConfigPaths,
     config_path: &Path,
@@ -937,12 +1141,18 @@ fn load_config_with_imports(
 
     visited.insert(canonical.clone());
 
-    // Load the main config
-    let content = std::fs::read_to_string(config_path)
-        .context(format!("Failed to read config file: {:?}", config_path))?;
-
-    let mut config: Config = serde_yaml::from_str(&content)
-        .context(format!("Failed to parse config: {:?}", config_path))?;
+    // Load the main config based on file extension
+    let extension = config_path.extension().and_then(|e| e.to_str());
+    let mut config: Config = match extension {
+        Some("lua") => crate::lua::load_lua_config(config_path)?,
+        Some("yaml") | Some("yml") | None => {
+            let content = std::fs::read_to_string(config_path)
+                .context(format!("Failed to read config file: {:?}", config_path))?;
+            serde_yaml::from_str(&content)
+                .context(format!("Failed to parse config: {:?}", config_path))?
+        }
+        _ => anyhow::bail!("Unsupported config file type: {:?}", config_path),
+    };
 
     // Clone the import list to avoid borrow issues
     let import_list = config.import.clone();
@@ -1005,24 +1215,49 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
     let path = path.as_ref();
 
     if path.is_file() {
-        // Legacy format: single YAML file
-        let content = load_package_list(path)?;
-        Ok(ModuleStructure::Legacy {
-            path: path.to_path_buf(),
-            content,
-        })
-    } else if path.is_dir() {
-        // Directory format: load module.yaml manifest
-        let manifest_path = path.join("module.yaml");
-        if !manifest_path.exists() {
-            anyhow::bail!("Directory module must contain 'module.yaml': {:?}", path);
+        // Check file extension
+        let extension = path.extension().and_then(|e| e.to_str());
+
+        match extension {
+            Some("lua") => {
+                // Lua format: execute and extract configuration
+                let lua_module = crate::lua::load_lua_module(path)?;
+                Ok(ModuleStructure::Lua(lua_module))
+            }
+            Some("yaml") | Some("yml") | None => {
+                // Legacy format: single YAML file
+                let content = load_package_list(path)?;
+                Ok(ModuleStructure::Legacy {
+                    path: path.to_path_buf(),
+                    content,
+                })
+            }
+            _ => {
+                anyhow::bail!("Unsupported module file type: {:?}", path)
+            }
         }
+    } else if path.is_dir() {
+        // Directory format: load module.lua or module.yaml manifest
+        let lua_manifest_path = path.join("module.lua");
+        let yaml_manifest_path = path.join("module.yaml");
 
-        let manifest_content = std::fs::read_to_string(&manifest_path)
-            .context(format!("Failed to read module.yaml: {:?}", manifest_path))?;
-
-        let manifest: ModuleManifest =
-            serde_yaml::from_str(&manifest_content).context("Failed to parse module.yaml")?;
+        // Determine which manifest to use (prefer Lua over YAML)
+        let manifest: ModuleManifest = if lua_manifest_path.exists() {
+            // Load Lua manifest
+            log::debug!("Loading Lua manifest: {:?}", lua_manifest_path);
+            crate::lua::load_lua_manifest(&lua_manifest_path)?
+        } else if yaml_manifest_path.exists() {
+            // Load YAML manifest
+            let manifest_content = std::fs::read_to_string(&yaml_manifest_path).context(
+                format!("Failed to read module.yaml: {:?}", yaml_manifest_path),
+            )?;
+            serde_yaml::from_str(&manifest_content).context("Failed to parse module.yaml")?
+        } else {
+            anyhow::bail!(
+                "Directory module must contain 'module.lua' or 'module.yaml': {:?}",
+                path
+            );
+        };
 
         // Discover or load package files
         let package_file_paths = if manifest.package_files.is_empty() {
@@ -1276,6 +1511,54 @@ pub fn validate_module(module: &ModuleStructure, module_name: &str) -> ModuleVal
                         "Package file specified in manifest not found: {}",
                         specified_file
                     ));
+                }
+            }
+        }
+        ModuleStructure::Lua(lua) => {
+            // Validate Lua module
+            if lua.description.is_empty() {
+                result
+                    .warnings
+                    .push("Module has no description".to_string());
+            }
+
+            // Validate no duplicate packages
+            let mut seen = std::collections::HashSet::new();
+            for pkg in &lua.packages {
+                let name = pkg.name();
+                if !seen.insert(name) {
+                    result.errors.push(format!("Duplicate package: {}", name));
+                }
+            }
+
+            // Validate hook paths if specified
+            if let Some(hook) = &lua.pre_install_hook {
+                if !hook.is_empty() {
+                    let hook_path = lua
+                        .path
+                        .parent()
+                        .map(|p| p.join(hook))
+                        .unwrap_or_else(|| std::path::PathBuf::from(hook));
+                    if !hook_path.exists() {
+                        result
+                            .errors
+                            .push(format!("pre_install_hook script not found: {}", hook));
+                    }
+                }
+            }
+
+            if let Some(hook) = &lua.post_install_hook {
+                if !hook.is_empty() {
+                    let hook_path = lua
+                        .path
+                        .parent()
+                        .map(|p| p.join(hook))
+                        .unwrap_or_else(|| std::path::PathBuf::from(hook));
+                    if !hook_path.exists() {
+                        result
+                            .errors
+                            .push(format!("post_install_hook script not found: {}", hook));
+                    }
                 }
             }
         }
