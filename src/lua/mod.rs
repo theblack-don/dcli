@@ -1430,6 +1430,7 @@ fn extract_system_backups(table: &Table) -> Result<SystemBackupsSettings> {
             let snapper_config: String = t
                 .get("snapper_config")
                 .unwrap_or_else(|_| "root".to_string());
+            let max_backups: u32 = t.get("max_backups").unwrap_or(5);
 
             Ok(SystemBackupsSettings {
                 enabled,
@@ -1437,6 +1438,7 @@ fn extract_system_backups(table: &Table) -> Result<SystemBackupsSettings> {
                 backup_on_update,
                 tool,
                 snapper_config,
+                max_backups,
             })
         }
         _ => anyhow::bail!("'system_backups' must be a table"),

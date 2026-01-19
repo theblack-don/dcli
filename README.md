@@ -165,6 +165,7 @@ system_backups:
   backup_on_update: true # Create backup during dcli update
   tool: timeshift       # Backup tool: timeshift or snapper
   snapper_config: root  # Snapper config name (if using snapper)
+  max_backups: 5        # Keep last N backups (0 = unlimited)
 ```
 
 ### 3. Create Modules
@@ -342,6 +343,7 @@ system_backups:
   backup_on_update: true # Backup during update
   tool: timeshift       # timeshift or snapper
   snapper_config: root  # Snapper config name
+  max_backups: 5        # Keep last N backups (0 = unlimited)
 
 # Update hooks (optional)
 update_hooks:

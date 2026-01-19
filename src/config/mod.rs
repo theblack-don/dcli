@@ -236,6 +236,10 @@ pub struct SystemBackupsSettings {
     /// Snapper configuration name (default: "root")
     #[serde(default = "default_snapper_config")]
     pub snapper_config: String,
+
+    /// Maximum number of backups to keep (0 = unlimited)
+    #[serde(default = "default_max_backups")]
+    pub max_backups: u32,
 }
 
 impl Default for SystemBackupsSettings {
@@ -246,6 +250,7 @@ impl Default for SystemBackupsSettings {
             backup_on_update: true,
             tool: None,
             snapper_config: "root".to_string(),
+            max_backups: 5,
         }
     }
 }

@@ -1380,6 +1380,7 @@ return {
         backup_on_update = true,
         tool = "timeshift",  -- or "snapper"
         snapper_config = "root",
+        max_backups = 5,  -- Keep last N backups (0 = unlimited)
     },
     
     -- Optional: System settings

@@ -130,6 +130,8 @@ pub fn create_backup_if_enabled(
                 .status()?;
 
             if status.success() {
+                // Rotate old backups if max_backups is set
+                rotate_system_backups(paths, &backup_tool, config.system_backups.max_backups)?;
                 Ok(true)
             } else {
                 anyhow::bail!("Failed to create timeshift snapshot");
@@ -144,6 +146,8 @@ pub fn create_backup_if_enabled(
                 .status()?;
 
             if status.success() {
+                // Rotate old backups if max_backups is set
+                rotate_system_backups(paths, &backup_tool, config.system_backups.max_backups)?;
                 Ok(true)
             } else {
                 anyhow::bail!("Failed to create snapper snapshot");
@@ -151,6 +155,144 @@ pub fn create_backup_if_enabled(
         }
         _ => anyhow::bail!("Unknown backup tool: {}", backup_tool),
     }
+}
+
+/// Rotate system backups according to max_backups setting
+/// Only deletes dcli-created snapshots (identified by comment containing "dcli")
+fn rotate_system_backups(paths: &ConfigPaths, backup_tool: &str, max_backups: u32) -> Result<()> {
+    if max_backups == 0 {
+        return Ok(()); // Unlimited backups
+    }
+
+    match backup_tool {
+        "timeshift" => rotate_timeshift_backups(max_backups),
+        "snapper" => rotate_snapper_backups(paths, max_backups),
+        _ => Ok(()),
+    }
+}
+
+/// Rotate timeshift backups - keeps only max_backups dcli snapshots
+fn rotate_timeshift_backups(max_backups: u32) -> Result<()> {
+    // Get list of timeshift snapshots
+    let output = Command::new("sudo")
+        .args(["timeshift", "--list", "--scripted"])
+        .output()?;
+
+    if !output.status.success() {
+        return Ok(()); // Can't list, skip rotation
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    // Parse timeshift output to find dcli snapshots
+    // Format: snapshot_name | date | tags | description
+    let mut dcli_snapshots: Vec<String> = Vec::new();
+
+    for line in stdout.lines() {
+        // Skip header lines and empty lines
+        if line.trim().is_empty() || line.contains("Snapshot") || line.starts_with('-') {
+            continue;
+        }
+
+        // Check if this is a dcli snapshot (comment contains "dcli")
+        if line.to_lowercase().contains("dcli") {
+            // Extract snapshot name (first field)
+            if let Some(snapshot_name) = line.split_whitespace().next() {
+                dcli_snapshots.push(snapshot_name.to_string());
+            }
+        }
+    }
+
+    // Sort by name (which includes timestamp)
+    dcli_snapshots.sort();
+
+    // Delete oldest snapshots if we exceed max_backups
+    while dcli_snapshots.len() > max_backups as usize {
+        if let Some(snapshot) = dcli_snapshots.first() {
+            let _ = Command::new("sudo")
+                .args([
+                    "timeshift",
+                    "--delete",
+                    "--snapshot",
+                    snapshot,
+                    "--scripted",
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            dcli_snapshots.remove(0);
+        }
+    }
+
+    Ok(())
+}
+
+/// Rotate snapper backups - keeps only max_backups dcli snapshots
+fn rotate_snapper_backups(paths: &ConfigPaths, max_backups: u32) -> Result<()> {
+    let snapper_cfg = get_snapper_config(paths);
+
+    // Get list of snapper snapshots
+    let output = Command::new("sudo")
+        .args([
+            "snapper",
+            "-c",
+            &snapper_cfg,
+            "list",
+            "--columns",
+            "number,description",
+        ])
+        .output()?;
+
+    if !output.status.success() {
+        return Ok(()); // Can't list, skip rotation
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    // Parse snapper output to find dcli snapshots
+    // Format: number | description
+    let mut dcli_snapshots: Vec<u32> = Vec::new();
+
+    for line in stdout.lines() {
+        // Skip header lines
+        if line.contains("Number") || line.starts_with('-') || line.trim().is_empty() {
+            continue;
+        }
+
+        // Check if this is a dcli snapshot (description contains "dcli")
+        if line.to_lowercase().contains("dcli") {
+            // Extract snapshot number (first field)
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if let Some(num_str) = parts.first() {
+                if let Ok(num) = num_str.parse::<u32>() {
+                    dcli_snapshots.push(num);
+                }
+            }
+        }
+    }
+
+    // Sort by number (older snapshots have lower numbers)
+    dcli_snapshots.sort();
+
+    // Delete oldest snapshots if we exceed max_backups
+    while dcli_snapshots.len() > max_backups as usize {
+        if let Some(snapshot_num) = dcli_snapshots.first() {
+            let _ = Command::new("sudo")
+                .args([
+                    "snapper",
+                    "-c",
+                    &snapper_cfg,
+                    "delete",
+                    &snapshot_num.to_string(),
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            dcli_snapshots.remove(0);
+        }
+    }
+
+    Ok(())
 }
 
 /// Create a backup snapshot
@@ -468,6 +610,14 @@ pub fn check_config(paths: &ConfigPaths) -> Result<()> {
         println!(
             "  Snapper config: {}",
             config.system_backups.snapper_config.cyan()
+        );
+        println!(
+            "  Max backups: {}",
+            if config.system_backups.max_backups == 0 {
+                "unlimited".cyan()
+            } else {
+                config.system_backups.max_backups.to_string().cyan()
+            }
         );
         println!();
     }

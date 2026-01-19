@@ -218,6 +218,7 @@ return {
         backup_on_update = true,
         tool = "timeshift",       -- "timeshift" or "snapper"
         snapper_config = "root",  -- Only for snapper
+        max_backups = 5,          -- Keep last N backups (0 = unlimited)
     },
     
     -- ═══════════════════════════════════════════════════════════════

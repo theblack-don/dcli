@@ -382,7 +382,8 @@ system_backups:
   backup_on_sync: true    # Create backup during dcli sync
   backup_on_update: true  # Create backup during dcli update
   tool: {}                # Backup tool: timeshift or snapper
-  snapper_config: {}      # Snapper config name (if using snapper)"#,
+  snapper_config: {}      # Snapper config name (if using snapper)
+  max_backups: 5          # Keep last N backups (0 = unlimited)"#,
             backup_tool, snapper_config
         );
 

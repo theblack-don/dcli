@@ -236,6 +236,7 @@ system_backups:
   backup_on_update: true  # Create backup during dcli update
   tool: {}                # Backup tool: timeshift or snapper
   snapper_config: root    # Snapper config name (if using snapper)
+  max_backups: 5          # Keep last N backups (0 = unlimited)
 
 # Update hooks (optional - run scripts before/after system updates)
 # update_hooks:
@@ -1140,6 +1141,7 @@ system_backups:
   backup_on_update: true  # Create backup during dcli update
   tool: timeshift         # Backup tool: timeshift or snapper
   snapper_config: root    # Snapper config name (if using snapper)
+  max_backups: 5          # Keep last N backups (0 = unlimited)
 
 # Update hooks (optional - run scripts before/after system updates)
 # update_hooks:
