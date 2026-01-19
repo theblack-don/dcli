@@ -168,9 +168,4 @@ impl ServiceProfileManager {
 
         Ok(conflicts)
     }
-
-    /// Get the services directory path
-    pub fn services_dir(&self) -> PathBuf {
-        self.paths.services_dir()
-    }
 }
