@@ -30,6 +30,7 @@ If dcli saves you time or makes your Arch life easier, consider supporting devel
 - [Configuration](#configuration)
 - [Services Management](#services-management)
 - [AUR Package](#aur-package)
+- [Manual Install](#manual-install)
 
 ---
 
@@ -1046,6 +1047,20 @@ paru -S dcli-arch-git
 - **Type:** VCS package (builds from latest git)
 - **Maintainer:** Don <theblackdonatello@gmail.com>
 - **URL:** https://aur.archlinux.org/packages/dcli-arch-git
+
+---
+
+## Manual Install
+
+If AUR installs fail (e.g., Lua dependency resolution), clone the repo and run the installer directly:
+
+```bash
+git clone https://gitlab.com/theblackdon/dcli.git
+cd dcli
+./install.sh
+```
+
+This builds from source with the same script used in the AUR package. Requires a Rust toolchain and Lua 5.4 libs.
 
 ---
 
