@@ -1,4 +1,4 @@
-# dcli
+<!--# dcli-->
 
 **A declarative package management tool for Arch Linux** that brings NixOS-style configuration management to Arch. Define your entire system in YAML files, organize packages into reusable modules, and sync your setup across multiple machines with confidence. No more manually tracking what you installed - your configuration is the source of truth.
 
@@ -81,7 +81,6 @@ yay -S dcli-arch-git
 paru -S dcli-arch-git
 ```
 
-
 The installer will:
 1. Install Rust toolchain if needed
 2. Build the release binary
@@ -96,6 +95,18 @@ The installer will:
 - `fzf` - For interactive TUI features
 - `paru` or `yay` - AUR package support
 - `timeshift` or `snapper` - System backups
+
+## Manual Install
+
+If AUR installs fail (e.g., Lua dependency resolution), clone the repo and run the installer directly:
+
+```bash
+git clone https://gitlab.com/theblackdon/dcli.git
+cd dcli
+./install.sh
+```
+
+This builds from source with the same script used in the AUR package. Requires a Rust toolchain and Lua 5.4 libs.
 
 ---
 
