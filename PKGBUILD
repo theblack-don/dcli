@@ -6,7 +6,7 @@ pkgdesc="A declarative package management CLI tool for Arch Linux, inspired by N
 arch=('x86_64' 'aarch64')
 url="https://gitlab.com/theblackdon/dcli"
 license=('0BSD')
-depends=('gcc-libs' 'glibc' 'lua54')
+depends=('gcc-libs' 'glibc' 'lua')
 makedepends=('cargo' 'git')
 optdepends=(
     'paru: AUR helper (recommended)'
