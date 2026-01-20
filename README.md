@@ -404,6 +404,12 @@ return {
 - 📖 [Lua Module Guide](docs/LUA-MODULES.md) - Dynamic module creation
 - 📖 [Complete Lua API Reference](docs/DCLI-LUA-API.md) - All available functions
 
+**Current limitations (Lua configs):**
+- `dcli module enable/disable` (including interactive) cannot edit `.lua` host/config files; update `enabled_modules` manually or use YAML if you want automatic edits.
+- `dcli service enable/disable` cannot write to `.lua` configs; update `enabled_service_profiles` manually or switch to YAML.
+- `dcli edit` does not list `.lua` configs; open and edit your Lua files directly.
+- Coming soon: safe write support for Lua configs so these commands can update them automatically.
+
 **Both YAML and Lua work together:**
 - Modules can be YAML or Lua (mix and match)
 - Host files can import both formats
