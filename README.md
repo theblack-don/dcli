@@ -350,6 +350,7 @@ update_hooks:
   pre_update: "scripts/pre-update.sh"   # Run before system update
   post_update: "scripts/post-update.sh" # Run after system update
   behavior: ask                          # ask | always | once | skip
+  devel: false                           # Update VCS packages (-git, -svn, etc.)
 ```
 
 ### Module Format
@@ -560,11 +561,13 @@ update_hooks:
   pre_update: "scripts/pre-update.sh"   # Before yay -Syu
   post_update: "scripts/post-update.sh" # After flatpak update
   behavior: ask                          # ask | always | once | skip
+  devel: true                            # Update VCS packages (e.g., yay -Syu --devel)
 ```
 
 ```bash
 dcli update               # Runs hooks (if configured)
 dcli update --no-hooks    # Skip hooks
+dcli update --devel       # Update -git packages (overrides config)
 dcli hooks list           # Shows update hooks too
 dcli hooks reset update_pre    # Reset pre-update hook
 dcli hooks skip update_post    # Skip post-update hook

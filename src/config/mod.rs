@@ -277,6 +277,10 @@ pub struct UpdateHooksConfig {
     /// Hook behavior: "ask" (default), "always", "once", "skip"
     #[serde(default = "default_hook_behavior")]
     pub behavior: String,
+
+    /// Enable --devel flag for AUR helper to update VCS packages (e.g., -git packages)
+    #[serde(default)]
+    pub devel: bool,
 }
 
 impl Default for UpdateHooksConfig {
@@ -285,6 +289,7 @@ impl Default for UpdateHooksConfig {
             pre_update: None,
             post_update: None,
             behavior: "ask".to_string(),
+            devel: false,
         }
     }
 }

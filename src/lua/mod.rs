@@ -1545,11 +1545,13 @@ fn extract_update_hooks(table: &Table) -> Result<UpdateHooksConfig> {
             let pre_update: Option<String> = t.get("pre_update").ok();
             let post_update: Option<String> = t.get("post_update").ok();
             let behavior: String = t.get("behavior").unwrap_or_else(|_| "ask".to_string());
+            let devel: bool = t.get("devel").unwrap_or(false);
 
             Ok(UpdateHooksConfig {
                 pre_update,
                 post_update,
                 behavior,
+                devel,
             })
         }
         _ => anyhow::bail!("'update_hooks' must be a table"),

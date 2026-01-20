@@ -243,6 +243,7 @@ system_backups:
 #   pre_update: "scripts/pre-update.sh"   # Run before yay -Syu
 #   post_update: "scripts/post-update.sh" # Run after flatpak update
 #   behavior: ask                          # Options: ask, always, once, skip
+#   devel: false                           # Set to true to always use --devel flag (updates -git packages)
 
 # Settings
 flatpak_scope: user
@@ -1148,6 +1149,7 @@ system_backups:
 #   pre_update: "scripts/pre-update.sh"   # Run before yay -Syu
 #   post_update: "scripts/post-update.sh" # Run after flatpak update
 #   behavior: ask                          # Options: ask, always, once, skip
+#   devel: false                           # Set to true to always use --devel flag (updates -git packages)
 
 # Settings
 flatpak_scope: user

@@ -104,6 +104,10 @@ enum Commands {
         /// Skip update hooks
         #[arg(long)]
         no_hooks: bool,
+
+        /// Update VCS packages (e.g., -git packages) by passing --devel to AUR helper
+        #[arg(long)]
+        devel: bool,
     },
 
     /// Add unmanaged installed packages to system-packages.yaml
@@ -435,8 +439,9 @@ fn main() -> Result<()> {
         Commands::Update {
             no_backup,
             no_hooks,
+            devel,
         } => {
-            commands::update::run(&paths, no_backup, no_hooks)?;
+            commands::update::run(&paths, no_backup, no_hooks, devel)?;
         }
         Commands::Merge {
             dry_run,

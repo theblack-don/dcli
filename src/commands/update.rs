@@ -4,7 +4,7 @@ use std::process::Command;
 
 use crate::config::{load_config, resolve_aur_helper, ConfigPaths};
 
-pub fn run(paths: &ConfigPaths, no_backup: bool, no_hooks: bool) -> Result<()> {
+pub fn run(paths: &ConfigPaths, no_backup: bool, no_hooks: bool, devel: bool) -> Result<()> {
     // Load config and resolve AUR helper
     let config = load_config(paths)?;
     let aur_helper = resolve_aur_helper(&config)?;
@@ -45,7 +45,15 @@ pub fn run(paths: &ConfigPaths, no_backup: bool, no_hooks: bool) -> Result<()> {
     }
 
     // Run system update
-    let args = vec!["-Syu"];
+    // Check if devel flag should be used (from CLI flag or config)
+    let use_devel = devel || config.update_hooks.devel;
+
+    let mut args = vec!["-Syu"];
+    if use_devel {
+        args.push("--devel");
+        println!("{}", "  Using --devel flag to update VCS packages".dimmed());
+        println!();
+    }
 
     // Execute update with interactive mode to allow user to resolve conflicts
     let status = Command::new(&aur_helper)
@@ -54,7 +62,7 @@ pub fn run(paths: &ConfigPaths, no_backup: bool, no_hooks: bool) -> Result<()> {
         .stdout(std::process::Stdio::inherit())
         .stderr(std::process::Stdio::inherit())
         .status()
-        .context(format!("Failed to run {} -Syu", aur_helper))?;
+        .context(format!("Failed to run {} {}", aur_helper, args.join(" ")))?;
 
     // Show completion message
     println!();
