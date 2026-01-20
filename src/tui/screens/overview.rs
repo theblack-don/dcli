@@ -52,6 +52,7 @@ impl ScreenTrait for OverviewScreenState {
                 self.loaded = false;
                 Ok(None)
             }
+            KeyCode::Esc => Ok(Some(ScreenAction::Back)),
             _ => Ok(None),
         }
     }

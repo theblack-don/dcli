@@ -1,5 +1,5 @@
 use anyhow::Result;
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::Rect,
     style::{Color, Style},
@@ -17,8 +17,11 @@ pub struct ModulesScreenState {
 }
 
 impl ScreenTrait for ModulesScreenState {
-    fn handle_key(&mut self, _key: KeyEvent) -> Result<Option<ScreenAction>> {
-        Ok(None)
+    fn handle_key(&mut self, key: KeyEvent) -> Result<Option<ScreenAction>> {
+        match key.code {
+            KeyCode::Esc => Ok(Some(ScreenAction::Back)),
+            _ => Ok(None),
+        }
     }
 
     fn render(

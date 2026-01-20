@@ -1,5 +1,5 @@
 use anyhow::Result;
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::Rect,
     style::{Color, Style},
@@ -17,11 +17,20 @@ pub struct SyncScreenState {
 }
 
 impl ScreenTrait for SyncScreenState {
-    fn handle_key(&mut self, _key: KeyEvent) -> Result<Option<ScreenAction>> {
-        Ok(None)
+    fn handle_key(&mut self, key: KeyEvent) -> Result<Option<ScreenAction>> {
+        match key.code {
+            KeyCode::Esc => Ok(Some(ScreenAction::Back)),
+            _ => Ok(None),
+        }
     }
 
-    fn render(&mut self, _paths: &ConfigPaths, _config: &Config, frame: &mut Frame, area: Rect) -> Result<()> {
+    fn render(
+        &mut self,
+        _paths: &ConfigPaths,
+        _config: &Config,
+        frame: &mut Frame,
+        area: Rect,
+    ) -> Result<()> {
         let placeholder = Paragraph::new(vec![
             Line::from("Sync Screen"),
             Line::from(""),

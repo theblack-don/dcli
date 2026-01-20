@@ -10,7 +10,7 @@ mod ui;
 
 use app::App;
 use events::{is_quit_key, EventHandler, TuiEvent};
-use screens::{DownloadScreenState, Screen, UploadScreenState};
+use screens::{DownloadScreenState, Screen, ScreenAction, UploadScreenState};
 
 use crate::config::{load_config, ConfigPaths};
 
@@ -46,7 +46,13 @@ pub fn run(paths: ConfigPaths, mut terminal: terminal::Tui) -> Result<()> {
 
                 // If not handled globally, pass to current screen
                 if !handled {
-                    app.current_screen.handle_key(key)?;
+                    if let Some(action) = app.current_screen.handle_key(key)? {
+                        match action {
+                            ScreenAction::Back => app.navigate_back(),
+                            ScreenAction::Refresh => app.needs_refresh = true,
+                            ScreenAction::None => {}
+                        }
+                    }
                 }
             }
             TuiEvent::Mouse(_) => {
@@ -88,9 +94,10 @@ fn run_upload_inner(paths: ConfigPaths, terminal: &mut terminal::Tui) -> Result<
     let config = load_config(&paths)?;
     let mut app = App::new(paths, config)?;
 
-    // Start on upload screen
+    // Start on upload screen with sidebar hidden
     app.current_screen = Screen::Upload(UploadScreenState::default());
     app.current_screen.on_activate(&app.paths, &app.config)?;
+    app.sidebar.collapsed = true;
     if let Some(index) = app.sidebar.index_for("Upload Modules") {
         app.sidebar.selected_index = index;
     }
@@ -109,7 +116,20 @@ fn run_upload_inner(paths: ConfigPaths, terminal: &mut terminal::Tui) -> Result<
                 if is_quit_key(&key) {
                     break;
                 }
-                app.current_screen.handle_key(key)?;
+
+                // Handle global keys first (m to toggle sidebar, navigation when open)
+                let handled = app.handle_global_key(key.code)?;
+
+                // If not handled globally, pass to current screen
+                if !handled {
+                    if let Some(action) = app.current_screen.handle_key(key)? {
+                        match action {
+                            ScreenAction::Back => break, // Exit on back for direct launch
+                            ScreenAction::Refresh => app.needs_refresh = true,
+                            ScreenAction::None => {}
+                        }
+                    }
+                }
             }
             TuiEvent::Tick => {
                 if let Some(msg) = &app.status_message {
@@ -143,9 +163,10 @@ fn run_download_inner(paths: ConfigPaths, terminal: &mut terminal::Tui) -> Resul
     let config = load_config(&paths)?;
     let mut app = App::new(paths, config)?;
 
-    // Start on download screen
+    // Start on download screen with sidebar hidden
     app.current_screen = Screen::Download(DownloadScreenState::default());
     app.current_screen.on_activate(&app.paths, &app.config)?;
+    app.sidebar.collapsed = true;
     if let Some(index) = app.sidebar.index_for("Download Modules") {
         app.sidebar.selected_index = index;
     }
@@ -164,7 +185,20 @@ fn run_download_inner(paths: ConfigPaths, terminal: &mut terminal::Tui) -> Resul
                 if is_quit_key(&key) {
                     break;
                 }
-                app.current_screen.handle_key(key)?;
+
+                // Handle global keys first (m to toggle sidebar, navigation when open)
+                let handled = app.handle_global_key(key.code)?;
+
+                // If not handled globally, pass to current screen
+                if !handled {
+                    if let Some(action) = app.current_screen.handle_key(key)? {
+                        match action {
+                            ScreenAction::Back => break, // Exit on back for direct launch
+                            ScreenAction::Refresh => app.needs_refresh = true,
+                            ScreenAction::None => {}
+                        }
+                    }
+                }
             }
             TuiEvent::Tick => {
                 if let Some(msg) = &app.status_message {

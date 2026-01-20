@@ -28,6 +28,7 @@ pub trait ScreenTrait {
 #[allow(dead_code)]
 pub enum ScreenAction {
     None,
+    Back,
     Refresh,
 }
 

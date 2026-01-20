@@ -449,7 +449,9 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                     // Check for legacy file, Lua file, or directory module
                     let exists = module_yaml.exists()
                         || module_lua.exists()
-                        || (module_dir.exists() && module_dir.join("module.yaml").exists());
+                        || (module_dir.exists()
+                            && (module_dir.join("module.yaml").exists()
+                                || module_dir.join("module.lua").exists()));
 
                     if !exists {
                         errors += 1;
@@ -457,9 +459,10 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                         if !json {
                             println!("  {} Enabled module not found: {}", "✗".red(), module);
                             println!(
-                                "      Expected: {}, {}, or {}/module.yaml",
+                                "      Expected: {}, {}, {}/module.yaml, or {}/module.lua",
                                 module_yaml.display(),
                                 module_lua.display(),
+                                module_dir.display(),
                                 module_dir.display()
                             );
                         }

@@ -44,10 +44,16 @@ impl PackageManager {
             }
         }
 
-        // 2. Load declared-packages.yaml (created by dcli install/search)
-        let declared_packages_file = self.paths.modules_dir().join("declared-packages.yaml");
+        // 2. Load declared-packages (created by dcli install/search)
+        let (preferred_declared, fallback_declared) =
+            crate::config::declared_packages_paths(&self.paths)?;
+        let declared_packages_file = if preferred_declared.exists() {
+            preferred_declared
+        } else {
+            fallback_declared
+        };
         if declared_packages_file.exists() {
-            let declared_list = crate::config::load_package_list(&declared_packages_file)?;
+            let declared_list = crate::config::load_package_list_any(&declared_packages_file)?;
             for entry in &declared_list.packages {
                 packages.push(Package::from(entry));
             }
@@ -59,23 +65,19 @@ impl PackageManager {
             .config_dir
             .join(format!("system-packages-{}.yaml", config.host));
         if system_packages_file.exists() {
-            let system_list = crate::config::load_package_list(&system_packages_file)?;
+            let system_list = crate::config::load_package_list_any(&system_packages_file)?;
             for entry in &system_list.packages {
                 packages.push(Package::from(entry));
             }
         }
 
-        // 4. Load host-specific packages and exclusions
-        let host_file = self.paths.host_packages_file(&config.host);
-        if host_file.exists() {
-            let host_list = crate::config::load_package_list(&host_file)?;
-            for entry in &host_list.packages {
-                packages.push(Package::from(entry));
-            }
-            excluded.extend(host_list.exclude.iter().cloned());
+        // 4. Load host-specific packages and exclusions from resolved config
+        for entry in &config.packages {
+            packages.push(Package::from(entry));
         }
+        excluded.extend(config.exclude.iter().cloned());
 
-        // 4. Load enabled module packages (supports legacy yaml, lua, and directory modules)
+        // 5. Load enabled module packages (supports legacy yaml, lua, and directory modules)
         for module_name in &config.enabled_modules {
             // Try to find module as either file or directory
             let modules_dir = self.paths.modules_dir();
@@ -83,7 +85,10 @@ impl PackageManager {
             let module_lua = modules_dir.join(format!("{}.lua", module_name));
             let module_dir = modules_dir.join(module_name);
 
-            let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
+            let module_path = if module_dir.exists()
+                && (module_dir.join("module.yaml").exists()
+                    || module_dir.join("module.lua").exists())
+            {
                 module_dir
             } else if module_yaml.exists() {
                 module_yaml
@@ -106,7 +111,7 @@ impl PackageManager {
             }
         }
 
-        // 5. Load additional packages from config (backwards compatibility)
+        // 6. Load additional packages from config (backwards compatibility)
         for entry in &config.additional_packages {
             packages.push(Package::from(entry));
         }

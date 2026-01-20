@@ -687,12 +687,17 @@ pub fn run_hook(paths: &ConfigPaths, module_name: &str) -> Result<()> {
     // Find and load the module
     let modules_dir = paths.modules_dir();
     let module_file = modules_dir.join(format!("{}.yaml", resolved_name));
+    let module_lua = modules_dir.join(format!("{}.lua", resolved_name));
     let module_dir = modules_dir.join(&resolved_name);
 
-    let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
+    let module_path = if module_dir.exists()
+        && (module_dir.join("module.yaml").exists() || module_dir.join("module.lua").exists())
+    {
         module_dir
     } else if module_file.exists() {
         module_file
+    } else if module_lua.exists() {
+        module_lua
     } else {
         anyhow::bail!("Module '{}' not found", resolved_name);
     };
@@ -768,12 +773,17 @@ pub fn run_hook_interactive(paths: &ConfigPaths) -> Result<()> {
 
     for module_name in &config.enabled_modules {
         let module_file = modules_dir.join(format!("{}.yaml", module_name));
+        let module_lua = modules_dir.join(format!("{}.lua", module_name));
         let module_dir = modules_dir.join(module_name);
 
-        let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
+        let module_path = if module_dir.exists()
+            && (module_dir.join("module.yaml").exists() || module_dir.join("module.lua").exists())
+        {
             module_dir
         } else if module_file.exists() {
             module_file
+        } else if module_lua.exists() {
+            module_lua
         } else {
             continue;
         };

@@ -1008,15 +1008,22 @@ impl Default for ConfigPaths {
     }
 }
 
-/// Load main configuration file
-/// Supports both pointer configs (just host field) and full configs (legacy)
-/// Also handles import: directive for loading additional config files
-/// Now supports both YAML and Lua config files
-pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
-    // Check if config.lua exists (preferred over config.yaml)
+/// Resolve the effective config file path (config.lua, host file, or config.yaml).
+pub fn resolve_config_path(paths: &ConfigPaths) -> Result<PathBuf> {
+    // Prefer config.lua if it exists
     let lua_config_file = paths.config_dir.join("config.lua");
     if lua_config_file.exists() {
-        return load_config_from_file(paths, &lua_config_file);
+        if let Some(hostname) = crate::lua::detect_pointer_lua_config(&lua_config_file)? {
+            let host_file = paths.host_packages_file(&hostname);
+            if !host_file.exists() {
+                anyhow::bail!(
+                    "Host file not found: {:?}\nconfig.lua is a pointer but host file doesn't exist",
+                    host_file
+                );
+            }
+            return Ok(host_file);
+        }
+        return Ok(lua_config_file);
     }
 
     let content = std::fs::read_to_string(&paths.config_file).context(format!(
@@ -1025,7 +1032,6 @@ pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
     ))?;
 
     // Check if this is a "pointer" config by examining the raw YAML
-    // A pointer config only has the "host" field (and maybe comments)
     if is_pointer_config_raw(&content) {
         // Parse just to get the host name
         let config: Config =
@@ -1039,22 +1045,43 @@ pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
                 host_file
             );
         }
-        return load_config_from_file(paths, &host_file);
+        return Ok(host_file);
     }
 
-    // Otherwise, parse as a full config
-    let config: Config = serde_yaml::from_str(&content).context("Failed to parse config.yaml")?;
+    Ok(paths.config_file.clone())
+}
 
-    // Process imports if any
-    if !config.import.is_empty() {
-        return load_config_with_imports(
-            paths,
-            &paths.config_file,
-            &mut std::collections::HashSet::new(),
-        );
+/// Check if the active config file is Lua-based.
+pub fn is_lua_config(paths: &ConfigPaths) -> Result<bool> {
+    let config_path = resolve_config_path(paths)?;
+    Ok(config_path.extension().and_then(|e| e.to_str()) == Some("lua"))
+}
+
+/// Get preferred and fallback declared-packages paths based on config format.
+pub fn declared_packages_paths(paths: &ConfigPaths) -> Result<(PathBuf, PathBuf)> {
+    let modules_dir = paths.modules_dir();
+    let prefer_lua = is_lua_config(paths)?;
+
+    if prefer_lua {
+        Ok((
+            modules_dir.join("declared-packages.lua"),
+            modules_dir.join("declared-packages.yaml"),
+        ))
+    } else {
+        Ok((
+            modules_dir.join("declared-packages.yaml"),
+            modules_dir.join("declared-packages.lua"),
+        ))
     }
+}
 
-    Ok(config)
+/// Load main configuration file
+/// Supports both pointer configs (just host field) and full configs (legacy)
+/// Also handles import: directive for loading additional config files
+/// Now supports both YAML and Lua config files
+pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
+    let config_path = resolve_config_path(paths)?;
+    load_config_from_file(paths, &config_path)
 }
 
 /// Check if a config file is a "pointer" config by examining raw YAML content
@@ -1215,6 +1242,151 @@ pub fn load_package_list<P: AsRef<Path>>(path: P) -> Result<PackageList> {
     serde_yaml::from_str(&content).context("Failed to parse package list YAML")
 }
 
+/// Load a package list from YAML or Lua based on file extension.
+pub fn load_package_list_any<P: AsRef<Path>>(path: P) -> Result<PackageList> {
+    let path = path.as_ref();
+    let extension = path.extension().and_then(|e| e.to_str());
+
+    match extension {
+        Some("lua") => load_package_list_lua(path),
+        Some("yaml") | Some("yml") | None => load_package_list(path),
+        _ => anyhow::bail!("Unsupported package list type: {:?}", path),
+    }
+}
+
+/// Write a package list to YAML or Lua based on file extension.
+pub fn write_package_list_any<P: AsRef<Path>>(path: P, list: &PackageList) -> Result<()> {
+    let path = path.as_ref();
+    let extension = path.extension().and_then(|e| e.to_str());
+
+    match extension {
+        Some("lua") => {
+            let content = package_list_to_lua(list);
+            std::fs::write(path, content)
+                .context(format!("Failed to write package list: {:?}", path))?;
+        }
+        Some("yaml") | Some("yml") | None => {
+            let yaml = serde_yaml::to_string(list).context("Failed to serialize package list")?;
+            std::fs::write(path, yaml)
+                .context(format!("Failed to write package list: {:?}", path))?;
+        }
+        _ => anyhow::bail!("Unsupported package list type: {:?}", path),
+    }
+
+    Ok(())
+}
+
+fn load_package_list_lua(path: &Path) -> Result<PackageList> {
+    let lua_module = crate::lua::load_lua_module(path)?;
+
+    Ok(PackageList {
+        description: lua_module.description,
+        packages: lua_module.packages,
+        exclude: Vec::new(),
+        conflicts: lua_module.conflicts,
+        pre_install_hook: lua_module.pre_install_hook,
+        post_install_hook: lua_module.post_install_hook,
+        hook_behavior: lua_module.hook_behavior,
+        pre_hook_behavior: lua_module.pre_hook_behavior,
+        post_hook_behavior: lua_module.post_hook_behavior,
+    })
+}
+
+fn package_list_to_lua(list: &PackageList) -> String {
+    let mut out = String::new();
+    out.push_str("return {\n");
+
+    if !list.description.is_empty() {
+        out.push_str("    description = ");
+        out.push_str(&lua_string(&list.description));
+        out.push_str(",\n");
+    }
+
+    if list.packages.is_empty() {
+        out.push_str("    packages = {},\n");
+    } else {
+        out.push_str("    packages = {\n");
+        for entry in &list.packages {
+            out.push_str("        ");
+            out.push_str(&format_package_entry_lua(entry));
+            out.push_str(",\n");
+        }
+        out.push_str("    },\n");
+    }
+
+    if !list.conflicts.is_empty() {
+        out.push_str("    conflicts = {\n");
+        for conflict in &list.conflicts {
+            out.push_str("        ");
+            out.push_str(&lua_string(conflict));
+            out.push_str(",\n");
+        }
+        out.push_str("    },\n");
+    }
+
+    if let Some(ref hook) = list.pre_install_hook {
+        out.push_str("    pre_install_hook = ");
+        out.push_str(&lua_string(hook));
+        out.push_str(",\n");
+    }
+
+    if let Some(ref hook) = list.post_install_hook {
+        out.push_str("    post_install_hook = ");
+        out.push_str(&lua_string(hook));
+        out.push_str(",\n");
+    }
+
+    if !list.hook_behavior.is_empty() && list.hook_behavior != "ask" {
+        out.push_str("    hook_behavior = ");
+        out.push_str(&lua_string(&list.hook_behavior));
+        out.push_str(",\n");
+    }
+
+    if let Some(ref behavior) = list.pre_hook_behavior {
+        out.push_str("    pre_hook_behavior = ");
+        out.push_str(&lua_string(behavior));
+        out.push_str(",\n");
+    }
+
+    if let Some(ref behavior) = list.post_hook_behavior {
+        out.push_str("    post_hook_behavior = ");
+        out.push_str(&lua_string(behavior));
+        out.push_str(",\n");
+    }
+
+    out.push_str("}\n");
+    out
+}
+
+fn format_package_entry_lua(entry: &PackageEntry) -> String {
+    match entry {
+        PackageEntry::Simple(name) => lua_string(name),
+        PackageEntry::WithType { name, r#type } => match r#type {
+            Some(PackageType::Flatpak) => {
+                format!("{{ name = {}, type = \"flatpak\" }}", lua_string(name))
+            }
+            _ => lua_string(name),
+        },
+    }
+}
+
+fn lua_string(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 2);
+    out.push('"');
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Load a module (detects legacy vs directory format automatically)
 pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
     let path = path.as_ref();
@@ -1245,12 +1417,15 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
         // Directory format: load module.lua or module.yaml manifest
         let lua_manifest_path = path.join("module.lua");
         let yaml_manifest_path = path.join("module.yaml");
+        let mut inline_packages: Vec<PackageEntry> = Vec::new();
 
         // Determine which manifest to use (prefer Lua over YAML)
         let manifest: ModuleManifest = if lua_manifest_path.exists() {
-            // Load Lua manifest
+            // Load Lua manifest (and optional inline packages)
             log::debug!("Loading Lua manifest: {:?}", lua_manifest_path);
-            crate::lua::load_lua_manifest(&lua_manifest_path)?
+            let lua_dir = crate::lua::load_lua_directory_module(&lua_manifest_path)?;
+            inline_packages = lua_dir.packages;
+            lua_dir.manifest
         } else if yaml_manifest_path.exists() {
             // Load YAML manifest
             let manifest_content = std::fs::read_to_string(&yaml_manifest_path).context(
@@ -1265,7 +1440,7 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
         };
 
         // Discover or load package files
-        let package_file_paths = if manifest.package_files.is_empty() {
+        let mut package_file_paths = if manifest.package_files.is_empty() {
             // Auto-discover: find all *.yaml files except module.yaml
             discover_package_files(path)?
         } else {
@@ -1283,8 +1458,23 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
             if !pkg_path.exists() {
                 anyhow::bail!("Package file not found: {:?}", pkg_path);
             }
-            let pkg_list = load_package_list(pkg_path)?;
+            let pkg_list = load_package_list_any(pkg_path)?;
             package_lists.push(pkg_list);
+        }
+
+        if !inline_packages.is_empty() {
+            package_file_paths.push(lua_manifest_path.clone());
+            package_lists.push(PackageList {
+                description: "Packages defined in module.lua".to_string(),
+                packages: inline_packages,
+                exclude: Vec::new(),
+                conflicts: Vec::new(),
+                pre_install_hook: None,
+                post_install_hook: None,
+                hook_behavior: "ask".to_string(),
+                pre_hook_behavior: None,
+                post_hook_behavior: None,
+            });
         }
 
         // Check for scripts and dotfiles directories

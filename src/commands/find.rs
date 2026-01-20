@@ -3,7 +3,9 @@ use colored::*;
 use serde::Serialize;
 use std::path::PathBuf;
 
-use crate::config::{load_config, load_package_list, ConfigPaths};
+use crate::config::{
+    declared_packages_paths, load_config, load_package_list_any, resolve_config_path, ConfigPaths,
+};
 use crate::package::PackageManager;
 
 #[derive(Serialize)]
@@ -24,6 +26,7 @@ struct PackageLocation {
 
 pub fn run(paths: &ConfigPaths, package_name: &str, json: bool) -> Result<()> {
     let config = load_config(paths)?;
+    let config_path = resolve_config_path(paths)?;
     let mut locations = Vec::new();
 
     // Check if package is installed (check both pacman and flatpak)
@@ -51,20 +54,22 @@ pub fn run(paths: &ConfigPaths, package_name: &str, json: bool) -> Result<()> {
         }
     }
 
-    // 2. Search in host-specific file
-    let host_file = paths.host_packages_file(&config.host);
-    if host_file.exists() {
-        if package_in_file(&host_file, package_name)? {
-            locations.push(PackageLocation {
-                source: format!("host ({})", config.host),
-                file: host_file.display().to_string(),
-                module: None,
-            });
-        }
+    // 2. Search in host-specific config packages
+    if config.packages.iter().any(|p| p.name() == package_name) {
+        locations.push(PackageLocation {
+            source: format!("host ({})", config.host),
+            file: config_path.display().to_string(),
+            module: None,
+        });
     }
 
-    // 3. Search in declared-packages.yaml
-    let declared_packages_file = paths.modules_dir().join("declared-packages.yaml");
+    // 3. Search in declared-packages
+    let (preferred_declared, fallback_declared) = declared_packages_paths(paths)?;
+    let declared_packages_file = if preferred_declared.exists() {
+        preferred_declared
+    } else {
+        fallback_declared
+    };
     if declared_packages_file.exists() {
         if package_in_file(&declared_packages_file, package_name)? {
             locations.push(PackageLocation {
@@ -79,31 +84,48 @@ pub fn run(paths: &ConfigPaths, package_name: &str, json: bool) -> Result<()> {
     for module_name in &config.enabled_modules {
         let modules_dir = paths.modules_dir();
         let module_file = modules_dir.join(format!("{}.yaml", module_name));
+        let module_lua = modules_dir.join(format!("{}.lua", module_name));
         let module_dir = modules_dir.join(module_name);
 
-        let module_path = if module_dir.exists() && module_dir.join("module.yaml").exists() {
-            module_dir.join("module.yaml")
+        let module_path = if module_dir.exists()
+            && (module_dir.join("module.yaml").exists() || module_dir.join("module.lua").exists())
+        {
+            module_dir
         } else if module_file.exists() {
             module_file
+        } else if module_lua.exists() {
+            module_lua
         } else {
             continue;
         };
 
-        if package_in_file(&module_path, package_name)? {
+        if package_in_module(&module_path, package_name)? {
+            let module_display = if module_path.is_dir() {
+                if module_path.join("module.lua").exists() {
+                    module_path.join("module.lua")
+                } else if module_path.join("module.yaml").exists() {
+                    module_path.join("module.yaml")
+                } else {
+                    module_path.clone()
+                }
+            } else {
+                module_path.clone()
+            };
+
             locations.push(PackageLocation {
                 source: "module".to_string(),
-                file: module_path.display().to_string(),
+                file: module_display.display().to_string(),
                 module: Some(module_name.clone()),
             });
         }
     }
 
-    // 4. Search in additional_packages in config.yaml
+    // 4. Search in additional_packages in the config file
     for entry in &config.additional_packages {
         if entry.name() == package_name {
             locations.push(PackageLocation {
                 source: "additional_packages".to_string(),
-                file: paths.config_file.display().to_string(),
+                file: config_path.display().to_string(),
                 module: None,
             });
             break;
@@ -169,7 +191,7 @@ pub fn run(paths: &ConfigPaths, package_name: &str, json: bool) -> Result<()> {
 
 /// Check if a package is defined in a file
 fn package_in_file(file_path: &PathBuf, package_name: &str) -> Result<bool> {
-    let pkg_list = load_package_list(file_path)?;
+    let pkg_list = load_package_list_any(file_path)?;
 
     for entry in &pkg_list.packages {
         if entry.name() == package_name {
@@ -178,4 +200,9 @@ fn package_in_file(file_path: &PathBuf, package_name: &str) -> Result<bool> {
     }
 
     Ok(false)
+}
+
+fn package_in_module(module_path: &PathBuf, package_name: &str) -> Result<bool> {
+    let module = crate::config::load_module(module_path)?;
+    Ok(module.packages().iter().any(|p| p.name() == package_name))
 }

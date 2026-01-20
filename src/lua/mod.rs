@@ -975,6 +975,7 @@ pub fn format_validation_result(result: &LuaValidationResult, module_name: &str)
 
 /// Load a Lua manifest file for a directory module
 /// This is used when a directory module has module.lua instead of module.yaml
+#[allow(dead_code)]
 pub fn load_lua_manifest(path: &Path) -> Result<ModuleManifest> {
     let lua = create_sandboxed_lua()?;
 
@@ -1003,6 +1004,45 @@ pub fn load_lua_manifest(path: &Path) -> Result<ModuleManifest> {
 
     // Extract manifest configuration from returned table
     extract_manifest_config(&result)
+}
+
+/// Lua directory module parsed from module.lua (manifest + optional inline packages).
+pub struct LuaDirectoryModule {
+    pub manifest: ModuleManifest,
+    pub packages: Vec<PackageEntry>,
+}
+
+/// Load a Lua directory module (manifest + optional packages) from module.lua.
+pub fn load_lua_directory_module(path: &Path) -> Result<LuaDirectoryModule> {
+    let lua = create_sandboxed_lua()?;
+
+    // Register dcli helpers
+    helpers::register_helpers(&lua)?;
+    hardware::register_hardware_helpers(&lua)?;
+    package::register_package_helpers(&lua)?;
+    service::register_service_helpers(&lua)?;
+    power::register_power_helpers(&lua)?;
+    security::register_security_helpers(&lua)?;
+    desktop::register_desktop_helpers(&lua)?;
+    boot::register_boot_helpers(&lua)?;
+    network::register_network_helpers(&lua)?;
+    audio::register_audio_helpers(&lua)?;
+    storage::register_storage_helpers(&lua)?;
+
+    // Load and execute the Lua file
+    let script = std::fs::read_to_string(path)
+        .context(format!("Failed to read Lua manifest: {:?}", path))?;
+
+    let result: Table = lua
+        .load(&script)
+        .set_name(path.to_string_lossy())
+        .eval()
+        .map_err(|e| anyhow!("Failed to execute Lua manifest {:?}: {}", path, e))?;
+
+    let manifest = extract_manifest_config(&result)?;
+    let packages = extract_packages_optional(&result)?;
+
+    Ok(LuaDirectoryModule { manifest, packages })
 }
 
 /// Extract ModuleManifest from a Lua table
@@ -1141,6 +1181,64 @@ fn lua_to_json(value: &Value) -> Result<serde_json::Value> {
 /// Load a Lua config/host file and return a Config struct
 /// This allows users to write their entire configuration in Lua
 pub fn load_lua_config(path: &Path) -> Result<Config> {
+    let lua = create_config_lua_env()?;
+
+    // Load and execute the Lua file
+    let script =
+        std::fs::read_to_string(path).context(format!("Failed to read Lua config: {:?}", path))?;
+
+    let result: Table = lua
+        .load(&script)
+        .set_name(path.to_string_lossy())
+        .eval()
+        .map_err(|e| anyhow!("Failed to execute Lua config {:?}: {}", path, e))?;
+
+    // Extract config from returned table
+    extract_config(&result)
+}
+
+/// Detect whether a Lua config file is a pointer (only contains a host field).
+pub fn detect_pointer_lua_config(path: &Path) -> Result<Option<String>> {
+    let lua = create_config_lua_env()?;
+
+    let script =
+        std::fs::read_to_string(path).context(format!("Failed to read Lua config: {:?}", path))?;
+
+    let result: Table = lua
+        .load(&script)
+        .set_name(path.to_string_lossy())
+        .eval()
+        .map_err(|e| anyhow!("Failed to execute Lua config {:?}: {}", path, e))?;
+
+    let mut host: Option<String> = None;
+    for pair in result.pairs::<Value, Value>() {
+        let (key, value) = pair.map_err(|e| anyhow!("Lua error: {}", e))?;
+        match key {
+            Value::String(key_str) => {
+                let key_str = key_str.to_str().map_err(|e| anyhow!("Lua error: {}", e))?;
+                if key_str == "host" {
+                    if let Value::String(host_str) = value {
+                        host = Some(
+                            host_str
+                                .to_str()
+                                .map_err(|e| anyhow!("Lua error: {}", e))?
+                                .to_string(),
+                        );
+                    } else {
+                        return Ok(None);
+                    }
+                } else {
+                    return Ok(None);
+                }
+            }
+            _ => return Ok(None),
+        }
+    }
+
+    Ok(host)
+}
+
+fn create_config_lua_env() -> Result<Lua> {
     let lua = create_sandboxed_lua()?;
 
     // Register dcli helpers
@@ -1156,18 +1254,7 @@ pub fn load_lua_config(path: &Path) -> Result<Config> {
     audio::register_audio_helpers(&lua)?;
     storage::register_storage_helpers(&lua)?;
 
-    // Load and execute the Lua file
-    let script =
-        std::fs::read_to_string(path).context(format!("Failed to read Lua config: {:?}", path))?;
-
-    let result: Table = lua
-        .load(&script)
-        .set_name(path.to_string_lossy())
-        .eval()
-        .map_err(|e| anyhow!("Failed to execute Lua config {:?}: {}", path, e))?;
-
-    // Extract config from returned table
-    extract_config(&result)
+    Ok(lua)
 }
 
 /// Extract a full Config struct from a Lua table

@@ -94,8 +94,8 @@ impl ScreenTrait for DownloadScreenState {
                     self.phase = DownloadPhase::Loading;
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    // User declined - signal to go back
-                    return Ok(Some(ScreenAction::None));
+                    // User declined - go back
+                    return Ok(Some(ScreenAction::Back));
                 }
                 _ => {}
             },
@@ -107,7 +107,9 @@ impl ScreenTrait for DownloadScreenState {
                     }
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    if self.selected < self.filtered_modules.len().saturating_sub(1) {
+                    if self.filtered_modules.len() > 0
+                        && self.selected < self.filtered_modules.len() - 1
+                    {
                         self.selected += 1;
                         self.list_state.select(Some(self.selected));
                     }
@@ -133,6 +135,9 @@ impl ScreenTrait for DownloadScreenState {
                     // Refresh
                     self.loaded = false;
                     self.phase = DownloadPhase::Loading;
+                }
+                KeyCode::Esc => {
+                    return Ok(Some(ScreenAction::Back));
                 }
                 _ => {}
             },

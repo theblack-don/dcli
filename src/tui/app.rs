@@ -100,6 +100,9 @@ impl App {
 
         let current = std::mem::replace(&mut self.current_screen, screen);
         self.screen_history.push(current);
+
+        // Auto-collapse sidebar so screen can receive key input
+        self.sidebar.collapsed = true;
         self.needs_refresh = true;
     }
 
@@ -138,20 +141,24 @@ impl App {
                 if self.dialog.is_some() {
                     self.dialog = None;
                     return Ok(true);
-                } else {
-                    self.navigate_back();
+                } else if !self.sidebar.collapsed {
+                    // If sidebar is open, collapse it instead of going back
+                    self.sidebar.collapsed = true;
                     return Ok(true);
                 }
+                // Don't handle Esc globally - let screens handle it for their own back/cancel logic
+                return Ok(false);
             }
-            KeyCode::Tab => {
-                // Focus sidebar
+            // Only handle Tab/BackTab/Arrow keys when sidebar is expanded (focused)
+            KeyCode::Tab | KeyCode::Down if !self.sidebar.collapsed => {
                 self.sidebar.select_next();
                 return Ok(true);
             }
-            KeyCode::BackTab => {
+            KeyCode::BackTab | KeyCode::Up if !self.sidebar.collapsed => {
                 self.sidebar.select_prev();
                 return Ok(true);
             }
+            // Only handle Enter when sidebar is expanded (for navigation)
             KeyCode::Enter if !self.sidebar.collapsed => {
                 // Navigate to selected sidebar item
                 let screen_index = self.sidebar.selected_index;

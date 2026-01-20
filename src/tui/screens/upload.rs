@@ -93,6 +93,9 @@ impl ScreenTrait for UploadScreenState {
                         self.phase = UploadPhase::Confirming;
                     }
                 }
+                KeyCode::Esc => {
+                    return Ok(Some(ScreenAction::Back));
+                }
                 _ => {}
             },
             UploadPhase::Confirming => match key.code {

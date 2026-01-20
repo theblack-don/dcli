@@ -2,7 +2,7 @@ use anyhow::Result;
 use colored::*;
 use serde::Serialize;
 
-use crate::config::{load_config, ConfigPaths};
+use crate::config::{load_config, resolve_config_path, ConfigPaths};
 use crate::package::PackageManager;
 
 #[derive(Serialize)]
@@ -17,6 +17,8 @@ struct StatusOutput {
 struct ConfigInfo {
     host: String,
     config_dir: String,
+    config_file: String,
+    config_type: String,
     backup_tool: String,
     flatpak_scope: String,
     module_processing: String,
@@ -41,6 +43,11 @@ struct InstalledStats {
 pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
     // Load configuration
     let config = load_config(paths)?;
+    let config_path = resolve_config_path(paths)?;
+    let config_type = match config_path.extension().and_then(|e| e.to_str()) {
+        Some("lua") => "lua",
+        _ => "yaml",
+    };
 
     // Get declared packages
     let pkg_manager = PackageManager::new(paths.clone());
@@ -76,6 +83,8 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
             configuration: ConfigInfo {
                 host: config.host.clone(),
                 config_dir: paths.config_dir.display().to_string(),
+                config_file: config_path.display().to_string(),
+                config_type: config_type.to_string(),
                 backup_tool: backup_tool_display,
                 flatpak_scope: format!("{:?}", config.flatpak_scope),
                 module_processing: format!("{:?}", config.module_processing),
@@ -104,6 +113,8 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
         println!("{}", "Configuration:".cyan().bold());
         println!("  Host: {}", config.host.green());
         println!("  Config directory: {}", paths.config_dir.display());
+        println!("  Config file: {}", config_path.display());
+        println!("  Config type: {}", config_type.yellow());
 
         #[allow(deprecated)]
         let backup_tool_display = config

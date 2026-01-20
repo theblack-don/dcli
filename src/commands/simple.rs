@@ -4,7 +4,10 @@ use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
 
-use crate::config::{load_config, ConfigPaths};
+use crate::config::{
+    declared_packages_paths, load_config, load_package_list_any, write_package_list_any,
+    ConfigPaths, PackageList,
+};
 use crate::package::PackageManager;
 
 /// Install a package using the configured AUR helper and add to host config
@@ -15,9 +18,7 @@ pub fn install(package: &str, paths: &ConfigPaths) -> Result<()> {
     let config = load_config(paths)?;
     let aur_helper = crate::config::resolve_aur_helper(&config)?;
 
-    let status = Command::new(&aur_helper)
-        .args(["-S", package])
-        .status()?;
+    let status = Command::new(&aur_helper).args(["-S", package]).status()?;
 
     if status.success() {
         println!("{} Package installed successfully", "✓".green());
@@ -36,13 +37,10 @@ pub fn install(package: &str, paths: &ConfigPaths) -> Result<()> {
     }
 }
 
-/// Add a package to the declared-packages.yaml file (supports both old and new structure)
+/// Add a package to the declared-packages file
 fn add_package_to_host_config(package: &str, paths: &ConfigPaths) -> Result<()> {
-    // Determine the correct path for declared-packages.yaml based on structure
-    // New structure: modules/declared-packages.yaml
-    // Old structure: packages/modules/declared-packages.yaml
-    let modules_dir = paths.modules_dir();
-    let declared_packages_file = modules_dir.join("declared-packages.yaml");
+    let (preferred_declared, fallback_declared) = declared_packages_paths(paths)?;
+    let declared_packages_file = preferred_declared;
 
     // Load config to check if package is already declared
     let config = load_config(paths)?;
@@ -60,7 +58,34 @@ fn add_package_to_host_config(package: &str, paths: &ConfigPaths) -> Result<()> 
         return Ok(());
     }
 
-    // Create declared-packages.yaml if it doesn't exist
+    let mut pkg_list = if declared_packages_file.exists() {
+        load_package_list_any(&declared_packages_file)?
+    } else if fallback_declared.exists() {
+        load_package_list_any(&fallback_declared)?
+    } else {
+        PackageList {
+            description: "Packages installed via dcli install or dcli search commands".to_string(),
+            packages: Vec::new(),
+            exclude: Vec::new(),
+            conflicts: Vec::new(),
+            pre_install_hook: None,
+            post_install_hook: None,
+            hook_behavior: "ask".to_string(),
+            pre_hook_behavior: None,
+            post_hook_behavior: None,
+        }
+    };
+
+    if pkg_list.description.is_empty() {
+        pkg_list.description =
+            "Packages installed via dcli install or dcli search commands".to_string();
+    }
+
+    // Add package to packages array
+    pkg_list
+        .packages
+        .push(crate::config::PackageEntry::Simple(package.to_string()));
+
     if !declared_packages_file.exists() {
         println!(
             "{} Creating declared-packages file: {}",
@@ -69,47 +94,9 @@ fn add_package_to_host_config(package: &str, paths: &ConfigPaths) -> Result<()> 
         );
         fs::create_dir_all(declared_packages_file.parent().unwrap())
             .context("Failed to create modules directory")?;
-
-        let content = r#"# Manually installed packages via dcli install/search
-description: Packages installed via dcli install or dcli search commands
-
-packages: []
-"#;
-        fs::write(&declared_packages_file, content).with_context(|| {
-            format!(
-                "Failed to create declared-packages file: {}",
-                declared_packages_file.display()
-            )
-        })?;
     }
 
-    // Read the declared-packages file
-    let content = fs::read_to_string(&declared_packages_file).with_context(|| {
-        format!(
-            "Failed to read declared-packages file: {}",
-            declared_packages_file.display()
-        )
-    })?;
-
-    // Parse YAML
-    let mut pkg_config: serde_yaml::Value = serde_yaml::from_str(&content).with_context(|| {
-        format!(
-            "Failed to parse declared-packages file: {}",
-            declared_packages_file.display()
-        )
-    })?;
-
-    // Add package to packages array
-    if let Some(packages) = pkg_config.get_mut("packages") {
-        if let Some(packages_array) = packages.as_sequence_mut() {
-            packages_array.push(serde_yaml::Value::String(package.to_string()));
-        }
-    }
-
-    // Write back to file
-    let updated_content =
-        serde_yaml::to_string(&pkg_config).context("Failed to serialize package config")?;
-    fs::write(&declared_packages_file, updated_content).with_context(|| {
+    write_package_list_any(&declared_packages_file, &pkg_list).with_context(|| {
         format!(
             "Failed to write declared-packages file: {}",
             declared_packages_file.display()
@@ -134,9 +121,7 @@ pub fn remove(package: &str, paths: &ConfigPaths) -> Result<()> {
     let config = load_config(paths)?;
     let aur_helper = crate::config::resolve_aur_helper(&config)?;
 
-    let status = Command::new(&aur_helper)
-        .args(["-R", package])
-        .status()?;
+    let status = Command::new(&aur_helper).args(["-R", package]).status()?;
 
     if status.success() {
         println!("{} Package removed successfully", "✓".green());
@@ -155,13 +140,18 @@ pub fn remove(package: &str, paths: &ConfigPaths) -> Result<()> {
     }
 }
 
-/// Remove a package from the declared-packages.yaml file
+/// Remove a package from the declared-packages file
 fn remove_package_from_host_config(package: &str, paths: &ConfigPaths) -> Result<()> {
-    let modules_dir = paths.modules_dir();
-    let declared_packages_file = modules_dir.join("declared-packages.yaml");
+    let (preferred_declared, fallback_declared) = declared_packages_paths(paths)?;
+    let declared_packages_file = preferred_declared;
+    let source_file = if declared_packages_file.exists() {
+        declared_packages_file.clone()
+    } else {
+        fallback_declared
+    };
 
-    // Check if declared-packages.yaml exists
-    if !declared_packages_file.exists() {
+    // Check if declared-packages file exists
+    if !source_file.exists() {
         println!(
             "  {} No declared-packages file found, nothing to remove",
             "→".blue()
@@ -172,35 +162,13 @@ fn remove_package_from_host_config(package: &str, paths: &ConfigPaths) -> Result
     println!();
     println!("{} Removing package from configuration...", "→".blue());
 
-    // Read the declared-packages file
-    let content = fs::read_to_string(&declared_packages_file).with_context(|| {
-        format!(
-            "Failed to read declared-packages file: {}",
-            declared_packages_file.display()
-        )
-    })?;
-
-    // Parse YAML
-    let mut pkg_config: serde_yaml::Value = serde_yaml::from_str(&content).with_context(|| {
-        format!(
-            "Failed to parse declared-packages file: {}",
-            declared_packages_file.display()
-        )
-    })?;
+    let mut pkg_list = load_package_list_any(&source_file)?;
 
     // Remove package from packages array
     let mut removed = false;
-    if let Some(packages) = pkg_config.get_mut("packages") {
-        if let Some(packages_array) = packages.as_sequence_mut() {
-            // Find and remove the package
-            if let Some(pos) = packages_array
-                .iter()
-                .position(|p| p.as_str() == Some(package))
-            {
-                packages_array.remove(pos);
-                removed = true;
-            }
-        }
+    if let Some(pos) = pkg_list.packages.iter().position(|p| p.name() == package) {
+        pkg_list.packages.remove(pos);
+        removed = true;
     }
 
     if !removed {
@@ -213,10 +181,12 @@ fn remove_package_from_host_config(package: &str, paths: &ConfigPaths) -> Result
         return Ok(());
     }
 
-    // Write back to file
-    let updated_content =
-        serde_yaml::to_string(&pkg_config).context("Failed to serialize package config")?;
-    fs::write(&declared_packages_file, updated_content).with_context(|| {
+    if !declared_packages_file.exists() {
+        fs::create_dir_all(declared_packages_file.parent().unwrap())
+            .context("Failed to create modules directory")?;
+    }
+
+    write_package_list_any(&declared_packages_file, &pkg_list).with_context(|| {
         format!(
             "Failed to write declared-packages file: {}",
             declared_packages_file.display()
