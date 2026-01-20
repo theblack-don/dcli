@@ -36,7 +36,8 @@ If dcli saves you time or makes your Arch life easier, consider supporting devel
 ## Features
 
 ### Package Management
-- **Declarative Configuration** - Define packages in YAML, sync your system to match
+- **Declarative Configuration** - Define packages in YAML or Lua, sync your system to match
+- **Lua Scripting** - Dynamic configs with hardware detection, conditional logic, and system queries
 - **Module System** - Organize packages into reusable modules (gaming, development, etc.)
 - **Host-Specific Configs** - Different package sets per machine with shared modules
 - **Flatpak Support** - Seamlessly manage flatpak apps alongside pacman packages
@@ -352,6 +353,63 @@ update_hooks:
   behavior: ask                          # ask | always | once | skip
   devel: false                           # Update VCS packages (-git, -svn, etc.)
 ```
+
+### Lua Configuration (Advanced)
+
+**Dynamic, programmable configuration with Lua scripting.**
+
+Initialize with Lua support:
+```bash
+dcli init --adv    # Creates host.lua instead of host.yaml
+```
+
+**Why use Lua?**
+- 🎯 **Hardware detection** - Auto-detect GPU, laptop/desktop, CPU features
+- 🔧 **Conditional logic** - Install packages based on system properties
+- 📦 **Dynamic packages** - Compute package lists at runtime
+- 🖥️ **System queries** - Check installed packages, services, environment
+- 🔄 **Reusable functions** - DRY configuration with helper functions
+
+**Quick Example:**
+```lua
+-- host.lua - Dynamic GPU driver selection
+local packages = {}
+
+if dcli.hardware.has_nvidia() then
+    table.insert(packages, "nvidia")
+    table.insert(packages, "nvidia-utils")
+elseif dcli.hardware.has_amd_gpu() then
+    table.insert(packages, "mesa")
+    table.insert(packages, "vulkan-radeon")
+end
+
+return {
+    host = dcli.system.hostname(),
+    description = "Auto-configured system",
+    packages = packages,
+    enabled_modules = { "base", "desktop" }
+}
+```
+
+**Available APIs:**
+- `dcli.hardware.*` - CPU, GPU, laptop detection
+- `dcli.system.*` - Hostname, distro, kernel, memory
+- `dcli.package.*` - Check installed packages, versions
+- `dcli.file.*` - File operations, read configs
+- `dcli.env.*` - Environment variables, paths
+- `dcli.util.*` - Helper functions, version comparison
+
+**Learn More:**
+- 📖 [Lua Host Configuration Guide](docs/LUA-HOSTS.md) - Full host.lua examples
+- 📖 [Lua Module Guide](docs/LUA-MODULES.md) - Dynamic module creation
+- 📖 [Complete Lua API Reference](docs/DCLI-LUA-API.md) - All available functions
+
+**Both YAML and Lua work together:**
+- Modules can be YAML or Lua (mix and match)
+- Host files can import both formats
+- Use YAML for simple configs, Lua for complex logic
+
+---
 
 ### Module Format
 
