@@ -5,6 +5,18 @@ use serde::Serialize;
 use crate::config::{load_config, resolve_config_path, ConfigPaths};
 use crate::package::PackageManager;
 
+/// Parse /etc/os-release and get the NAME field
+fn get_distro_name() -> String {
+    if let Ok(content) = std::fs::read_to_string("/etc/os-release") {
+        for line in content.lines() {
+            if let Some(name) = line.strip_prefix("NAME=") {
+                return name.trim_matches('"').to_string();
+            }
+        }
+    }
+    "Unknown".to_string()
+}
+
 #[derive(Serialize)]
 struct StatusOutput {
     configuration: ConfigInfo,
@@ -16,6 +28,7 @@ struct StatusOutput {
 #[derive(Serialize)]
 struct ConfigInfo {
     host: String,
+    distro: String,
     config_dir: String,
     config_file: String,
     config_type: String,
@@ -82,6 +95,7 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
         let output = StatusOutput {
             configuration: ConfigInfo {
                 host: config.host.clone(),
+                distro: get_distro_name(),
                 config_dir: paths.config_dir.display().to_string(),
                 config_file: config_path.display().to_string(),
                 config_type: config_type.to_string(),
@@ -112,6 +126,7 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
         // Display configuration
         println!("{}", "Configuration:".cyan().bold());
         println!("  Host: {}", config.host.green());
+        println!("  Distro: {}", get_distro_name().green());
         println!("  Config directory: {}", paths.config_dir.display());
         println!("  Config file: {}", config_path.display());
         println!("  Config type: {}", config_type.yellow());

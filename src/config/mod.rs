@@ -1420,6 +1420,7 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
         let mut inline_packages: Vec<PackageEntry> = Vec::new();
 
         // Determine which manifest to use (prefer Lua over YAML)
+        // If no manifest exists, create a default one for simple package-only modules
         let manifest: ModuleManifest = if lua_manifest_path.exists() {
             // Load Lua manifest (and optional inline packages)
             log::debug!("Loading Lua manifest: {:?}", lua_manifest_path);
@@ -1433,10 +1434,43 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
             )?;
             serde_yaml::from_str(&manifest_content).context("Failed to parse module.yaml")?
         } else {
-            anyhow::bail!(
-                "Directory module must contain 'module.lua' or 'module.yaml': {:?}",
+            // No manifest file - check if there are package files
+            let discovered_files = discover_package_files(path)?;
+            if discovered_files.is_empty() {
+                anyhow::bail!(
+                    "Directory module must contain 'module.lua', 'module.yaml', or package YAML files: {:?}",
+                    path
+                );
+            }
+
+            // Create a default manifest for package-only directory modules
+            let module_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown");
+
+            log::debug!(
+                "Creating default manifest for package-only directory module: {:?}",
                 path
             );
+            ModuleManifest {
+                description: format!("Module: {}", module_name),
+                package_files: Vec::new(), // Empty means auto-discover
+                dotfiles: Vec::new(),
+                dotfiles_sync: None,
+                conflicts: Vec::new(),
+                pre_install_hook: None,
+                post_install_hook: None,
+                hook_behavior: "ask".to_string(),
+                pre_hook_behavior: None,
+                post_hook_behavior: None,
+                author: None,
+                version: None,
+                category: None,
+                tags: Vec::new(),
+                license: None,
+                upstream_url: None,
+            }
         };
 
         // Discover or load package files

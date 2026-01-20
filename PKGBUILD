@@ -1,12 +1,12 @@
 # Maintainer: Don <your-email@example.com>
 pkgname=dcli
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="A declarative package management CLI tool for Arch Linux, inspired by NixOS"
 arch=('x86_64' 'aarch64')
 url="https://gitlab.com/theblackdon/dcli"
 license=('0BSD')
-depends=('gcc-libs' 'glibc')
+depends=('gcc-libs' 'glibc' 'lua54')
 makedepends=('cargo' 'git')
 optdepends=(
     'paru: AUR helper (recommended)'
