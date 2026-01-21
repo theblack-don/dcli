@@ -111,8 +111,8 @@ if [ ! -f "$SCRIPT_DIR/target/release/$SCRIPT_NAME" ]; then
     exit 1
   fi
 
-  echo -e "${BLUE}Building dcli with cargo...${NC}"
-  if ! cargo build --release --manifest-path="$SCRIPT_DIR/Cargo.toml"; then
+  echo -e "${BLUE}Building dcli with cargo (all features, locked deps)...${NC}"
+  if ! cargo build --release --locked --all-features --manifest-path="$SCRIPT_DIR/Cargo.toml"; then
     echo -e "${RED}Error: Failed to build dcli${NC}" >&2
     exit 1
   fi

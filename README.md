@@ -98,7 +98,7 @@ The installer will:
 
 ## Manual Install
 
-If AUR installs fail (e.g., Lua dependency resolution), clone the repo and run the installer directly:
+If AUR installs fail, clone the repo and run the installer directly (Lua is vendored; no system Lua required):
 
 ```bash
 git clone https://gitlab.com/theblackdon/dcli.git
@@ -106,7 +106,15 @@ cd dcli
 ./install.sh
 ```
 
-This builds from source with the same script used in the AUR package. Requires a Rust toolchain and Lua 5.4 libs.
+This builds from source with the same script used in the AUR package. Requires a Rust toolchain; all features (including Lua scripting) are enabled by default.
+
+### Manual cargo build (alternative)
+
+```bash
+cargo build --release --locked --all-features
+```
+
+This produces `target/release/dcli` with Lua scripting compiled in (vendored Lua 5.4).
 
 ---
 
