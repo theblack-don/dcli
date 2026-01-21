@@ -1,57 +1,52 @@
-# Maintainer: Don <your-email@example.com>
-pkgname=dcli
-pkgver=0.2.0
-pkgrel=1
+# Maintainer: Don <theblackdonatello@gmail.com>
+
+pkgname=dcli-arch-git
+pkgver=0.1.0.r105.06057ec
+pkgrel=10
 pkgdesc="A declarative package management CLI tool for Arch Linux, inspired by NixOS"
 arch=('x86_64' 'aarch64')
 url="https://gitlab.com/theblackdon/dcli"
 license=('0BSD')
+makedepends=('cargo' 'git' 'clang' 'binutils' 'pkg-config' 'lua')
 depends=('gcc-libs' 'glibc')
-makedepends=('cargo' 'git' 'clang')
 optdepends=(
-    'paru: AUR helper (recommended)'
-    'yay: Alternative AUR helper'
-    'fzf: Fuzzy finder for search and TUI features'
-    'timeshift: System backup tool'
-    'snapper: Alternative system backup tool (btrfs)'
-    'flatpak: Flatpak package support'
+    'fzf: for interactive TUI features'
+    'paru: AUR helper support'
+    'yay: AUR helper support (alternative to paru)'
+    'timeshift: snapshot/backup functionality'
+    'snapper: snapshot/backup functionality (alternative to timeshift)'
 )
-source=("$pkgname-$pkgver.tar.gz::https://gitlab.com/theblackdon/dcli/-/archive/v$pkgver/$pkgname-v$pkgver.tar.gz")
+provides=('dcli')
+conflicts=('dcli' 'dcli-bin')
+source=("${pkgname%-git}::git+https://gitlab.com/theblackdon/dcli.git")
 sha256sums=('SKIP')
 
-prepare() {
-    cd "$pkgname-v$pkgver"
-    export RUSTUP_TOOLCHAIN=stable
-    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+pkgver() {
+    cd "$srcdir/${pkgname%-git}"
+    ( set -o pipefail
+      git describe --long --tags 2>/dev/null | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g' ||
+      printf "0.1.0.r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+    )
 }
 
 build() {
-    cd "$pkgname-v$pkgver"
+    cd "$srcdir/${pkgname%-git}"
     export RUSTUP_TOOLCHAIN=stable
-    export CARGO_TARGET_DIR=target
-    cargo build --frozen --release --all-features
+    cargo build --release --locked
 }
 
 check() {
-    cd "$pkgname-v$pkgver"
-    export RUSTUP_TOOLCHAIN=stable
-    cargo test --frozen --all-features
+    cd "$srcdir/${pkgname%-git}"
+    export RUSTFLAGS="-C link-arg=-fuse-ld=bfd"
+    cargo test --release --locked
 }
 
 package() {
-    cd "$pkgname-v$pkgver"
-    install -Dm0755 -t "$pkgdir/usr/bin/" "target/release/$pkgname"
+    cd "$srcdir/${pkgname%-git}"
 
-    # Install documentation
-    install -Dm0644 -t "$pkgdir/usr/share/doc/$pkgname/" README.md
-    install -Dm0644 -t "$pkgdir/usr/share/doc/$pkgname/" LICENSE
+    # Install binary
+    install -Dm755 "target/release/dcli" "$pkgdir/usr/bin/dcli"
 
-    # Install docs directory for dcli init to copy from
-    install -d "$pkgdir/usr/share/$pkgname/docs"
-    install -Dm0644 docs/*.md "$pkgdir/usr/share/$pkgname/docs/"
-
-    # Install zsh completion if present
-    if [[ -f "_dcli" ]]; then
-        install -Dm0644 "_dcli" "$pkgdir/usr/share/zsh/site-functions/_dcli"
-    fi
+    # Install license
+    install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/${pkgname}/LICENSE"
 }
