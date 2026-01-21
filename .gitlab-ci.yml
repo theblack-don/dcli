@@ -17,7 +17,7 @@ build-linux-x86_64:
   stage: build
   image: rust:latest
   before_script:
-    - apt-get update && apt-get install -y binutils
+    - apt-get update && apt-get install -y binutils lua5.4 liblua5.4-dev
     - rustup target add x86_64-unknown-linux-gnu
   script:
     - cargo build --release --locked --target x86_64-unknown-linux-gnu
@@ -33,7 +33,7 @@ build-linux-aarch64:
   stage: build
   image: rust:latest
   before_script:
-    - apt-get update && apt-get install -y binutils gcc-aarch64-linux-gnu
+    - apt-get update && apt-get install -y binutils gcc-aarch64-linux-gnu lua5.4 liblua5.4-dev
     - rustup target add aarch64-unknown-linux-gnu
   script:
     - export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
