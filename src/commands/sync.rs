@@ -677,12 +677,17 @@ pub fn run(
             println!("{}", "Processing Modules".bold());
 
             if dry_run {
-                println!();
-                println!(
-                    "{}",
-                    "Dry run mode not yet supported for sequential processing".yellow()
-                );
-                println!("{}", "Skipping module processing...".yellow());
+                if !json {
+                    println!();
+                    println!(
+                        "{}",
+                        "Dry run mode not yet supported for sequential processing".yellow()
+                    );
+                    println!("{}", "Skipping module processing...".yellow());
+                    println!();
+                    println!("{}", "Dry run - no changes made".blue());
+                }
+                return Ok(());
             } else {
                 // Run sequential module processing
                 sync_modules_sequential(paths, &config, force_dotfiles, json)?;
