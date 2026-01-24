@@ -393,18 +393,15 @@ fn collect_automatic_dotfiles(
         let entry = entry?;
         let path = entry.path();
 
-        if !path.is_dir() {
-            continue; // Only directories in automatic mode
-        }
-
-        let dir_name = match path.file_name().and_then(|n| n.to_str()) {
+        // Support both files and directories in automatic mode
+        let name = match path.file_name().and_then(|n| n.to_str()) {
             Some(name) => name.to_string(),
             None => continue,
         };
 
         dotfiles.push(ResolvedDotfile {
             source: path,
-            target: config_dir.join(&dir_name),
+            target: config_dir.join(&name),
             module_name: module_name.to_string(),
         });
     }
