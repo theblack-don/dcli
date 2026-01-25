@@ -70,6 +70,24 @@ impl Default for ServicesState {
     }
 }
 
+/// Preview of service changes (for dry-run)
+#[derive(Debug, Clone, Default)]
+pub struct ServicesPreview {
+    pub services_to_enable: Vec<String>,
+    pub services_to_disable: Vec<String>,
+    pub services_to_start: Vec<String>,
+    pub services_to_stop: Vec<String>,
+}
+
+impl ServicesPreview {
+    pub fn has_changes(&self) -> bool {
+        !self.services_to_enable.is_empty()
+            || !self.services_to_disable.is_empty()
+            || !self.services_to_start.is_empty()
+            || !self.services_to_stop.is_empty()
+    }
+}
+
 /// Report of service sync operations
 #[derive(Debug, Clone)]
 pub struct ServicesSyncReport {
@@ -320,6 +338,105 @@ impl ServiceManager {
 
         debug!("Found {} enabled services", services.len());
         Ok(services)
+    }
+
+    /// Preview what service changes would be made (for dry-run)
+    pub fn preview_services(
+        enabled_services: &[String],
+        disabled_services: &[String],
+        previous_state: &ServicesState,
+    ) -> Result<ServicesPreview> {
+        let mut preview = ServicesPreview::default();
+
+        // Check if services configuration has changed
+        let enabled_changed = enabled_services != previous_state.enabled_services.as_slice();
+        let disabled_changed = disabled_services != previous_state.disabled_services.as_slice();
+
+        // Skip if nothing has changed
+        if !enabled_changed && !disabled_changed {
+            return Ok(preview);
+        }
+
+        // Check services to enable
+        for service in enabled_services {
+            // Skip invalid service names
+            if Self::validate_service_name(service).is_err() {
+                continue;
+            }
+
+            // Skip if in both lists (conflict)
+            if disabled_services.contains(service) {
+                continue;
+            }
+
+            // Check if service exists
+            if !Self::service_exists(service) {
+                continue;
+            }
+
+            // Get current state
+            let current_state = match Self::get_service_state(service) {
+                Ok(state) => state,
+                Err(_) => continue,
+            };
+
+            // Would enable if not already enabled
+            if !current_state.is_enabled() {
+                preview.services_to_enable.push(service.clone());
+
+                // Would also start if not active
+                let active_state = match Self::get_active_state(service) {
+                    Ok(state) => state,
+                    Err(_) => continue,
+                };
+
+                if active_state != ServiceActiveState::Active {
+                    preview.services_to_start.push(service.clone());
+                }
+            }
+        }
+
+        // Check services to disable
+        for service in disabled_services {
+            // Skip invalid service names
+            if Self::validate_service_name(service).is_err() {
+                continue;
+            }
+
+            // Skip if in both lists (conflict)
+            if enabled_services.contains(service) {
+                continue;
+            }
+
+            // Check if service exists
+            if !Self::service_exists(service) {
+                continue;
+            }
+
+            // Get current state
+            let current_state = match Self::get_service_state(service) {
+                Ok(state) => state,
+                Err(_) => continue,
+            };
+
+            // Get active state
+            let active_state = match Self::get_active_state(service) {
+                Ok(state) => state,
+                Err(_) => continue,
+            };
+
+            // Would stop if currently active
+            if active_state == ServiceActiveState::Active {
+                preview.services_to_stop.push(service.clone());
+            }
+
+            // Would disable if currently enabled
+            if current_state.is_enabled() {
+                preview.services_to_disable.push(service.clone());
+            }
+        }
+
+        Ok(preview)
     }
 
     /// Sync services based on configuration

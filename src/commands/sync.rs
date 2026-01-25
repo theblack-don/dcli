@@ -16,7 +16,7 @@ use crate::defaults::{
 use crate::package::{Package, PackageManager};
 use crate::service_profile::ServiceProfileManager;
 use crate::services::{
-    create_updated_state, load_services_state, save_services_state, ServiceManager,
+    create_updated_state, load_services_state, save_services_state, ServiceManager, ServicesPreview,
 };
 
 #[derive(Serialize)]
@@ -684,6 +684,55 @@ pub fn run(
                         "Dry run mode not yet supported for sequential processing".yellow()
                     );
                     println!("{}", "Skipping module processing...".yellow());
+
+                    // Preview service changes
+                    match preview_services(paths, &config) {
+                        Ok(service_preview) => {
+                            if service_preview.has_changes() {
+                                println!();
+                                println!("{}", "=== Service Changes ===".blue());
+
+                                if !service_preview.services_to_enable.is_empty() {
+                                    println!();
+                                    println!("{}", "Services to enable:".green());
+                                    for svc in &service_preview.services_to_enable {
+                                        println!("  {}", svc);
+                                    }
+                                }
+
+                                if !service_preview.services_to_start.is_empty() {
+                                    println!();
+                                    println!("{}", "Services to start:".green());
+                                    for svc in &service_preview.services_to_start {
+                                        println!("  {}", svc);
+                                    }
+                                }
+
+                                if !service_preview.services_to_stop.is_empty() {
+                                    println!();
+                                    println!("{}", "Services to stop:".yellow());
+                                    for svc in &service_preview.services_to_stop {
+                                        println!("  {}", svc);
+                                    }
+                                }
+
+                                if !service_preview.services_to_disable.is_empty() {
+                                    println!();
+                                    println!("{}", "Services to disable:".yellow());
+                                    for svc in &service_preview.services_to_disable {
+                                        println!("  {}", svc);
+                                    }
+                                }
+                            } else {
+                                println!();
+                                println!("{}", "Services are already in sync!".green());
+                            }
+                        }
+                        Err(e) => {
+                            log::warn!("Failed to preview service changes: {}", e);
+                        }
+                    }
+
                     println!();
                     println!("{}", "Dry run - no changes made".blue());
                 }
@@ -1032,6 +1081,54 @@ pub fn run(
         }
 
         if dry_run {
+            // Preview service changes
+            match preview_services(paths, &config) {
+                Ok(service_preview) => {
+                    if service_preview.has_changes() {
+                        println!();
+                        println!("{}", "=== Service Changes ===".blue());
+
+                        if !service_preview.services_to_enable.is_empty() {
+                            println!();
+                            println!("{}", "Services to enable:".green());
+                            for svc in &service_preview.services_to_enable {
+                                println!("  {}", svc);
+                            }
+                        }
+
+                        if !service_preview.services_to_start.is_empty() {
+                            println!();
+                            println!("{}", "Services to start:".green());
+                            for svc in &service_preview.services_to_start {
+                                println!("  {}", svc);
+                            }
+                        }
+
+                        if !service_preview.services_to_stop.is_empty() {
+                            println!();
+                            println!("{}", "Services to stop:".yellow());
+                            for svc in &service_preview.services_to_stop {
+                                println!("  {}", svc);
+                            }
+                        }
+
+                        if !service_preview.services_to_disable.is_empty() {
+                            println!();
+                            println!("{}", "Services to disable:".yellow());
+                            for svc in &service_preview.services_to_disable {
+                                println!("  {}", svc);
+                            }
+                        }
+                    } else {
+                        println!();
+                        println!("{}", "Services are already in sync!".green());
+                    }
+                }
+                Err(e) => {
+                    log::warn!("Failed to preview service changes: {}", e);
+                }
+            }
+
             println!();
             println!("{}", "Dry run - no changes made".blue());
             // Still run dotfiles sync in dry-run to show what would happen
@@ -2235,6 +2332,29 @@ fn collect_all_services(paths: &ConfigPaths, config: &Config) -> Result<Services
     }
 
     Ok(all_services)
+}
+
+/// Preview service changes (for dry-run mode)
+fn preview_services(paths: &ConfigPaths, config: &Config) -> Result<ServicesPreview> {
+    // Collect services from config and all enabled service profiles
+    let all_services = collect_all_services(paths, config)?;
+
+    // Skip if no services are configured
+    if all_services.enabled.is_empty() && all_services.disabled.is_empty() {
+        return Ok(ServicesPreview::default());
+    }
+
+    // Load previous service state
+    let previous_state = load_services_state(&paths.services_state_file)
+        .context("Failed to load previous services state")?;
+
+    // Get preview of changes
+    ServiceManager::preview_services(
+        &all_services.enabled,
+        &all_services.disabled,
+        &previous_state,
+    )
+    .context("Failed to preview services")
 }
 
 /// Sync system services based on configuration

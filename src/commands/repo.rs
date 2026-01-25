@@ -175,6 +175,10 @@ pub fn init(paths: &ConfigPaths) -> Result<()> {
     let commit_msg = format!("Initial arch-config setup from {}", hostname);
     let _ = run_git_command(&["commit", "-m", &commit_msg]);
 
+    // Rename branch to main (handles older git versions that default to master)
+    println!("{} Ensuring branch is named 'main'...", "→".blue());
+    let _ = run_git_command(&["branch", "-M", "main"]);
+
     // Add remote
     println!("{} Adding remote origin...", "→".blue());
     if get_remote_url().is_some() {
