@@ -69,6 +69,8 @@ fn extract_service_profile(path: &Path, table: &Table) -> Result<ServiceProfile>
 
 /// Extract services configuration from Lua table
 fn extract_services(table: &Table) -> Result<ServicesConfig> {
+    use crate::config::ServiceScope;
+
     let services_value: Value = table
         .get("services")
         .map_err(|_| anyhow!("Service profile must have a 'services' field"))?;
@@ -78,8 +80,17 @@ fn extract_services(table: &Table) -> Result<ServicesConfig> {
         Value::Table(t) => {
             let enabled: Vec<String> = t.get("enabled").unwrap_or_default();
             let disabled: Vec<String> = t.get("disabled").unwrap_or_default();
+            let scope_str: Option<String> = t.get("scope").ok();
+            let scope = match scope_str.as_deref() {
+                Some("user") => ServiceScope::User,
+                _ => ServiceScope::System,
+            };
 
-            Ok(ServicesConfig { enabled, disabled })
+            Ok(ServicesConfig {
+                enabled,
+                disabled,
+                scope,
+            })
         }
         _ => anyhow::bail!("'services' must be a table"),
     }

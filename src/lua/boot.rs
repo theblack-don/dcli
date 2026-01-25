@@ -21,74 +21,74 @@ pub fn register_boot_helpers(lua: &Lua) -> Result<()> {
 
     // dcli.boot.bootloader() -> "grub" | "systemd-boot" | "refind" | "unknown"
     boot.set(
-            "bootloader",
-            lua.create_function(|_, ()| Ok(detect_bootloader()))
-                .map_err(|e| anyhow!("Lua error: {}", e))?,
-        )
-        .map_err(|e| anyhow!("Lua error: {}", e))?;
+        "bootloader",
+        lua.create_function(|_, ()| Ok(detect_bootloader()))
+            .map_err(|e| anyhow!("Lua error: {}", e))?,
+    )
+    .map_err(|e| anyhow!("Lua error: {}", e))?;
 
     // dcli.boot.is_uefi() -> boolean
     boot.set(
-            "is_uefi",
-            lua.create_function(|_, ()| Ok(is_uefi()))
-                .map_err(|e| anyhow!("Lua error: {}", e))?,
-        )
-        .map_err(|e| anyhow!("Lua error: {}", e))?;
+        "is_uefi",
+        lua.create_function(|_, ()| Ok(is_uefi()))
+            .map_err(|e| anyhow!("Lua error: {}", e))?,
+    )
+    .map_err(|e| anyhow!("Lua error: {}", e))?;
 
     // dcli.boot.is_bios() -> boolean
     boot.set(
-            "is_bios",
-            lua.create_function(|_, ()| Ok(!is_uefi()))
-                .map_err(|e| anyhow!("Lua error: {}", e))?,
-        )
-        .map_err(|e| anyhow!("Lua error: {}", e))?;
+        "is_bios",
+        lua.create_function(|_, ()| Ok(!is_uefi()))
+            .map_err(|e| anyhow!("Lua error: {}", e))?,
+    )
+    .map_err(|e| anyhow!("Lua error: {}", e))?;
 
     // dcli.boot.init_system() -> "systemd" | "openrc" | "runit" | "unknown"
     boot.set(
-            "init_system",
-            lua.create_function(|_, ()| Ok(detect_init_system()))
-                .map_err(|e| anyhow!("Lua error: {}", e))?,
-        )
-        .map_err(|e| anyhow!("Lua error: {}", e))?;
+        "init_system",
+        lua.create_function(|_, ()| Ok(detect_init_system()))
+            .map_err(|e| anyhow!("Lua error: {}", e))?,
+    )
+    .map_err(|e| anyhow!("Lua error: {}", e))?;
 
     // dcli.boot.kernel_params() -> array of kernel parameters
     boot.set(
-            "kernel_params",
-            lua.create_function(|lua, ()| {
-                let params = get_kernel_params();
-                let table = lua.create_table()?;
-                for (i, param) in params.iter().enumerate() {
-                    table.set(i + 1, param.clone())?;
-                }
-                Ok(table)
-            })
-            .map_err(|e| anyhow!("Lua error: {}", e))?,
-        )
-        .map_err(|e| anyhow!("Lua error: {}", e))?;
+        "kernel_params",
+        lua.create_function(|lua, ()| {
+            let params = get_kernel_params();
+            let table = lua.create_table()?;
+            for (i, param) in params.iter().enumerate() {
+                table.set(i + 1, param.clone())?;
+            }
+            Ok(table)
+        })
+        .map_err(|e| anyhow!("Lua error: {}", e))?,
+    )
+    .map_err(|e| anyhow!("Lua error: {}", e))?;
 
     // dcli.boot.has_kernel_param(param) -> boolean
     boot.set(
-            "has_kernel_param",
-            lua.create_function(|_, param: String| Ok(has_kernel_param(&param)))
-                .map_err(|e| anyhow!("Lua error: {}", e))?,
-        )
-        .map_err(|e| anyhow!("Lua error: {}", e))?;
+        "has_kernel_param",
+        lua.create_function(|_, param: String| Ok(has_kernel_param(&param)))
+            .map_err(|e| anyhow!("Lua error: {}", e))?,
+    )
+    .map_err(|e| anyhow!("Lua error: {}", e))?;
 
     // dcli.boot.efi_vars_supported() -> boolean
     boot.set(
-            "efi_vars_supported",
-            lua.create_function(|_, ()| Ok(efi_vars_supported()))
-                .map_err(|e| anyhow!("Lua error: {}", e))?,
-        )
-        .map_err(|e| anyhow!("Lua error: {}", e))?;
+        "efi_vars_supported",
+        lua.create_function(|_, ()| Ok(efi_vars_supported()))
+            .map_err(|e| anyhow!("Lua error: {}", e))?,
+    )
+    .map_err(|e| anyhow!("Lua error: {}", e))?;
 
     // dcli.boot.boot_id() -> boot ID string
     boot.set(
-            "boot_id",
-            lua.create_function(|_, ()| Ok(get_boot_id()))
-                .map_err(|e| anyhow!("Lua error: {}", e))?,
-        )
-        .map_err(|e| anyhow!("Lua error: {}", e))?;
+        "boot_id",
+        lua.create_function(|_, ()| Ok(get_boot_id()))
+            .map_err(|e| anyhow!("Lua error: {}", e))?,
+    )
+    .map_err(|e| anyhow!("Lua error: {}", e))?;
 
     dcli.set("boot", boot)
         .map_err(|e| anyhow!("Lua error: {}", e))?;
@@ -104,15 +104,15 @@ fn detect_bootloader() -> String {
     }
 
     // Check for systemd-boot
-    if Path::new("/boot/loader/loader.conf").exists() ||
-       Path::new("/efi/loader/loader.conf").exists() ||
-       Path::new("/boot/efi/loader/loader.conf").exists() {
+    if Path::new("/boot/loader/loader.conf").exists()
+        || Path::new("/efi/loader/loader.conf").exists()
+        || Path::new("/boot/efi/loader/loader.conf").exists()
+    {
         return "systemd-boot".to_string();
     }
 
     // Check for rEFInd
-    if Path::new("/boot/efi/EFI/refind").exists() ||
-       Path::new("/boot/EFI/refind").exists() {
+    if Path::new("/boot/efi/EFI/refind").exists() || Path::new("/boot/EFI/refind").exists() {
         return "refind".to_string();
     }
 
@@ -191,10 +191,7 @@ fn detect_init_system() -> String {
 /// Get kernel boot parameters
 fn get_kernel_params() -> Vec<String> {
     if let Ok(cmdline) = fs::read_to_string("/proc/cmdline") {
-        return cmdline
-            .split_whitespace()
-            .map(|s| s.to_string())
-            .collect();
+        return cmdline.split_whitespace().map(|s| s.to_string()).collect();
     }
     Vec::new()
 }
@@ -214,8 +211,8 @@ fn has_kernel_param(param: &str) -> bool {
 
 /// Check if EFI variables are supported
 fn efi_vars_supported() -> bool {
-    Path::new("/sys/firmware/efi/efivars").exists() &&
-        fs::read_dir("/sys/firmware/efi/efivars")
+    Path::new("/sys/firmware/efi/efivars").exists()
+        && fs::read_dir("/sys/firmware/efi/efivars")
             .map(|mut entries| entries.next().is_some())
             .unwrap_or(false)
 }

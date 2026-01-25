@@ -224,6 +224,7 @@ dcli sync --prune      # Also remove unmanaged packages
 dcli search                    # Interactive package search (TUI)
 dcli install <package>         # Install and add to config
 dcli remove <package>          # Remove package
+dcli forget <package>          # Remove from dcli tracking (keep installed)
 dcli update                    # Update system
 dcli find <package>            # Find where package is defined
 dcli merge                     # Add unmanaged packages to config
@@ -628,6 +629,9 @@ post_hook_behavior: "ask"      # Prompts user each time
 
 # Legacy format (still supported)
 hook_behavior: "once"          # Applied to both if new fields not set
+
+# Run hooks as current user (without sudo) - useful for user-level tools
+run_hooks_as_user: true        # Default: false (runs with sudo)
 ```
 
 | Behavior | Description |
@@ -636,6 +640,15 @@ hook_behavior: "once"          # Applied to both if new fields not set
 | `always` | Run every sync, no questions |
 | `once` | Run once without prompting |
 | `skip` | Never run this hook |
+
+**User-Level Hooks:**
+Some tools (like Go programs, user-level package managers) should not run as root. Set `run_hooks_as_user: true` to run hooks as the current user without sudo:
+
+```yaml
+# Module that installs user-level tools
+post_install_hook: "scripts/setup-go-tools.sh"
+run_hooks_as_user: true  # Won't run with sudo
+```
 
 **Update Hooks** - Run scripts before/after system updates:
 
@@ -646,6 +659,7 @@ update_hooks:
   post_update: "scripts/post-update.sh" # After flatpak update
   behavior: ask                          # ask | always | once | skip
   devel: true                            # Update VCS packages (e.g., yay -Syu --devel)
+  run_as_user: true                      # Run hooks without sudo (default: false)
 ```
 
 ```bash
@@ -702,6 +716,19 @@ services:
     - docker
   disabled:
     - cups         # Stop and disable
+```
+
+**User Services:**
+For systemd user services (run with `--user` flag), set the scope:
+
+```yaml
+services:
+  scope: user      # "system" (default) or "user"
+  enabled:
+    - syncthing    # User service - runs as current user
+    - pipewire
+  disabled:
+    - pulseaudio
 ```
 
 Bootstrap from current system:
@@ -951,6 +978,32 @@ dcli find steam
 # → Module: gaming
 #   File: /home/user/.config/arch-config/modules/gaming.yaml
 ```
+
+### Forgetting Packages
+
+Remove a package from dcli tracking without uninstalling it:
+
+```bash
+dcli forget fakeroot
+```
+
+**Use case:** You have packages that were originally installed manually and added via `dcli merge`, but are now transitive dependencies of another package (e.g., `fakeroot` is a dependency of `base-devel`). Use `forget` to stop tracking them:
+
+```bash
+# Before: fakeroot tracked in system-packages, but now it's a dependency of base-devel
+dcli forget fakeroot
+dcli forget make
+
+# Now dcli won't try to:
+# - Re-add them during `dcli merge`
+# - Remove them during `dcli sync --prune`
+```
+
+The command removes the package from:
+- `declared-packages.yaml/.lua` (packages from `dcli install`/`dcli search`)
+- `system-packages-{host}/packages.yaml` (packages from `dcli merge`)
+
+If found in other locations (base.yaml, host config, modules), it will warn you to remove manually.
 
 ### Config Backups
 

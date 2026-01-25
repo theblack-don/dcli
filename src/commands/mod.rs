@@ -2,6 +2,7 @@ pub mod backup;
 pub mod config_backup;
 pub mod edit;
 pub mod find;
+pub mod forget;
 pub mod generate;
 pub mod hooks;
 pub mod init;

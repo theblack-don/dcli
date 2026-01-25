@@ -130,6 +130,9 @@ pub struct LuaModule {
     /// Post-hook behavior override
     pub post_hook_behavior: Option<String>,
 
+    /// Run hooks as user (without sudo)
+    pub run_hooks_as_user: bool,
+
     /// Optional metadata from Lua
     #[allow(dead_code)]
     pub metadata: Option<serde_json::Value>,
@@ -801,6 +804,10 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
         .get("post_hook_behavior")
         .map_err(|e| anyhow!("Lua error: {}", e))
         .ok();
+    let run_hooks_as_user: bool = table
+        .get("run_hooks_as_user")
+        .map_err(|e| anyhow!("Lua error: {}", e))
+        .unwrap_or(false);
 
     // Extract metadata (optional)
     let metadata: Option<serde_json::Value> = table
@@ -845,6 +852,7 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
         hook_behavior,
         pre_hook_behavior,
         post_hook_behavior,
+        run_hooks_as_user,
         metadata,
         author,
         version,
@@ -914,6 +922,8 @@ fn extract_packages(table: &Table) -> Result<Vec<PackageEntry>> {
 
 /// Extract services configuration from Lua table
 fn extract_services(table: &Table) -> Result<ServicesConfig> {
+    use crate::config::ServiceScope;
+
     let services_value: Value = table
         .get("services")
         .map_err(|e| anyhow!("Lua error: {}", e))
@@ -930,8 +940,18 @@ fn extract_services(table: &Table) -> Result<ServicesConfig> {
                 .get("disabled")
                 .map_err(|e| anyhow!("Lua error: {}", e))
                 .unwrap_or_default();
+            let scope_str: Option<String> =
+                t.get("scope").map_err(|e| anyhow!("Lua error: {}", e)).ok();
+            let scope = match scope_str.as_deref() {
+                Some("user") => ServiceScope::User,
+                _ => ServiceScope::System,
+            };
 
-            Ok(ServicesConfig { enabled, disabled })
+            Ok(ServicesConfig {
+                enabled,
+                disabled,
+                scope,
+            })
         }
         _ => anyhow::bail!("'services' must be a table"),
     }
@@ -1063,6 +1083,7 @@ fn extract_manifest_config(table: &Table) -> Result<ModuleManifest> {
         .unwrap_or_else(|_| "ask".to_string());
     let pre_hook_behavior: Option<String> = table.get("pre_hook_behavior").ok();
     let post_hook_behavior: Option<String> = table.get("post_hook_behavior").ok();
+    let run_hooks_as_user: bool = table.get("run_hooks_as_user").unwrap_or(false);
 
     // Extract package_files (optional - empty means auto-discover)
     let package_files: Vec<String> = table.get("package_files").unwrap_or_default();
@@ -1081,6 +1102,7 @@ fn extract_manifest_config(table: &Table) -> Result<ModuleManifest> {
         hook_behavior,
         pre_hook_behavior,
         post_hook_behavior,
+        run_hooks_as_user,
         package_files,
         dotfiles_sync,
         dotfiles,
@@ -1546,12 +1568,14 @@ fn extract_update_hooks(table: &Table) -> Result<UpdateHooksConfig> {
             let post_update: Option<String> = t.get("post_update").ok();
             let behavior: String = t.get("behavior").unwrap_or_else(|_| "ask".to_string());
             let devel: bool = t.get("devel").unwrap_or(false);
+            let run_as_user: bool = t.get("run_as_user").unwrap_or(false);
 
             Ok(UpdateHooksConfig {
                 pre_update,
                 post_update,
                 behavior,
                 devel,
+                run_as_user,
             })
         }
         _ => anyhow::bail!("'update_hooks' must be a table"),

@@ -281,6 +281,10 @@ pub struct UpdateHooksConfig {
     /// Enable --devel flag for AUR helper to update VCS packages (e.g., -git packages)
     #[serde(default)]
     pub devel: bool,
+
+    /// Run hooks as current user instead of with sudo (default: false)
+    #[serde(default)]
+    pub run_as_user: bool,
 }
 
 impl Default for UpdateHooksConfig {
@@ -290,6 +294,25 @@ impl Default for UpdateHooksConfig {
             post_update: None,
             behavior: "ask".to_string(),
             devel: false,
+            run_as_user: false,
+        }
+    }
+}
+
+/// Scope for systemd services (system or user)
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceScope {
+    #[default]
+    System,
+    User,
+}
+
+impl ServiceScope {
+    pub fn as_flag(&self) -> Option<&str> {
+        match self {
+            ServiceScope::System => None, // No flag needed for system scope
+            ServiceScope::User => Some("--user"),
         }
     }
 }
@@ -304,6 +327,10 @@ pub struct ServicesConfig {
     /// Services to disable (and stop)
     #[serde(default)]
     pub disabled: Vec<String>,
+
+    /// Service scope: "system" (default) or "user"
+    #[serde(default)]
+    pub scope: ServiceScope,
 }
 
 impl Default for ServicesConfig {
@@ -311,6 +338,7 @@ impl Default for ServicesConfig {
         Self {
             enabled: Vec::new(),
             disabled: Vec::new(),
+            scope: ServiceScope::System,
         }
     }
 }
@@ -551,6 +579,10 @@ pub struct PackageList {
     /// Post-install hook behavior (overrides hook_behavior for post-install hook)
     #[serde(default)]
     pub post_hook_behavior: Option<String>,
+
+    /// Run hooks as current user instead of with sudo (default: false)
+    #[serde(default)]
+    pub run_hooks_as_user: bool,
 }
 
 /// Module structure - can be legacy (single file), directory-based, or Lua
@@ -705,6 +737,15 @@ impl ModuleStructure {
         }
     }
 
+    /// Check if hooks should run as user (without sudo)
+    pub fn run_hooks_as_user(&self) -> bool {
+        match self {
+            ModuleStructure::Legacy { content, .. } => content.run_hooks_as_user,
+            ModuleStructure::Directory(dir) => dir.manifest.run_hooks_as_user,
+            ModuleStructure::Lua(lua) => lua.run_hooks_as_user,
+        }
+    }
+
     /// Get sharing metadata for upload/download functionality
     /// Returns None for legacy modules (they must be converted to directory format)
     pub fn sharing_metadata(&self) -> Option<crate::sharing::SharingMetadata> {
@@ -804,6 +845,10 @@ pub struct ModuleManifest {
     /// Post-install hook behavior (overrides hook_behavior for post-install hook)
     #[serde(default)]
     pub post_hook_behavior: Option<String>,
+
+    /// Run hooks as current user instead of with sudo (default: false)
+    #[serde(default)]
+    pub run_hooks_as_user: bool,
 
     /// Explicit list of package files to load (empty = auto-discover)
     #[serde(default)]
@@ -1294,6 +1339,7 @@ fn load_package_list_lua(path: &Path) -> Result<PackageList> {
         hook_behavior: lua_module.hook_behavior,
         pre_hook_behavior: lua_module.pre_hook_behavior,
         post_hook_behavior: lua_module.post_hook_behavior,
+        run_hooks_as_user: lua_module.run_hooks_as_user,
     })
 }
 
@@ -1469,6 +1515,7 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
                 hook_behavior: "ask".to_string(),
                 pre_hook_behavior: None,
                 post_hook_behavior: None,
+                run_hooks_as_user: false,
                 author: None,
                 version: None,
                 category: None,
@@ -1513,6 +1560,7 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
                 hook_behavior: "ask".to_string(),
                 pre_hook_behavior: None,
                 post_hook_behavior: None,
+                run_hooks_as_user: false,
             });
         }
 

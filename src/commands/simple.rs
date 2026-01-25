@@ -73,6 +73,7 @@ fn add_package_to_host_config(package: &str, paths: &ConfigPaths) -> Result<()> 
             hook_behavior: "ask".to_string(),
             pre_hook_behavior: None,
             post_hook_behavior: None,
+            run_hooks_as_user: false,
         }
     };
 

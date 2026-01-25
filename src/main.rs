@@ -138,6 +138,12 @@ enum Commands {
         package: String,
     },
 
+    /// Remove a package from dcli tracking without uninstalling it
+    Forget {
+        /// Package name to forget
+        package: String,
+    },
+
     /// Validate arch-config structure and modules
     Validate {
         /// Also check if packages exist in repos (slower)
@@ -455,6 +461,9 @@ fn main() -> Result<()> {
         }
         Commands::Find { package } => {
             commands::find::run(&paths, &package, cli.json)?;
+        }
+        Commands::Forget { package } => {
+            commands::forget::run(&paths, &package)?;
         }
         Commands::Sync {
             dry_run,

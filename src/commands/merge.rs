@@ -232,6 +232,7 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             hook_behavior: "ask".to_string(),
             pre_hook_behavior: None,
             post_hook_behavior: None,
+            run_hooks_as_user: false,
         }
     };
 

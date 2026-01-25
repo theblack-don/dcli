@@ -141,6 +141,7 @@ fn execute_module_hook(
     module_name: &str,
     is_pre_install: bool,
     json: bool,
+    run_as_user: bool,
 ) -> Result<()> {
     // Resolve hook path
     let hook_path = if std::path::Path::new(hook_script).is_absolute() {
@@ -161,25 +162,48 @@ fn execute_module_hook(
         "post-install"
     };
 
-    // Execute hook with error handling
-    let status = std::process::Command::new("sudo")
-        .args(&["bash", hook_path.to_str().unwrap()])
-        .stdin(std::process::Stdio::inherit())
-        .stdout(if json {
-            std::process::Stdio::null()
-        } else {
-            std::process::Stdio::inherit()
-        })
-        .stderr(if json {
-            std::process::Stdio::null()
-        } else {
-            std::process::Stdio::inherit()
-        })
-        .status()
-        .context(format!(
-            "Failed to execute {} hook for {}",
-            hook_type, module_name
-        ))?;
+    // Execute hook with or without sudo based on run_as_user
+    let status = if run_as_user {
+        // Run as current user (no sudo)
+        std::process::Command::new("bash")
+            .arg(hook_path.to_str().unwrap())
+            .stdin(std::process::Stdio::inherit())
+            .stdout(if json {
+                std::process::Stdio::null()
+            } else {
+                std::process::Stdio::inherit()
+            })
+            .stderr(if json {
+                std::process::Stdio::null()
+            } else {
+                std::process::Stdio::inherit()
+            })
+            .status()
+            .context(format!(
+                "Failed to execute {} hook for {}",
+                hook_type, module_name
+            ))?
+    } else {
+        // Run with sudo (default)
+        std::process::Command::new("sudo")
+            .args(&["bash", hook_path.to_str().unwrap()])
+            .stdin(std::process::Stdio::inherit())
+            .stdout(if json {
+                std::process::Stdio::null()
+            } else {
+                std::process::Stdio::inherit()
+            })
+            .stderr(if json {
+                std::process::Stdio::null()
+            } else {
+                std::process::Stdio::inherit()
+            })
+            .status()
+            .context(format!(
+                "Failed to execute {} hook for {}",
+                hook_type, module_name
+            ))?
+    };
 
     if !status.success() {
         return Err(anyhow!(
@@ -473,7 +497,15 @@ fn sync_modules_sequential(
                     if !json {
                         println!("  {} Running pre-install hook...", "→".blue());
                     }
-                    execute_module_hook(paths, &module, hook_script, module_name, true, json)?;
+                    execute_module_hook(
+                        paths,
+                        &module,
+                        hook_script,
+                        module_name,
+                        true,
+                        json,
+                        module.run_hooks_as_user(),
+                    )?;
                     mark_hook_executed(paths, &format!("pre_{}", module_name), &hook_path)?;
                     ran_pre_hook = true;
                 }
@@ -609,7 +641,15 @@ fn sync_modules_sequential(
                     if !json {
                         println!("  {} Running post-install hook...", "→".blue());
                     }
-                    execute_module_hook(paths, &module, hook_script, module_name, false, json)?;
+                    execute_module_hook(
+                        paths,
+                        &module,
+                        hook_script,
+                        module_name,
+                        false,
+                        json,
+                        module.run_hooks_as_user(),
+                    )?;
                     mark_hook_executed(paths, module_name, &hook_path)?;
                 }
             }
@@ -2353,6 +2393,7 @@ fn preview_services(paths: &ConfigPaths, config: &Config) -> Result<ServicesPrev
         &all_services.enabled,
         &all_services.disabled,
         &previous_state,
+        all_services.scope,
     )
     .context("Failed to preview services")
 }
@@ -2380,6 +2421,7 @@ fn sync_services(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()>
         &all_services.enabled,
         &all_services.disabled,
         &previous_state,
+        all_services.scope,
     )
     .context("Failed to sync services")?;
 

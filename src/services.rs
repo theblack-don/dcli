@@ -7,6 +7,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use crate::config::ServiceScope;
+
 /// Represents the state of a systemd service
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ServiceState {
@@ -132,11 +134,19 @@ pub struct ServiceManager;
 
 impl ServiceManager {
     /// Get the enabled/disabled state of a service
-    pub fn get_service_state(service: &str) -> Result<ServiceState> {
-        debug!("Checking enabled state for service: {}", service);
+    pub fn get_service_state(service: &str, scope: ServiceScope) -> Result<ServiceState> {
+        debug!(
+            "Checking enabled state for service: {} (scope: {:?})",
+            service, scope
+        );
 
-        let output = Command::new("systemctl")
-            .args(["is-enabled", service])
+        let mut cmd = Command::new("systemctl");
+        if let Some(flag) = scope.as_flag() {
+            cmd.arg(flag);
+        }
+        cmd.args(["is-enabled", service]);
+
+        let output = cmd
             .output()
             .context(format!("Failed to check if service {} is enabled", service))?;
 
@@ -157,11 +167,19 @@ impl ServiceManager {
     }
 
     /// Get the active/running state of a service
-    pub fn get_active_state(service: &str) -> Result<ServiceActiveState> {
-        debug!("Checking active state for service: {}", service);
+    pub fn get_active_state(service: &str, scope: ServiceScope) -> Result<ServiceActiveState> {
+        debug!(
+            "Checking active state for service: {} (scope: {:?})",
+            service, scope
+        );
 
-        let output = Command::new("systemctl")
-            .args(["is-active", service])
+        let mut cmd = Command::new("systemctl");
+        if let Some(flag) = scope.as_flag() {
+            cmd.arg(flag);
+        }
+        cmd.args(["is-active", service]);
+
+        let output = cmd
             .output()
             .context(format!("Failed to check if service {} is active", service))?;
 
@@ -179,17 +197,24 @@ impl ServiceManager {
     }
 
     /// Check if a service exists on the system
-    pub fn service_exists(service: &str) -> bool {
-        debug!("Checking if service exists: {}", service);
+    pub fn service_exists(service: &str, scope: ServiceScope) -> bool {
+        debug!(
+            "Checking if service exists: {} (scope: {:?})",
+            service, scope
+        );
 
-        let output = Command::new("systemctl")
-            .args([
-                "list-unit-files",
-                "--type=service",
-                "--no-pager",
-                "--no-legend",
-            ])
-            .output();
+        let mut cmd = Command::new("systemctl");
+        if let Some(flag) = scope.as_flag() {
+            cmd.arg(flag);
+        }
+        cmd.args([
+            "list-unit-files",
+            "--type=service",
+            "--no-pager",
+            "--no-legend",
+        ]);
+
+        let output = cmd.output();
 
         if let Ok(output) = output {
             let output_str = String::from_utf8_lossy(&output.stdout);
@@ -238,13 +263,18 @@ impl ServiceManager {
     }
 
     /// Enable a service (does not start it)
-    pub fn enable_service(service: &str) -> Result<()> {
+    pub fn enable_service(service: &str, scope: ServiceScope) -> Result<()> {
         Self::validate_service_name(service)?;
 
-        info!("Enabling service: {}", service);
+        info!("Enabling service: {} (scope: {:?})", service, scope);
 
-        let status = Command::new("systemctl")
-            .args(["enable", service])
+        let mut cmd = Command::new("systemctl");
+        if let Some(flag) = scope.as_flag() {
+            cmd.arg(flag);
+        }
+        cmd.args(["enable", service]);
+
+        let status = cmd
             .status()
             .context(format!("Failed to enable service {}", service))?;
 
@@ -256,13 +286,18 @@ impl ServiceManager {
     }
 
     /// Disable a service (does not stop it)
-    pub fn disable_service(service: &str) -> Result<()> {
+    pub fn disable_service(service: &str, scope: ServiceScope) -> Result<()> {
         Self::validate_service_name(service)?;
 
-        info!("Disabling service: {}", service);
+        info!("Disabling service: {} (scope: {:?})", service, scope);
 
-        let status = Command::new("systemctl")
-            .args(["disable", service])
+        let mut cmd = Command::new("systemctl");
+        if let Some(flag) = scope.as_flag() {
+            cmd.arg(flag);
+        }
+        cmd.args(["disable", service]);
+
+        let status = cmd
             .status()
             .context(format!("Failed to disable service {}", service))?;
 
@@ -274,13 +309,18 @@ impl ServiceManager {
     }
 
     /// Start a service
-    pub fn start_service(service: &str) -> Result<()> {
+    pub fn start_service(service: &str, scope: ServiceScope) -> Result<()> {
         Self::validate_service_name(service)?;
 
-        info!("Starting service: {}", service);
+        info!("Starting service: {} (scope: {:?})", service, scope);
 
-        let status = Command::new("systemctl")
-            .args(["start", service])
+        let mut cmd = Command::new("systemctl");
+        if let Some(flag) = scope.as_flag() {
+            cmd.arg(flag);
+        }
+        cmd.args(["start", service]);
+
+        let status = cmd
             .status()
             .context(format!("Failed to start service {}", service))?;
 
@@ -292,13 +332,18 @@ impl ServiceManager {
     }
 
     /// Stop a service
-    pub fn stop_service(service: &str) -> Result<()> {
+    pub fn stop_service(service: &str, scope: ServiceScope) -> Result<()> {
         Self::validate_service_name(service)?;
 
-        info!("Stopping service: {}", service);
+        info!("Stopping service: {} (scope: {:?})", service, scope);
 
-        let status = Command::new("systemctl")
-            .args(["stop", service])
+        let mut cmd = Command::new("systemctl");
+        if let Some(flag) = scope.as_flag() {
+            cmd.arg(flag);
+        }
+        cmd.args(["stop", service]);
+
+        let status = cmd
             .status()
             .context(format!("Failed to stop service {}", service))?;
 
@@ -345,6 +390,7 @@ impl ServiceManager {
         enabled_services: &[String],
         disabled_services: &[String],
         previous_state: &ServicesState,
+        scope: ServiceScope,
     ) -> Result<ServicesPreview> {
         let mut preview = ServicesPreview::default();
 
@@ -370,12 +416,12 @@ impl ServiceManager {
             }
 
             // Check if service exists
-            if !Self::service_exists(service) {
+            if !Self::service_exists(service, scope) {
                 continue;
             }
 
             // Get current state
-            let current_state = match Self::get_service_state(service) {
+            let current_state = match Self::get_service_state(service, scope) {
                 Ok(state) => state,
                 Err(_) => continue,
             };
@@ -385,7 +431,7 @@ impl ServiceManager {
                 preview.services_to_enable.push(service.clone());
 
                 // Would also start if not active
-                let active_state = match Self::get_active_state(service) {
+                let active_state = match Self::get_active_state(service, scope) {
                     Ok(state) => state,
                     Err(_) => continue,
                 };
@@ -409,18 +455,18 @@ impl ServiceManager {
             }
 
             // Check if service exists
-            if !Self::service_exists(service) {
+            if !Self::service_exists(service, scope) {
                 continue;
             }
 
             // Get current state
-            let current_state = match Self::get_service_state(service) {
+            let current_state = match Self::get_service_state(service, scope) {
                 Ok(state) => state,
                 Err(_) => continue,
             };
 
             // Get active state
-            let active_state = match Self::get_active_state(service) {
+            let active_state = match Self::get_active_state(service, scope) {
                 Ok(state) => state,
                 Err(_) => continue,
             };
@@ -445,6 +491,7 @@ impl ServiceManager {
         enabled_services: &[String],
         disabled_services: &[String],
         previous_state: &ServicesState,
+        scope: ServiceScope,
     ) -> Result<ServicesSyncReport> {
         let mut report = ServicesSyncReport::new();
 
@@ -459,7 +506,11 @@ impl ServiceManager {
             return Ok(report);
         }
 
-        println!("{}", "Syncing services...".bold());
+        let scope_str = match scope {
+            ServiceScope::System => "system",
+            ServiceScope::User => "user",
+        };
+        println!("{} (scope: {})", "Syncing services...".bold(), scope_str);
 
         // Validate all service names first
         for service in enabled_services.iter().chain(disabled_services.iter()) {
@@ -491,8 +542,11 @@ impl ServiceManager {
             }
 
             // Check if service exists
-            if !Self::service_exists(service) {
-                warn!("Service {} does not exist on system, skipping", service);
+            if !Self::service_exists(service, scope) {
+                warn!(
+                    "Service {} does not exist on system (scope: {}), skipping",
+                    service, scope_str
+                );
                 report.errors.push(ServiceError {
                     service_name: service.clone(),
                 });
@@ -500,7 +554,7 @@ impl ServiceManager {
             }
 
             // Get current state
-            let current_state = match Self::get_service_state(service) {
+            let current_state = match Self::get_service_state(service, scope) {
                 Ok(state) => state,
                 Err(_e) => {
                     report.errors.push(ServiceError {
@@ -515,7 +569,7 @@ impl ServiceManager {
 
             // Enable if not already enabled
             if !current_state.is_enabled() {
-                match Self::enable_service(service) {
+                match Self::enable_service(service, scope) {
                     Ok(_) => {
                         println!(
                             "  {} {}",
@@ -543,7 +597,7 @@ impl ServiceManager {
             // Only start if we just enabled it (not already running)
             // This prevents trying to start already-running services on every sync
             if just_enabled {
-                let active_state = match Self::get_active_state(service) {
+                let active_state = match Self::get_active_state(service, scope) {
                     Ok(state) => state,
                     Err(_e) => {
                         report.errors.push(ServiceError {
@@ -554,7 +608,7 @@ impl ServiceManager {
                 };
 
                 if active_state != ServiceActiveState::Active {
-                    match Self::start_service(service) {
+                    match Self::start_service(service, scope) {
                         Ok(_) => {
                             println!(
                                 "  {} {}",
@@ -587,8 +641,11 @@ impl ServiceManager {
             }
 
             // Check if service exists
-            if !Self::service_exists(service) {
-                warn!("Service {} does not exist on system, skipping", service);
+            if !Self::service_exists(service, scope) {
+                warn!(
+                    "Service {} does not exist on system (scope: {}), skipping",
+                    service, scope_str
+                );
                 report.errors.push(ServiceError {
                     service_name: service.clone(),
                 });
@@ -596,7 +653,7 @@ impl ServiceManager {
             }
 
             // Get current state
-            let current_state = match Self::get_service_state(service) {
+            let current_state = match Self::get_service_state(service, scope) {
                 Ok(state) => state,
                 Err(_e) => {
                     report.errors.push(ServiceError {
@@ -607,7 +664,7 @@ impl ServiceManager {
             };
 
             // Stop if currently active
-            let active_state = match Self::get_active_state(service) {
+            let active_state = match Self::get_active_state(service, scope) {
                 Ok(state) => state,
                 Err(_e) => {
                     report.errors.push(ServiceError {
@@ -618,7 +675,7 @@ impl ServiceManager {
             };
 
             if active_state == ServiceActiveState::Active {
-                match Self::stop_service(service) {
+                match Self::stop_service(service, scope) {
                     Ok(_) => {
                         println!(
                             "  {} {}",
@@ -644,7 +701,7 @@ impl ServiceManager {
 
             // Disable if currently enabled
             if current_state.is_enabled() {
-                match Self::disable_service(service) {
+                match Self::disable_service(service, scope) {
                     Ok(_) => {
                         println!(
                             "  {} {}",

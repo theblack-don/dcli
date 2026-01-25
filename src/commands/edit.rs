@@ -30,7 +30,8 @@ fn discover_yaml_files(paths: &ConfigPaths) -> Result<Vec<PathBuf>> {
                     || name_str == ".git"
                     || name_str == "scripts"
                     || name_str == "wallpapers" // User assets, not config
-                    || name_str == "dotfiles" // User dotfiles, not dcli config
+                    || name_str == "dotfiles"
+                // User dotfiles, not dcli config
                 {
                     return false;
                 }
