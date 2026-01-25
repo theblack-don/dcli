@@ -251,7 +251,7 @@ fn install_module_packages(
 
         for pkg in flatpak_pkgs {
             let status = std::process::Command::new("flatpak")
-                .args(&["install", "-y", scope_flag, &pkg.name])
+                .args(&["install", "-y", scope_flag, "flathub", &pkg.name])
                 .stdin(std::process::Stdio::inherit())
                 .stdout(std::process::Stdio::inherit())
                 .stderr(std::process::Stdio::inherit())
@@ -349,7 +349,7 @@ fn install_module_packages_strict_order(
 
         let start = std::time::Instant::now();
         let result = std::process::Command::new("flatpak")
-            .args(&["install", "-y", scope_flag, &pkg.name])
+            .args(&["install", "-y", scope_flag, "flathub", &pkg.name])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
