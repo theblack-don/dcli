@@ -12,7 +12,7 @@
 
 Built with Rust for performance and reliability.
 
-> **⚠️ ALPHA SOFTWARE** - Use at your own risk. Always maintain backups before major operations.
+> **⚠️ BETA SOFTWARE** - Use at your own risk. Always maintain backups before major operations.
 
 ---
 
