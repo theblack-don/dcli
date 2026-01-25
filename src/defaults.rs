@@ -115,26 +115,32 @@ impl DefaultsManager {
         }
     }
 
-    /// Check if desktop file exists in system or user applications directory
+    /// Get all directories where desktop files might be located
+    pub fn get_desktop_file_directories() -> Vec<PathBuf> {
+        let mut dirs = vec![
+            PathBuf::from("/usr/share/applications"),
+            PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+        ];
+
+        if let Ok(home) = std::env::var("HOME") {
+            let home = PathBuf::from(home);
+            dirs.push(home.join(".local/share/applications"));
+            dirs.push(home.join(".local/share/flatpak/exports/share/applications"));
+        }
+
+        dirs
+    }
+
+    /// Check if desktop file exists in system, user, or flatpak applications directories
     pub fn desktop_file_exists(desktop_file: &str) -> bool {
         let desktop_file = Self::resolve_desktop_file(desktop_file);
 
         debug!("Checking if desktop file exists: {}", desktop_file);
 
-        // System location
-        let system_path = PathBuf::from("/usr/share/applications").join(&desktop_file);
-        if system_path.exists() {
-            debug!("Found in /usr/share/applications");
-            return true;
-        }
-
-        // User location
-        if let Ok(home) = std::env::var("HOME") {
-            let user_path = PathBuf::from(home)
-                .join(".local/share/applications")
-                .join(&desktop_file);
-            if user_path.exists() {
-                debug!("Found in ~/.local/share/applications");
+        for dir in Self::get_desktop_file_directories() {
+            let path = dir.join(&desktop_file);
+            if path.exists() {
+                debug!("Found in {}", dir.display());
                 return true;
             }
         }
@@ -315,8 +321,15 @@ impl DefaultsManager {
                             error.desktop_file
                         );
                         eprintln!("    Searched in:");
-                        eprintln!("      - /usr/share/applications/");
-                        eprintln!("      - ~/.local/share/applications/");
+                        for dir in Self::get_desktop_file_directories() {
+                            // Display with ~ for home directory for readability
+                            let display_path = if let Ok(home) = std::env::var("HOME") {
+                                dir.to_string_lossy().replace(&home, "~")
+                            } else {
+                                dir.to_string_lossy().to_string()
+                            };
+                            eprintln!("      - {}/", display_path);
+                        }
                     }
                     DefaultErrorType::InvalidDesktopFileName => {
                         eprintln!(
