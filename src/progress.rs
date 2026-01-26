@@ -65,16 +65,15 @@ impl DetailedProgress {
         self.package_start = Instant::now();
         self.current_package = package_name.to_string();
 
-        // Print the package being installed
-        print!(
-            "\r [{}/{}] Installing {}... 0s",
+        // Print the package being installed on its own line
+        println!(
+            " [{}/{}] Installing {}...",
             self.completed + 1,
             self.total_packages,
             package_name.cyan()
         );
-        let _ = io::stdout().flush();
 
-        // Start the timer update thread
+        // Start the timer update thread (but don't update the display since we're on separate lines)
         self.start_timer();
     }
 
@@ -92,14 +91,8 @@ impl DetailedProgress {
 
                 if timer_active.load(Ordering::SeqCst) {
                     let elapsed = start_time.elapsed().as_secs();
-                    print!(
-                        "\r [{}/{}] Installing {}... {}s",
-                        completed + 1,
-                        total_packages,
-                        package_name.cyan(),
-                        elapsed
-                    );
-                    let _ = io::stdout().flush();
+                    // Don't update the display since we want to keep the sudo prompt clean
+                    // Just track time silently
                 }
             }
         });
@@ -123,11 +116,10 @@ impl DetailedProgress {
         let elapsed = self.package_start.elapsed().as_secs();
         self.completed += 1;
 
-        // Clear the entire line first, then print the final status
-        // \r moves to start, \x1B[K clears from cursor to end of line
+        // Print the final status on a new line
         if success {
             println!(
-                "\r\x1B[K [{}/{}] {} {} ({}s)",
+                " [{}/{}] {} {} ({}s)",
                 self.completed,
                 self.total_packages,
                 "✓".green(),
@@ -136,7 +128,7 @@ impl DetailedProgress {
             );
         } else {
             println!(
-                "\r\x1B[K [{}/{}] {} {} ({}s)",
+                " [{}/{}] {} {} ({}s)",
                 self.completed,
                 self.total_packages,
                 "✗".red(),
