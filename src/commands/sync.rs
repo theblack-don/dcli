@@ -1397,8 +1397,13 @@ fn execute_sync(
             );
         }
 
+        let scope_flag = match config.flatpak_scope {
+            FlatpakScope::User => "--user",
+            FlatpakScope::System => "--system",
+        };
+
         for pkg in flatpak_to_install {
-            execute_command("flatpak", &["install", "-y", pkg], json, false)?;
+            execute_command("flatpak", &["install", "-y", scope_flag, pkg], json, false)?;
         }
 
         if !json {
@@ -1430,8 +1435,18 @@ fn execute_sync(
             println!("{}", "Removing flatpaks...".blue());
         }
 
+        let scope_flag = match config.flatpak_scope {
+            FlatpakScope::User => "--user",
+            FlatpakScope::System => "--system",
+        };
+
         for pkg in flatpak_to_remove {
-            execute_command("flatpak", &["uninstall", "-y", pkg], json, false)?;
+            execute_command(
+                "flatpak",
+                &["uninstall", "-y", scope_flag, pkg],
+                json,
+                false,
+            )?;
         }
 
         if !json {
