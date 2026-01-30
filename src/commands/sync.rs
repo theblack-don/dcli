@@ -141,7 +141,7 @@ fn execute_module_hook(
     module_name: &str,
     is_pre_install: bool,
     json: bool,
-    run_as_user: bool,
+    run_as_user: Option<String>,
 ) -> Result<()> {
     // Resolve hook path
     let hook_path = if std::path::Path::new(hook_script).is_absolute() {
@@ -162,47 +162,50 @@ fn execute_module_hook(
         "post-install"
     };
 
-    // Execute hook with or without sudo based on run_as_user
-    let status = if run_as_user {
-        // Run as current user (no sudo)
-        std::process::Command::new("bash")
-            .arg(hook_path.to_str().unwrap())
-            .stdin(std::process::Stdio::inherit())
-            .stdout(if json {
-                std::process::Stdio::null()
-            } else {
-                std::process::Stdio::inherit()
-            })
-            .stderr(if json {
-                std::process::Stdio::null()
-            } else {
-                std::process::Stdio::inherit()
-            })
-            .status()
-            .context(format!(
-                "Failed to execute {} hook for {}",
-                hook_type, module_name
-            ))?
-    } else {
-        // Run with sudo (default)
-        std::process::Command::new("sudo")
-            .args(&["bash", hook_path.to_str().unwrap()])
-            .stdin(std::process::Stdio::inherit())
-            .stdout(if json {
-                std::process::Stdio::null()
-            } else {
-                std::process::Stdio::inherit()
-            })
-            .stderr(if json {
-                std::process::Stdio::null()
-            } else {
-                std::process::Stdio::inherit()
-            })
-            .status()
-            .context(format!(
-                "Failed to execute {} hook for {}",
-                hook_type, module_name
-            ))?
+    // Execute hook based on run_as_user configuration
+    let status = match run_as_user {
+        Some(username) => {
+            // Run as specified user using sudo -u
+            std::process::Command::new("sudo")
+                .args(&["-u", &username, "bash", hook_path.to_str().unwrap()])
+                .stdin(std::process::Stdio::inherit())
+                .stdout(if json {
+                    std::process::Stdio::null()
+                } else {
+                    std::process::Stdio::inherit()
+                })
+                .stderr(if json {
+                    std::process::Stdio::null()
+                } else {
+                    std::process::Stdio::inherit()
+                })
+                .status()
+                .context(format!(
+                    "Failed to execute {} hook for {}",
+                    hook_type, module_name
+                ))?
+        }
+        None => {
+            // Run with sudo as root (default)
+            std::process::Command::new("sudo")
+                .args(&["bash", hook_path.to_str().unwrap()])
+                .stdin(std::process::Stdio::inherit())
+                .stdout(if json {
+                    std::process::Stdio::null()
+                } else {
+                    std::process::Stdio::inherit()
+                })
+                .stderr(if json {
+                    std::process::Stdio::null()
+                } else {
+                    std::process::Stdio::inherit()
+                })
+                .status()
+                .context(format!(
+                    "Failed to execute {} hook for {}",
+                    hook_type, module_name
+                ))?
+        }
     };
 
     if !status.success() {

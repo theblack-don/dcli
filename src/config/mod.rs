@@ -193,6 +193,65 @@ impl FlatpakScope {
     }
 }
 
+/// Hook execution user configuration
+/// Can be specified as a boolean (backward compat) or username string
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum RunHooksAsUser {
+    /// Legacy boolean format: true = current user, false = root (with sudo)
+    Bool(bool),
+    /// New format: specific username to run as
+    Username(String),
+}
+
+impl Default for RunHooksAsUser {
+    fn default() -> Self {
+        RunHooksAsUser::Bool(false)
+    }
+}
+
+impl RunHooksAsUser {
+    /// Get the username to run as, if any
+    /// Returns None for root/sudo execution (false or empty string)
+    /// Returns Some(username) for user execution
+    pub fn username(&self) -> Option<String> {
+        match self {
+            RunHooksAsUser::Bool(false) => None,
+            RunHooksAsUser::Bool(true) => {
+                // Get current username
+                std::env::var("USER").ok()
+            }
+            RunHooksAsUser::Username(s) if s.is_empty() => None,
+            RunHooksAsUser::Username(s) => Some(s.clone()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RunHooksAsUser {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error;
+
+        let value = serde_yaml::Value::deserialize(deserializer)?;
+
+        // Try boolean first
+        if let Some(b) = value.as_bool() {
+            return Ok(RunHooksAsUser::Bool(b));
+        }
+
+        // Try string
+        if let Some(s) = value.as_str() {
+            return Ok(RunHooksAsUser::Username(s.to_string()));
+        }
+
+        Err(D::Error::custom(
+            "run_hooks_as_user must be a boolean or a username string",
+        ))
+    }
+}
+
 /// Configuration backup settings
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigBackupsSettings {
@@ -580,9 +639,10 @@ pub struct PackageList {
     #[serde(default)]
     pub post_hook_behavior: Option<String>,
 
-    /// Run hooks as current user instead of with sudo (default: false)
+    /// Run hooks as specified user instead of with sudo (default: false)
+    /// Can be: false (default, use sudo), true (current user), or "username"
     #[serde(default)]
-    pub run_hooks_as_user: bool,
+    pub run_hooks_as_user: RunHooksAsUser,
 }
 
 /// Module structure - can be legacy (single file), directory-based, or Lua
@@ -737,12 +797,12 @@ impl ModuleStructure {
         }
     }
 
-    /// Check if hooks should run as user (without sudo)
-    pub fn run_hooks_as_user(&self) -> bool {
+    /// Get the username to run hooks as (None = use sudo/root)
+    pub fn run_hooks_as_user(&self) -> Option<String> {
         match self {
-            ModuleStructure::Legacy { content, .. } => content.run_hooks_as_user,
-            ModuleStructure::Directory(dir) => dir.manifest.run_hooks_as_user,
-            ModuleStructure::Lua(lua) => lua.run_hooks_as_user,
+            ModuleStructure::Legacy { content, .. } => content.run_hooks_as_user.username(),
+            ModuleStructure::Directory(dir) => dir.manifest.run_hooks_as_user.username(),
+            ModuleStructure::Lua(lua) => lua.run_hooks_as_user.username(),
         }
     }
 
@@ -846,9 +906,10 @@ pub struct ModuleManifest {
     #[serde(default)]
     pub post_hook_behavior: Option<String>,
 
-    /// Run hooks as current user instead of with sudo (default: false)
+    /// Run hooks as specified user instead of with sudo (default: false)
+    /// Can be: false (default, use sudo), true (current user), or "username"
     #[serde(default)]
-    pub run_hooks_as_user: bool,
+    pub run_hooks_as_user: RunHooksAsUser,
 
     /// Explicit list of package files to load (empty = auto-discover)
     #[serde(default)]
@@ -1515,7 +1576,7 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
                 hook_behavior: "ask".to_string(),
                 pre_hook_behavior: None,
                 post_hook_behavior: None,
-                run_hooks_as_user: false,
+                run_hooks_as_user: RunHooksAsUser::Bool(false),
                 author: None,
                 version: None,
                 category: None,
@@ -1560,7 +1621,7 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
                 hook_behavior: "ask".to_string(),
                 pre_hook_behavior: None,
                 post_hook_behavior: None,
-                run_hooks_as_user: false,
+                run_hooks_as_user: RunHooksAsUser::Bool(false),
             });
         }
 

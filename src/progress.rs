@@ -1,7 +1,8 @@
 use colored::*;
 use indicatif::ProgressBar;
 use indicatif::ProgressStyle;
-use std::io::{self, Write};
+// Note: io and Write were imported but are unused - keeping commented for reference
+// use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -80,9 +81,9 @@ impl DetailedProgress {
     fn start_timer(&mut self) {
         self.timer_active.store(true, Ordering::SeqCst);
         let timer_active = Arc::clone(&self.timer_active);
-        let package_name = self.current_package.clone();
-        let completed = self.completed;
-        let total_packages = self.total_packages;
+        let _package_name = self.current_package.clone();
+        let _completed = self.completed;
+        let _total_packages = self.total_packages;
         let start_time = Instant::now();
 
         let handle = std::thread::spawn(move || {
@@ -90,7 +91,7 @@ impl DetailedProgress {
                 std::thread::sleep(std::time::Duration::from_millis(500));
 
                 if timer_active.load(Ordering::SeqCst) {
-                    let elapsed = start_time.elapsed().as_secs();
+                    let _elapsed = start_time.elapsed().as_secs();
                     // Don't update the display since we want to keep the sudo prompt clean
                     // Just track time silently
                 }

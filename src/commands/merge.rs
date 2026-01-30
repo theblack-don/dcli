@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::io::{self, Write};
 use std::process::Command;
 
-use crate::config::{load_config, Config, ConfigPaths};
+use crate::config::{load_config, Config, ConfigPaths, RunHooksAsUser};
 use crate::defaults::DefaultsManager;
 use crate::package::PackageManager;
 use crate::services::ServiceManager;
@@ -232,7 +232,7 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             hook_behavior: "ask".to_string(),
             pre_hook_behavior: None,
             post_hook_behavior: None,
-            run_hooks_as_user: false,
+            run_hooks_as_user: RunHooksAsUser::Bool(false),
         }
     };
 

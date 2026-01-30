@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crate::config::{
     declared_packages_paths, load_config, load_package_list_any, write_package_list_any,
-    ConfigPaths, PackageList,
+    ConfigPaths, PackageList, RunHooksAsUser,
 };
 use crate::package::PackageManager;
 
@@ -73,7 +73,7 @@ fn add_package_to_host_config(package: &str, paths: &ConfigPaths) -> Result<()> 
             hook_behavior: "ask".to_string(),
             pre_hook_behavior: None,
             post_hook_behavior: None,
-            run_hooks_as_user: false,
+            run_hooks_as_user: RunHooksAsUser::Bool(false),
         }
     };
 

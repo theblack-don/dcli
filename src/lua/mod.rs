@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{
     Config, ConfigBackupsSettings, DefaultAppsConfig, DefaultsScope, DotfileEntry, FlatpakScope,
-    ModuleManifest, ModuleProcessing, PackageEntry, PackageType, ServicesConfig,
+    ModuleManifest, ModuleProcessing, PackageEntry, PackageType, RunHooksAsUser, ServicesConfig,
     SystemBackupsSettings, UpdateHooksConfig,
 };
 
@@ -130,8 +130,9 @@ pub struct LuaModule {
     /// Post-hook behavior override
     pub post_hook_behavior: Option<String>,
 
-    /// Run hooks as user (without sudo)
-    pub run_hooks_as_user: bool,
+    /// Run hooks as specified user (without sudo)
+    /// Can be: false (default, use sudo), true (current user), or "username"
+    pub run_hooks_as_user: RunHooksAsUser,
 
     /// Optional metadata from Lua
     #[allow(dead_code)]
@@ -804,10 +805,10 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
         .get("post_hook_behavior")
         .map_err(|e| anyhow!("Lua error: {}", e))
         .ok();
-    let run_hooks_as_user: bool = table
-        .get("run_hooks_as_user")
-        .map_err(|e| anyhow!("Lua error: {}", e))
-        .unwrap_or(false);
+    let run_hooks_as_user: RunHooksAsUser = table
+        .get::<bool>("run_hooks_as_user")
+        .map(|b| RunHooksAsUser::Bool(b))
+        .unwrap_or_else(|_| RunHooksAsUser::Bool(false));
 
     // Extract metadata (optional)
     let metadata: Option<serde_json::Value> = table
@@ -1083,7 +1084,10 @@ fn extract_manifest_config(table: &Table) -> Result<ModuleManifest> {
         .unwrap_or_else(|_| "ask".to_string());
     let pre_hook_behavior: Option<String> = table.get("pre_hook_behavior").ok();
     let post_hook_behavior: Option<String> = table.get("post_hook_behavior").ok();
-    let run_hooks_as_user: bool = table.get("run_hooks_as_user").unwrap_or(false);
+    let run_hooks_as_user: RunHooksAsUser = table
+        .get::<bool>("run_hooks_as_user")
+        .map(|b| RunHooksAsUser::Bool(b))
+        .unwrap_or_else(|_| RunHooksAsUser::Bool(false));
 
     // Extract package_files (optional - empty means auto-discover)
     let package_files: Vec<String> = table.get("package_files").unwrap_or_default();

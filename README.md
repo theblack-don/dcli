@@ -630,8 +630,9 @@ post_hook_behavior: "ask"      # Prompts user each time
 # Legacy format (still supported)
 hook_behavior: "once"          # Applied to both if new fields not set
 
-# Run hooks as current user (without sudo) - useful for user-level tools
-run_hooks_as_user: true        # Default: false (runs with sudo)
+# Run hooks as user (without sudo) - useful for user-level tools
+# Can be: false (default, uses sudo), true (current user), or "username"
+run_hooks_as_user: "myuser"     # Default: false (runs with sudo as root)
 ```
 
 | Behavior | Description |
@@ -642,13 +643,19 @@ run_hooks_as_user: true        # Default: false (runs with sudo)
 | `skip` | Never run this hook |
 
 **User-Level Hooks:**
-Some tools (like Go programs, user-level package managers) should not run as root. Set `run_hooks_as_user: true` to run hooks as the current user without sudo:
+Some tools (like Go programs, user-level package managers) should not run as root. Set `run_hooks_as_user` to run hooks without sudo:
 
 ```yaml
 # Module that installs user-level tools
 post_install_hook: "scripts/setup-go-tools.sh"
-run_hooks_as_user: true  # Won't run with sudo
+run_hooks_as_user: true  # Run as current user without sudo
+
+# Or specify a particular user:
+post_install_hook: "scripts/setup-go-tools.sh"
+run_hooks_as_user: "myusername"  # Run as specific user using sudo -u
 ```
+
+**Note:** Backward compatible with the old boolean format (`true`/`false`).
 
 **Update Hooks** - Run scripts before/after system updates:
 
