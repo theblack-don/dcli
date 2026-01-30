@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::io::{self, Write};
 use std::process::Command;
 
-use crate::config::{load_config, Config, ConfigPaths, RunHooksAsUser};
+use crate::config::{load_config, Config, ConfigPaths, ModuleManifest, RunHooksAsUser};
 use crate::defaults::DefaultsManager;
 use crate::package::PackageManager;
 use crate::services::ServiceManager;
@@ -204,7 +204,6 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     } else {
         println!("  • Add {} flatpaks", unmanaged_flatpaks.len());
     }
-    println!("  • File is auto-loaded during sync");
     println!();
     print!("Proceed? [y/N] ");
     io::stdout().flush()?;
@@ -279,6 +278,34 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     // Save updated packages.yaml in the module directory
     let yaml = serde_yaml::to_string(&system_list).context("Failed to serialize packages.yaml")?;
     std::fs::write(&system_packages_file, yaml).context("Failed to write packages.yaml")?;
+
+    // Create module.yaml manifest to make this a valid directory-based module
+    let manifest = ModuleManifest {
+        description: format!(
+            "System packages for {} (auto-synced by dcli merge)",
+            config.host
+        ),
+        conflicts: Vec::new(),
+        pre_install_hook: None,
+        post_install_hook: None,
+        hook_behavior: "ask".to_string(),
+        pre_hook_behavior: None,
+        post_hook_behavior: None,
+        run_hooks_as_user: RunHooksAsUser::Bool(false),
+        package_files: vec!["packages.yaml".to_string()],
+        dotfiles_sync: None,
+        dotfiles: Vec::new(),
+        author: None,
+        version: None,
+        category: None,
+        tags: Vec::new(),
+        license: None,
+        upstream_url: None,
+    };
+    let manifest_yaml =
+        serde_yaml::to_string(&manifest).context("Failed to serialize module.yaml")?;
+    let manifest_path = module_dir.join("module.yaml");
+    std::fs::write(&manifest_path, manifest_yaml).context("Failed to write module.yaml")?;
 
     println!();
     if !unmanaged_packages.is_empty() && !unmanaged_flatpaks.is_empty() {
