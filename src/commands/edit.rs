@@ -7,9 +7,9 @@ use walkdir::WalkDir;
 
 use crate::config::{load_config, resolve_editor, ConfigPaths};
 
-/// Discover all YAML files in arch-config directory
-fn discover_yaml_files(paths: &ConfigPaths) -> Result<Vec<PathBuf>> {
-    let mut yaml_files = Vec::new();
+/// Discover all config files (YAML or Lua) in arch-config directory
+fn discover_config_files(paths: &ConfigPaths) -> Result<Vec<PathBuf>> {
+    let mut config_files = Vec::new();
 
     // Walk the config directory recursively
     for entry in WalkDir::new(&paths.config_dir)
@@ -43,25 +43,28 @@ fn discover_yaml_files(paths: &ConfigPaths) -> Result<Vec<PathBuf>> {
         let entry = entry?;
         let path = entry.path();
 
-        // Only include YAML files
+        // Only include YAML or Lua files
         if path.is_file()
             && path
                 .extension()
-                .map(|s| s == "yaml" || s == "yml")
+                .map(|s| s == "yaml" || s == "yml" || s == "lua")
                 .unwrap_or(false)
         {
-            yaml_files.push(path.to_path_buf());
+            config_files.push(path.to_path_buf());
         }
     }
 
     // Sort for consistent ordering
-    yaml_files.sort();
+    config_files.sort();
 
-    if yaml_files.is_empty() {
-        anyhow::bail!("No YAML files found in {}", paths.config_dir.display());
+    if config_files.is_empty() {
+        anyhow::bail!(
+            "No config files (YAML or Lua) found in {}",
+            paths.config_dir.display()
+        );
     }
 
-    Ok(yaml_files)
+    Ok(config_files)
 }
 
 /// Convert absolute path to relative path from config_dir for display
@@ -74,7 +77,7 @@ fn make_relative_display_path(path: &PathBuf, config_dir: &PathBuf) -> String {
 }
 
 /// Run interactive file selector with fzf
-fn select_file_with_fzf(yaml_files: &[PathBuf], config_dir: &PathBuf) -> Result<PathBuf> {
+fn select_file_with_fzf(config_files: &[PathBuf], config_dir: &PathBuf) -> Result<PathBuf> {
     // Check if fzf is installed
     if which::which("fzf").is_err() {
         anyhow::bail!("fzf is not installed. Please install fzf to use the edit command.");
@@ -114,7 +117,7 @@ fn select_file_with_fzf(yaml_files: &[PathBuf], config_dir: &PathBuf) -> Result<
     // Write file list to fzf (relative paths for cleaner display)
     {
         let stdin = fzf.stdin.as_mut().context("Failed to open fzf stdin")?;
-        for file in yaml_files {
+        for file in config_files {
             let display_path = make_relative_display_path(file, config_dir);
             writeln!(stdin, "{}", display_path)?;
         }
@@ -197,17 +200,17 @@ pub fn run(paths: &ConfigPaths) -> Result<()> {
     let config = load_config(paths)?;
     let editor = resolve_editor(&config)?;
 
-    // Discover YAML files
-    let yaml_files = discover_yaml_files(paths)?;
+    // Discover config files
+    let config_files = discover_config_files(paths)?;
 
     println!("{}", "=== Edit Configuration Files ===".blue().bold());
     println!();
-    println!("Found {} YAML files", yaml_files.len());
+    println!("Found {} config files", config_files.len());
     println!("Editor: {}", editor.cyan());
     println!();
 
     // Select file interactively
-    let selected_file = select_file_with_fzf(&yaml_files, &paths.config_dir)?;
+    let selected_file = select_file_with_fzf(&config_files, &paths.config_dir)?;
 
     // Open in editor
     open_in_editor(&selected_file, &editor)?;

@@ -134,6 +134,7 @@ pub struct LuaModule {
     pub post_disable_hook: Option<String>,
 
     /// Post-disable hook behavior override
+    #[allow(dead_code)]
     pub post_disable_behavior: Option<String>,
 
     /// Run hooks as specified user (without sudo)

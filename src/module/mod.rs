@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use walkdir::WalkDir;
 
-use crate::config::ConfigPaths;
+use crate::config::{load_module, ConfigPaths};
 
 /// Module manager for handling module operations
 pub struct ModuleManager {
@@ -323,15 +323,28 @@ impl ModuleManager {
         module_name: &str,
         enabled_modules: &[String],
     ) -> Result<Vec<String>> {
-        let module_file = self.paths.module_file(module_name);
-        if !module_file.exists() {
-            return Ok(Vec::new());
-        }
+        // Resolve module path for any format (yaml, lua, or directory)
+        let modules_dir = self.paths.modules_dir();
+        let module_file = modules_dir.join(format!("{}.yaml", module_name));
+        let module_lua = modules_dir.join(format!("{}.lua", module_name));
+        let module_dir = modules_dir.join(module_name);
 
-        let module_list = crate::config::load_package_list(&module_file)?;
+        let module_path = if module_dir.exists()
+            && (module_dir.join("module.yaml").exists() || module_dir.join("module.lua").exists())
+        {
+            module_dir
+        } else if module_file.exists() {
+            module_file
+        } else if module_lua.exists() {
+            module_lua
+        } else {
+            return Ok(Vec::new());
+        };
+
+        let loaded_module = load_module(&module_path)?;
         let mut conflicts = Vec::new();
 
-        for conflict in &module_list.conflicts {
+        for conflict in loaded_module.conflicts() {
             if enabled_modules.contains(conflict) {
                 conflicts.push(conflict.clone());
             }

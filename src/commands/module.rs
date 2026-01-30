@@ -453,13 +453,15 @@ pub fn enable_interactive(paths: &ConfigPaths) -> Result<()> {
         return Ok(());
     }
 
-    // Build preview command that shows the YAML file contents
+    // Build preview command that shows the module manifest (YAML or Lua)
     let modules_dir = paths.modules_dir();
     let preview_cmd = format!(
-        r#"[ -f '{}/{{1}}.yaml' ] && cat '{}/{{1}}.yaml' || cat '{}/{{1}}/module.yaml' 2>/dev/null || echo 'Module file not found'"#,
-        modules_dir.display(),
-        modules_dir.display(),
-        modules_dir.display()
+        r#"[ -f '{dir}/{{1}}.yaml' ] && cat '{dir}/{{1}}.yaml' || \
+[ -f '{dir}/{{1}}.lua' ] && cat '{dir}/{{1}}.lua' || \
+[ -f '{dir}/{{1}}/module.yaml' ] && cat '{dir}/{{1}}/module.yaml' || \
+[ -f '{dir}/{{1}}/module.lua' ] && cat '{dir}/{{1}}/module.lua' || \
+echo 'Module file not found'"#,
+        dir = modules_dir.display(),
     );
 
     // Run fzf
@@ -583,13 +585,15 @@ pub fn disable_interactive(paths: &ConfigPaths) -> Result<()> {
         return Ok(());
     }
 
-    // Build preview command that shows the YAML file contents
+    // Build preview command that shows the module manifest (YAML or Lua)
     let modules_dir = paths.modules_dir();
     let preview_cmd = format!(
-        r#"[ -f '{}/{{1}}.yaml' ] && cat '{}/{{1}}.yaml' || cat '{}/{{1}}/module.yaml' 2>/dev/null || echo 'Module file not found'"#,
-        modules_dir.display(),
-        modules_dir.display(),
-        modules_dir.display()
+        r#"[ -f '{dir}/{{1}}.yaml' ] && cat '{dir}/{{1}}.yaml' || \
+[ -f '{dir}/{{1}}.lua' ] && cat '{dir}/{{1}}.lua' || \
+[ -f '{dir}/{{1}}/module.yaml' ] && cat '{dir}/{{1}}/module.yaml' || \
+[ -f '{dir}/{{1}}/module.lua' ] && cat '{dir}/{{1}}/module.lua' || \
+echo 'Module file not found'"#,
+        dir = modules_dir.display(),
     );
 
     // Run fzf
@@ -721,16 +725,19 @@ fn save_config(paths: &ConfigPaths, config: &crate::config::Config) -> Result<()
 
     // Check if target is a Lua file - we cannot auto-modify Lua configs
     if is_lua_config(&save_path) {
-        anyhow::bail!(
-            "Cannot automatically save config changes to Lua file: {}\n\n\
-             Lua configs contain code and cannot be auto-modified.\n\
-             Please edit the file manually to update enabled_modules.\n\n\
-             Alternatively, rename to .yaml to use automatic management:\n\
-             mv {} {}",
-            save_path.display(),
-            save_path.display(),
-            save_path.with_extension("yaml").display()
+        println!(
+            "{}",
+            format!(
+                "⚠️  Warning: Cannot automatically save changes to Lua file: {}\n\
+                 Lua configs contain code and cannot be auto-modified.\n\
+                 The module has been enabled/disabled in memory only.\n\
+                 Please edit the file manually to persist this change.",
+                save_path.display()
+            )
+            .yellow()
         );
+        // Return Ok to allow the operation to continue, even though we can't persist
+        return Ok(());
     }
 
     let yaml = serde_yaml::to_string(config).context("Failed to serialize config")?;

@@ -712,6 +712,7 @@ impl ModuleStructure {
     }
 
     /// Get post-disable hook behavior (with fallback to hook_behavior)
+    #[allow(dead_code)]
     pub fn post_disable_behavior(&self) -> &str {
         match self {
             ModuleStructure::Legacy { content, .. } => content
@@ -1154,6 +1155,7 @@ impl ConfigPaths {
         new_yaml_path
     }
 
+    #[allow(dead_code)]
     pub fn module_file(&self, module_name: &str) -> PathBuf {
         self.modules_dir().join(format!("{}.yaml", module_name))
     }
