@@ -3,7 +3,7 @@ use colored::*;
 use serde::Serialize;
 use std::io::{self, Write};
 
-use crate::config::{load_config, ConfigPaths};
+use crate::config::{load_config, load_module, ConfigPaths};
 use crate::module::ModuleManager;
 
 #[derive(Serialize)]
@@ -334,6 +334,80 @@ pub fn disable(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<()>
 
     // Save config
     save_config(paths, &config)?;
+
+    // Execute post-disable hook if present
+    if !json {
+        let modules_dir = paths.modules_dir();
+        let module_file = modules_dir.join(format!("{}.yaml", resolved_name));
+        let module_lua = modules_dir.join(format!("{}.lua", resolved_name));
+        let module_dir = modules_dir.join(&resolved_name);
+
+        let module_path = if module_dir.exists()
+            && (module_dir.join("module.yaml").exists() || module_dir.join("module.lua").exists())
+        {
+            Some(module_dir)
+        } else if module_file.exists() {
+            Some(module_file)
+        } else if module_lua.exists() {
+            Some(module_lua)
+        } else {
+            // Module not found, skip hook execution
+            None
+        };
+
+        if let Some(path) = module_path {
+            if let Ok(module) = load_module(&path) {
+                if let Some(hook_script) = module.post_disable_hook() {
+                    if !hook_script.is_empty() {
+                        let hook_path = if std::path::Path::new(hook_script).is_absolute() {
+                            std::path::PathBuf::from(hook_script)
+                        } else if module.is_directory() {
+                            module.root_dir().join(hook_script)
+                        } else {
+                            paths.config_dir.join(hook_script)
+                        };
+
+                        if hook_path.exists() {
+                            println!();
+                            println!(
+                                "{}",
+                                format!("Running post-disable hook for '{}'...", resolved_name)
+                                    .blue()
+                            );
+                            println!("Script: {}", hook_path.display());
+
+                            let status = std::process::Command::new("sudo")
+                                .args(["bash", hook_path.to_str().unwrap()])
+                                .stdin(std::process::Stdio::inherit())
+                                .stdout(std::process::Stdio::inherit())
+                                .stderr(std::process::Stdio::inherit())
+                                .status();
+
+                            match status {
+                                Ok(s) if s.success() => {
+                                    println!(
+                                        "{}",
+                                        "✓ Post-disable hook executed successfully".green()
+                                    );
+                                }
+                                _ => {
+                                    eprintln!(
+                                        "{} Post-disable hook failed - packages already removed",
+                                        "✗".red()
+                                    );
+                                    eprintln!(
+                                        "{} Run the script manually to complete cleanup:",
+                                        "→".blue()
+                                    );
+                                    eprintln!("   sudo bash {}", hook_path.display());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if json {
         let output = ModuleActionOutput {

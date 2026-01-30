@@ -643,6 +643,15 @@ pub struct PackageList {
     /// Can be: false (default, use sudo), true (current user), or "username"
     #[serde(default)]
     pub run_hooks_as_user: RunHooksAsUser,
+
+    /// Post-disable hook script path (only in modules)
+    /// Runs after a module is disabled during sync
+    #[serde(default)]
+    pub post_disable_hook: Option<String>,
+
+    /// Post-disable hook behavior: "ask" (default), "always", "skip", "once"
+    #[serde(default)]
+    pub post_disable_behavior: Option<String>,
 }
 
 /// Module structure - can be legacy (single file), directory-based, or Lua
@@ -690,6 +699,34 @@ impl ModuleStructure {
             ModuleStructure::Legacy { content, .. } => content.post_install_hook.as_deref(),
             ModuleStructure::Directory(dir) => dir.manifest.post_install_hook.as_deref(),
             ModuleStructure::Lua(lua) => lua.post_install_hook.as_deref(),
+        }
+    }
+
+    /// Get post-disable hook from any format
+    pub fn post_disable_hook(&self) -> Option<&str> {
+        match self {
+            ModuleStructure::Legacy { content, .. } => content.post_disable_hook.as_deref(),
+            ModuleStructure::Directory(dir) => dir.manifest.post_disable_hook.as_deref(),
+            ModuleStructure::Lua(lua) => lua.post_disable_hook.as_deref(),
+        }
+    }
+
+    /// Get post-disable hook behavior (with fallback to hook_behavior)
+    pub fn post_disable_behavior(&self) -> &str {
+        match self {
+            ModuleStructure::Legacy { content, .. } => content
+                .post_disable_behavior
+                .as_deref()
+                .unwrap_or(&content.hook_behavior),
+            ModuleStructure::Directory(dir) => dir
+                .manifest
+                .post_disable_behavior
+                .as_deref()
+                .unwrap_or(&dir.manifest.hook_behavior),
+            ModuleStructure::Lua(lua) => lua
+                .post_disable_behavior
+                .as_deref()
+                .unwrap_or(&lua.hook_behavior),
         }
     }
 
@@ -910,6 +947,15 @@ pub struct ModuleManifest {
     /// Can be: false (default, use sudo), true (current user), or "username"
     #[serde(default)]
     pub run_hooks_as_user: RunHooksAsUser,
+
+    /// Post-disable hook script path (relative to module directory)
+    /// Runs after a module is disabled during sync
+    #[serde(default)]
+    pub post_disable_hook: Option<String>,
+
+    /// Post-disable hook behavior: "ask" (default), "always", "skip", "once"
+    #[serde(default)]
+    pub post_disable_behavior: Option<String>,
 
     /// Explicit list of package files to load (empty = auto-discover)
     #[serde(default)]
@@ -1401,6 +1447,8 @@ fn load_package_list_lua(path: &Path) -> Result<PackageList> {
         pre_hook_behavior: lua_module.pre_hook_behavior,
         post_hook_behavior: lua_module.post_hook_behavior,
         run_hooks_as_user: lua_module.run_hooks_as_user,
+        post_disable_hook: None,
+        post_disable_behavior: None,
     })
 }
 
@@ -1577,6 +1625,8 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
                 pre_hook_behavior: None,
                 post_hook_behavior: None,
                 run_hooks_as_user: RunHooksAsUser::Bool(false),
+                post_disable_hook: None,
+                post_disable_behavior: None,
                 author: None,
                 version: None,
                 category: None,
@@ -1622,6 +1672,8 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
                 pre_hook_behavior: None,
                 post_hook_behavior: None,
                 run_hooks_as_user: RunHooksAsUser::Bool(false),
+                post_disable_hook: None,
+                post_disable_behavior: None,
             });
         }
 

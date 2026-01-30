@@ -232,6 +232,8 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             pre_hook_behavior: None,
             post_hook_behavior: None,
             run_hooks_as_user: RunHooksAsUser::Bool(false),
+            post_disable_hook: None,
+            post_disable_behavior: None,
         }
     };
 
@@ -292,6 +294,8 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         pre_hook_behavior: None,
         post_hook_behavior: None,
         run_hooks_as_user: RunHooksAsUser::Bool(false),
+        post_disable_hook: None,
+        post_disable_behavior: None,
         package_files: vec!["packages.yaml".to_string()],
         dotfiles_sync: None,
         dotfiles: Vec::new(),

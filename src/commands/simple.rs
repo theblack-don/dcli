@@ -74,6 +74,8 @@ fn add_package_to_host_config(package: &str, paths: &ConfigPaths) -> Result<()> 
             pre_hook_behavior: None,
             post_hook_behavior: None,
             run_hooks_as_user: RunHooksAsUser::Bool(false),
+            post_disable_hook: None,
+            post_disable_behavior: None,
         }
     };
 

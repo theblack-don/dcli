@@ -120,6 +120,41 @@ pub fn list(paths: &ConfigPaths, json: bool) -> Result<()> {
                         }
                     }
                 }
+
+                // Check for disable hook
+                if let Some(hook_script) = module.post_disable_hook() {
+                    // Skip empty hook paths
+                    if !hook_script.is_empty() {
+                        // Resolve hook path relative to module root (for directory modules)
+                        // or relative to config dir (for legacy modules)
+                        let hook_path = if std::path::Path::new(hook_script).is_absolute() {
+                            std::path::PathBuf::from(hook_script)
+                        } else if module.is_directory() {
+                            // For directory modules, resolve relative to module directory
+                            module.root_dir().join(hook_script)
+                        } else {
+                            // For legacy modules, resolve relative to config directory
+                            paths.config_dir.join(hook_script)
+                        };
+
+                        // Only add if path exists and is not a directory
+                        if hook_path.exists() && !hook_path.is_dir() {
+                            let state_key = format!("disable_{}", module_name);
+                            let status_info = hooks_state.get(&state_key);
+
+                            hooks.push(HookStatus {
+                                module: module_name.clone(),
+                                hook_type: "disable".to_string(),
+                                script: Some(hook_path.display().to_string()),
+                                status: status_info
+                                    .map(|s| s.status.clone())
+                                    .unwrap_or_else(|| "not_run".to_string()),
+                                executed_at: status_info.and_then(|s| s.executed_at.clone()),
+                                script_hash: status_info.and_then(|s| s.script_hash.clone()),
+                            });
+                        }
+                    }
+                }
             }
             Err(e) => {
                 eprintln!("Warning: Failed to load module '{}': {}", module_name, e);
@@ -193,6 +228,7 @@ pub fn list(paths: &ConfigPaths, json: bool) -> Result<()> {
                 let type_label = match hook.hook_type.as_str() {
                     "pre-install" => "Pre ".yellow(),
                     "post-install" => "Post".cyan(),
+                    "disable" => "Dis ".red(),
                     "pre-update" => "PreU".magenta(),
                     "post-update" => "PstU".magenta(),
                     _ => "    ".white(),
@@ -217,16 +253,33 @@ pub fn list(paths: &ConfigPaths, json: bool) -> Result<()> {
 }
 
 /// Reset a hook to "not run" state (will run on next sync)
-pub fn reset(paths: &ConfigPaths, module: &str) -> Result<()> {
+pub fn reset(paths: &ConfigPaths, module: &str, pre: bool, disable: bool) -> Result<()> {
     let mut hooks_state = load_hooks_state(paths)?;
 
-    if !hooks_state.contains_key(module) {
-        let hook_desc = if module == "update_pre" || module == "update_post" {
-            format!("{} hook", module.replace('_', "-"))
-        } else {
-            format!("hook for module '{}'", module)
-        };
+    // Determine state key and description based on flags
+    let (state_key, hook_desc) = if module == "update_pre" || module == "update_post" {
+        (
+            module.to_string(),
+            format!("{} hook", module.replace('_', "-")),
+        )
+    } else if pre {
+        (
+            format!("pre_{}", module),
+            format!("pre-install hook for module '{}'", module),
+        )
+    } else if disable {
+        (
+            format!("disable_{}", module),
+            format!("disable hook for module '{}'", module),
+        )
+    } else {
+        (
+            module.to_string(),
+            format!("post-install hook for module '{}'", module),
+        )
+    };
 
+    if !hooks_state.contains_key(&state_key) {
         println!(
             "{} {} is already in 'not run' state",
             "→".blue(),
@@ -235,14 +288,8 @@ pub fn reset(paths: &ConfigPaths, module: &str) -> Result<()> {
         return Ok(());
     }
 
-    hooks_state.remove(module);
+    hooks_state.remove(&state_key);
     save_hooks_state(paths, &hooks_state)?;
-
-    let hook_desc = if module == "update_pre" || module == "update_post" {
-        format!("{} hook", module.replace('_', "-"))
-    } else {
-        format!("hook for module '{}'", module)
-    };
 
     println!(
         "{} Reset {} - will run on next invocation",
@@ -254,7 +301,7 @@ pub fn reset(paths: &ConfigPaths, module: &str) -> Result<()> {
 }
 
 /// Skip a hook permanently (mark as "don't run")
-pub fn skip(paths: &ConfigPaths, module: &str) -> Result<()> {
+pub fn skip(paths: &ConfigPaths, module: &str, pre: bool, disable: bool) -> Result<()> {
     let mut hooks_state = load_hooks_state(paths)?;
 
     // Handle update hooks specially
@@ -317,12 +364,34 @@ pub fn skip(paths: &ConfigPaths, module: &str) -> Result<()> {
     };
 
     let loaded_module = load_module(&module_path)?;
-    if loaded_module.post_install_hook().is_none() {
-        anyhow::bail!("Module '{}' does not have a post-install hook", module);
+
+    // Determine which hook to skip based on the flags
+    let (hook_exists, hook_type, state_key) = if pre {
+        (
+            loaded_module.pre_install_hook().is_some(),
+            "pre-install",
+            format!("pre_{}", module),
+        )
+    } else if disable {
+        (
+            loaded_module.post_disable_hook().is_some(),
+            "disable",
+            format!("disable_{}", module),
+        )
+    } else {
+        (
+            loaded_module.post_install_hook().is_some(),
+            "post-install",
+            module.to_string(),
+        )
+    };
+
+    if !hook_exists {
+        anyhow::bail!("Module '{}' does not have a {} hook", module, hook_type);
     }
 
     hooks_state.insert(
-        module.to_string(),
+        state_key,
         HookStateEntry {
             status: "skipped".to_string(),
             script_hash: None,
@@ -333,16 +402,17 @@ pub fn skip(paths: &ConfigPaths, module: &str) -> Result<()> {
     save_hooks_state(paths, &hooks_state)?;
 
     println!(
-        "{} Marked hook for module '{}' as skipped - will not run during sync",
+        "{} Marked {} hook for module '{}' as skipped - will not run during sync",
         "✓".green(),
+        hook_type.yellow(),
         module.yellow()
     );
 
     Ok(())
 }
 
-/// Manually run a module's post-install hook
-pub fn run(paths: &ConfigPaths, module: &str) -> Result<()> {
+/// Manually run a module's hook
+pub fn run(paths: &ConfigPaths, module: &str, pre: bool, disable: bool) -> Result<()> {
     let config = load_config(paths)?;
 
     if !config.enabled_modules.contains(&module.to_string()) {
@@ -368,10 +438,54 @@ pub fn run(paths: &ConfigPaths, module: &str) -> Result<()> {
 
     let loaded_module = load_module(&module_path)?;
 
-    let hook_path = match loaded_module.post_install_hook() {
-        Some(path) => paths.config_dir.join(path),
-        None => {
-            anyhow::bail!("Module '{}' does not have a post-install hook", module);
+    // Determine which hook to run based on the flags
+    let (hook_path, hook_type, state_key) = if pre {
+        match loaded_module.pre_install_hook() {
+            Some(path) => {
+                let hook_path = if std::path::Path::new(path).is_absolute() {
+                    std::path::PathBuf::from(path)
+                } else if loaded_module.is_directory() {
+                    loaded_module.root_dir().join(path)
+                } else {
+                    paths.config_dir.join(path)
+                };
+                (hook_path, "pre-install", format!("pre_{}", module))
+            }
+            None => {
+                anyhow::bail!("Module '{}' does not have a pre-install hook", module);
+            }
+        }
+    } else if disable {
+        match loaded_module.post_disable_hook() {
+            Some(path) => {
+                let hook_path = if std::path::Path::new(path).is_absolute() {
+                    std::path::PathBuf::from(path)
+                } else if loaded_module.is_directory() {
+                    loaded_module.root_dir().join(path)
+                } else {
+                    paths.config_dir.join(path)
+                };
+                (hook_path, "disable", format!("disable_{}", module))
+            }
+            None => {
+                anyhow::bail!("Module '{}' does not have a disable hook", module);
+            }
+        }
+    } else {
+        match loaded_module.post_install_hook() {
+            Some(path) => {
+                let hook_path = if std::path::Path::new(path).is_absolute() {
+                    std::path::PathBuf::from(path)
+                } else if loaded_module.is_directory() {
+                    loaded_module.root_dir().join(path)
+                } else {
+                    paths.config_dir.join(path)
+                };
+                (hook_path, "post-install", module.to_string())
+            }
+            None => {
+                anyhow::bail!("Module '{}' does not have a post-install hook", module);
+            }
         }
     };
 
@@ -380,8 +494,9 @@ pub fn run(paths: &ConfigPaths, module: &str) -> Result<()> {
     }
 
     println!(
-        "{} Running post-install hook for module '{}'...",
+        "{} Running {} hook for module '{}'...",
         "→".blue(),
+        hook_type.yellow(),
         module.cyan()
     );
     println!("  Script: {}", hook_path.display().to_string().dimmed());
@@ -415,10 +530,14 @@ pub fn run(paths: &ConfigPaths, module: &str) -> Result<()> {
     }
 
     println!();
-    println!("{} Hook executed successfully", "✓".green());
+    println!(
+        "{} {} hook executed successfully",
+        "✓".green(),
+        hook_type.yellow()
+    );
 
     // Mark as executed (update state)
-    crate::commands::sync::mark_hook_executed(paths, module, &hook_path)?;
+    crate::commands::sync::mark_hook_executed(paths, &state_key, &hook_path)?;
 
     Ok(())
 }

@@ -227,18 +227,36 @@ enum HooksAction {
     Reset {
         /// Module name
         module: String,
+        /// Reset the pre-install hook instead of post-install
+        #[arg(long)]
+        pre: bool,
+        /// Reset the disable hook instead of post-install
+        #[arg(long)]
+        disable: bool,
     },
 
     /// Skip a hook permanently (mark as "don't run")
     Skip {
         /// Module name
         module: String,
+        /// Skip the pre-install hook instead of post-install
+        #[arg(long)]
+        pre: bool,
+        /// Skip the disable hook instead of post-install
+        #[arg(long)]
+        disable: bool,
     },
 
-    /// Manually run a module's post-install hook
+    /// Manually run a module's hook
     Run {
         /// Module name
         module: String,
+        /// Run the pre-install hook instead of post-install
+        #[arg(long)]
+        pre: bool,
+        /// Run the disable hook instead of post-install
+        #[arg(long)]
+        disable: bool,
     },
 }
 
@@ -497,14 +515,26 @@ fn main() -> Result<()> {
             HooksAction::List => {
                 commands::hooks::list(&paths, cli.json)?;
             }
-            HooksAction::Reset { module } => {
-                commands::hooks::reset(&paths, &module)?;
+            HooksAction::Reset {
+                module,
+                pre,
+                disable,
+            } => {
+                commands::hooks::reset(&paths, &module, pre, disable)?;
             }
-            HooksAction::Skip { module } => {
-                commands::hooks::skip(&paths, &module)?;
+            HooksAction::Skip {
+                module,
+                pre,
+                disable,
+            } => {
+                commands::hooks::skip(&paths, &module, pre, disable)?;
             }
-            HooksAction::Run { module } => {
-                commands::hooks::run(&paths, &module)?;
+            HooksAction::Run {
+                module,
+                pre,
+                disable,
+            } => {
+                commands::hooks::run(&paths, &module, pre, disable)?;
             }
         },
         Commands::Repo { action } => match action {

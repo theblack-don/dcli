@@ -130,6 +130,12 @@ pub struct LuaModule {
     /// Post-hook behavior override
     pub post_hook_behavior: Option<String>,
 
+    /// Post-disable hook (optional)
+    pub post_disable_hook: Option<String>,
+
+    /// Post-disable hook behavior override
+    pub post_disable_behavior: Option<String>,
+
     /// Run hooks as specified user (without sudo)
     /// Can be: false (default, use sudo), true (current user), or "username"
     pub run_hooks_as_user: RunHooksAsUser,
@@ -805,6 +811,14 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
         .get("post_hook_behavior")
         .map_err(|e| anyhow!("Lua error: {}", e))
         .ok();
+    let post_disable_hook: Option<String> = table
+        .get("post_disable_hook")
+        .map_err(|e| anyhow!("Lua error: {}", e))
+        .ok();
+    let post_disable_behavior: Option<String> = table
+        .get("post_disable_behavior")
+        .map_err(|e| anyhow!("Lua error: {}", e))
+        .ok();
     let run_hooks_as_user: RunHooksAsUser = table
         .get::<bool>("run_hooks_as_user")
         .map(|b| RunHooksAsUser::Bool(b))
@@ -854,6 +868,8 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
         pre_hook_behavior,
         post_hook_behavior,
         run_hooks_as_user,
+        post_disable_hook,
+        post_disable_behavior,
         metadata,
         author,
         version,
@@ -1084,6 +1100,8 @@ fn extract_manifest_config(table: &Table) -> Result<ModuleManifest> {
         .unwrap_or_else(|_| "ask".to_string());
     let pre_hook_behavior: Option<String> = table.get("pre_hook_behavior").ok();
     let post_hook_behavior: Option<String> = table.get("post_hook_behavior").ok();
+    let post_disable_hook: Option<String> = table.get("post_disable_hook").ok();
+    let post_disable_behavior: Option<String> = table.get("post_disable_behavior").ok();
     let run_hooks_as_user: RunHooksAsUser = table
         .get::<bool>("run_hooks_as_user")
         .map(|b| RunHooksAsUser::Bool(b))
@@ -1107,6 +1125,8 @@ fn extract_manifest_config(table: &Table) -> Result<ModuleManifest> {
         pre_hook_behavior,
         post_hook_behavior,
         run_hooks_as_user,
+        post_disable_hook,
+        post_disable_behavior,
         package_files,
         dotfiles_sync,
         dotfiles,
