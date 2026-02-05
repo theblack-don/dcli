@@ -709,6 +709,27 @@ pub fn run(
     // Load configuration
     let config = load_config(paths)?;
 
+    // If sync_sudo is enabled, prompt for sudo password immediately
+    // This caches the credentials so subsequent operations don't prompt
+    if config.sync_sudo && !dry_run {
+        if !json {
+            println!("{}", "Requesting sudo access...".blue());
+        }
+        let status = std::process::Command::new("sudo")
+            .arg("-v")
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit())
+            .status()
+            .context("Failed to validate sudo credentials")?;
+        if !status.success() {
+            anyhow::bail!("Sudo authentication failed");
+        }
+        if !json {
+            println!("{}", "✓ Sudo access granted".green());
+        }
+    }
+
     // Use auto_prune from config if prune flag not explicitly set
     let should_prune = prune || config.auto_prune;
 

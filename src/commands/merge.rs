@@ -505,6 +505,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             strict_package_order: false,
             editor: None,
             aur_helper: None,
+            sync_sudo: false,
         }
     };
 
@@ -794,6 +795,7 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             strict_package_order: false,
             editor: None,
             aur_helper: None,
+            sync_sudo: false,
         }
     };
 

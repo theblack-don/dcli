@@ -35,6 +35,35 @@ pub fn register_helpers(lua: &Lua) -> Result<()> {
     Ok(())
 }
 
+/// Register dcli helpers with silent/no-op log functions
+/// Used during config detection to avoid duplicate log output
+pub fn register_helpers_silent(lua: &Lua) -> Result<()> {
+    let globals = lua.globals();
+
+    // Create dcli table
+    let dcli = lua
+        .create_table()
+        .map_err(|e| anyhow!("Lua error: {}", e))?;
+
+    // Add sub-tables
+    dcli.set("file", create_file_helpers(lua)?)
+        .map_err(|e| anyhow!("Lua error: {}", e))?;
+    dcli.set("system", create_system_helpers(lua)?)
+        .map_err(|e| anyhow!("Lua error: {}", e))?;
+    dcli.set("log", create_silent_log_helpers(lua)?)
+        .map_err(|e| anyhow!("Lua error: {}", e))?;
+    dcli.set("env", create_env_helpers(lua)?)
+        .map_err(|e| anyhow!("Lua error: {}", e))?;
+    dcli.set("util", create_util_helpers(lua)?)
+        .map_err(|e| anyhow!("Lua error: {}", e))?;
+
+    globals
+        .set("dcli", dcli)
+        .map_err(|e| anyhow!("Lua error: {}", e))?;
+
+    Ok(())
+}
+
 /// Create dcli.file helpers
 fn create_file_helpers(lua: &Lua) -> Result<Table> {
     let file = lua
@@ -270,6 +299,49 @@ fn create_log_helpers(lua: &Lua) -> Result<Table> {
                 Ok(())
             })
             .map_err(|e| anyhow!("Lua error: {}", e))?,
+        )
+        .map_err(|e| anyhow!("Lua error: {}", e))?;
+
+    Ok(log_table)
+}
+
+/// Create silent/no-op log helpers that don't output anything
+/// Used during config detection to avoid duplicate log messages
+fn create_silent_log_helpers(lua: &Lua) -> Result<Table> {
+    let log_table = lua
+        .create_table()
+        .map_err(|e| anyhow!("Lua error: {}", e))?;
+
+    // Silent versions of log functions - they accept the same args but do nothing
+    log_table
+        .set(
+            "info",
+            lua.create_function(|_, _: String| Ok(()))
+                .map_err(|e| anyhow!("Lua error: {}", e))?,
+        )
+        .map_err(|e| anyhow!("Lua error: {}", e))?;
+
+    log_table
+        .set(
+            "warn",
+            lua.create_function(|_, _: String| Ok(()))
+                .map_err(|e| anyhow!("Lua error: {}", e))?,
+        )
+        .map_err(|e| anyhow!("Lua error: {}", e))?;
+
+    log_table
+        .set(
+            "debug",
+            lua.create_function(|_, _: String| Ok(()))
+                .map_err(|e| anyhow!("Lua error: {}", e))?,
+        )
+        .map_err(|e| anyhow!("Lua error: {}", e))?;
+
+    log_table
+        .set(
+            "error",
+            lua.create_function(|_, _: String| Ok(()))
+                .map_err(|e| anyhow!("Lua error: {}", e))?,
         )
         .map_err(|e| anyhow!("Lua error: {}", e))?;
 

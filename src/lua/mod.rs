@@ -1246,7 +1246,7 @@ pub fn load_lua_config(path: &Path) -> Result<Config> {
 
 /// Detect whether a Lua config file is a pointer (only contains a host field).
 pub fn detect_pointer_lua_config(path: &Path) -> Result<Option<String>> {
-    let lua = create_config_lua_env()?;
+    let lua = create_config_lua_env_silent()?;
 
     let script =
         std::fs::read_to_string(path).context(format!("Failed to read Lua config: {:?}", path))?;
@@ -1290,6 +1290,27 @@ fn create_config_lua_env() -> Result<Lua> {
 
     // Register dcli helpers
     helpers::register_helpers(&lua)?;
+    hardware::register_hardware_helpers(&lua)?;
+    package::register_package_helpers(&lua)?;
+    service::register_service_helpers(&lua)?;
+    power::register_power_helpers(&lua)?;
+    security::register_security_helpers(&lua)?;
+    desktop::register_desktop_helpers(&lua)?;
+    boot::register_boot_helpers(&lua)?;
+    network::register_network_helpers(&lua)?;
+    audio::register_audio_helpers(&lua)?;
+    storage::register_storage_helpers(&lua)?;
+
+    Ok(lua)
+}
+
+/// Create a Lua environment for config detection that suppresses log output
+/// to avoid duplicate log messages when the config is loaded later
+fn create_config_lua_env_silent() -> Result<Lua> {
+    let lua = create_sandboxed_lua()?;
+
+    // Register dcli helpers (excluding log helpers)
+    helpers::register_helpers_silent(&lua)?;
     hardware::register_hardware_helpers(&lua)?;
     package::register_package_helpers(&lua)?;
     service::register_service_helpers(&lua)?;
@@ -1360,6 +1381,9 @@ fn extract_config(table: &Table) -> Result<Config> {
     // AUR helper
     let aur_helper: Option<String> = table.get("aur_helper").ok();
 
+    // Sync sudo
+    let sync_sudo: bool = table.get("sync_sudo").unwrap_or(false);
+
     // Handle deprecated fields
     #[allow(deprecated)]
     let backup_tool: Option<String> = table.get("backup_tool").ok();
@@ -1391,6 +1415,7 @@ fn extract_config(table: &Table) -> Result<Config> {
         default_apps,
         editor,
         aur_helper,
+        sync_sudo,
     })
 }
 

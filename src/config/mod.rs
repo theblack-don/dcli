@@ -94,6 +94,10 @@ pub struct Config {
     /// AUR helper to use for package management (paru, yay, etc.)
     #[serde(default)]
     pub aur_helper: Option<String>,
+
+    /// Run sync operations with sudo (default: false)
+    #[serde(default)]
+    pub sync_sudo: bool,
 }
 
 fn default_snapper_config() -> String {
