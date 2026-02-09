@@ -320,6 +320,16 @@ enum ModuleAction {
         #[arg(short, long)]
         category: Option<String>,
     },
+
+    /// Create a new module with template
+    Create {
+        /// Module path (e.g., "sddm" or "login-managers/sddm")
+        path: String,
+
+        /// Force Lua format even if using YAML config
+        #[arg(long)]
+        lua: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -436,6 +446,9 @@ fn main() -> Result<()> {
                     // Launch TUI download screen
                     tui::run_download(paths)?;
                 }
+            }
+            ModuleAction::Create { path, lua } => {
+                commands::module::create(&paths, &path, lua)?;
             }
         },
         Commands::Service { action } => match action {

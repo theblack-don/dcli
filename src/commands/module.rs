@@ -950,3 +950,211 @@ pub fn run_hook_interactive(paths: &ConfigPaths) -> Result<()> {
 
     Ok(())
 }
+
+/// Create a new module with template content
+pub fn create(paths: &ConfigPaths, module_path: &str, force_lua: bool) -> Result<()> {
+    use crate::config::{is_lua_config, load_config, resolve_editor};
+    use std::fs;
+    use std::io::{self, Write};
+
+    // Validate module path has no spaces
+    if module_path.contains(' ') {
+        anyhow::bail!("Module path cannot contain spaces: '{}'", module_path);
+    }
+
+    // Determine file extension based on config type or --lua flag
+    let is_lua = if force_lua {
+        true
+    } else {
+        is_lua_config(paths).unwrap_or(false)
+    };
+
+    let extension = if is_lua { "lua" } else { "yaml" };
+
+    // Build the full module file path
+    let modules_dir = paths.modules_dir();
+    let module_file_path = if module_path.ends_with(".lua") || module_path.ends_with(".yaml") {
+        // User provided full filename
+        modules_dir.join(module_path)
+    } else {
+        // Default to module.yaml or module.lua based on extension
+        modules_dir.join(format!("{}.{}", module_path, extension))
+    };
+
+    // Check if module already exists
+    if module_file_path.exists() {
+        anyhow::bail!(
+            "Module already exists: {}\nUse a different name or remove the existing module first.",
+            module_file_path.display()
+        );
+    }
+
+    // Show confirmation prompt
+    println!("{}", "=== Create New Module ===".blue().bold());
+    println!();
+    println!("Module path: {}", module_file_path.display());
+    println!("Format: {}", if is_lua { "Lua" } else { "YAML" });
+    println!();
+    print!("Create this module? [y/N] ");
+    io::stdout().flush()?;
+
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+
+    if input.trim().to_lowercase() != "y" {
+        println!("{}", "Cancelled".yellow());
+        return Ok(());
+    }
+
+    // Create parent directories if needed
+    if let Some(parent) = module_file_path.parent() {
+        fs::create_dir_all(parent).context("Failed to create module directories")?;
+    }
+
+    // Generate template content
+    let template = if is_lua {
+        generate_lua_template()
+    } else {
+        generate_yaml_template()
+    };
+
+    // Write the module file
+    fs::write(&module_file_path, template).context(format!(
+        "Failed to write module file: {:?}",
+        module_file_path
+    ))?;
+
+    println!();
+    println!(
+        "{} Created module: {}",
+        "✓".green(),
+        module_file_path.display()
+    );
+
+    // Ask if user wants to edit the file now
+    println!();
+    print!("Would you like to edit this module now? [Y/n] ");
+    io::stdout().flush()?;
+
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    let input = input.trim().to_lowercase();
+
+    if input.is_empty() || input == "y" || input == "yes" {
+        // Load config to get editor
+        let config = load_config(paths)?;
+        let editor = resolve_editor(&config)?;
+
+        // Open in editor
+        open_file_in_editor(&module_file_path, &editor)?;
+    }
+
+    println!();
+    println!(
+        "{}",
+        "Tip: Run 'dcli module enable <module>' to enable this module.".yellow()
+    );
+
+    Ok(())
+}
+
+/// Generate YAML module template
+fn generate_yaml_template() -> String {
+    r#"# Module configuration
+# See dcli documentation for full syntax reference
+
+description: "Brief description of what this module provides"
+
+packages:
+  - package1
+  - package2
+
+# Optional: Conflicting modules
+# conflicts:
+#   - other-module
+
+# Optional: Hook scripts
+# pre_install_hook: scripts/pre-install.sh
+# post_install_hook: scripts/post-install.sh
+# post_disable_hook: scripts/cleanup.sh
+
+# Optional: Hook behavior (ask, always, once, skip, never)
+# hook_behavior: ask
+"#
+    .to_string()
+}
+
+/// Generate Lua module template
+fn generate_lua_template() -> String {
+    r#"-- Module configuration
+-- See dcli documentation for full API reference
+
+local packages = {
+    "package1",
+    "package2",
+}
+
+return {
+    description = "Brief description of what this module provides",
+    packages = packages,
+
+    -- Optional: Conflicting modules
+    -- conflicts = {"other-module"},
+
+    -- Optional: Hook scripts
+    -- pre_install_hook = "scripts/pre-install.sh",
+    -- post_install_hook = "scripts/post-install.sh",
+    -- post_disable_hook = "scripts/cleanup.sh",
+
+    -- Optional: Hook behavior (ask, always, once, skip, never)
+    -- hook_behavior = "ask",
+}
+"#
+    .to_string()
+}
+
+/// Open a file in the configured editor
+fn open_file_in_editor(file_path: &std::path::Path, editor: &str) -> Result<()> {
+    use std::process::{Command, Stdio};
+
+    println!();
+    println!("{} Opening: {}", "→".blue(), file_path.display());
+    println!("{} Editor: {}", "→".blue(), editor);
+    println!();
+
+    // Parse editor command (handle args like "code --wait")
+    let editor_parts: Vec<&str> = editor.split_whitespace().collect();
+    let (editor_cmd, editor_args) = editor_parts
+        .split_first()
+        .ok_or_else(|| anyhow::anyhow!("Invalid editor command"))?;
+
+    // Check if editor exists in PATH
+    if which::which(editor_cmd).is_err() {
+        anyhow::bail!(
+            "Editor '{}' not found in PATH. Please check your editor configuration.",
+            editor_cmd
+        );
+    }
+
+    // Spawn editor with full terminal control
+    let status = Command::new(editor_cmd)
+        .args(editor_args)
+        .arg(file_path)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .context(format!("Failed to execute editor: {}", editor_cmd))?;
+
+    if !status.success() {
+        anyhow::bail!(
+            "Editor exited with non-zero status: {:?}",
+            status.code().unwrap_or(-1)
+        );
+    }
+
+    println!();
+    println!("{} File closed", "✓".green());
+
+    Ok(())
+}
