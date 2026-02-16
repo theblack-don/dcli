@@ -295,7 +295,9 @@ fn enable_internal(
             if input.is_empty() || input == "y" || input == "yes" {
                 println!();
                 // Run sync command
-                crate::commands::sync::run(paths, false, false, false, false, false, false, false)?;
+                crate::commands::sync::run(
+                    paths, false, false, false, false, false, false, false, false,
+                )?;
             } else {
                 println!("Skipped sync. Run 'dcli sync' later to install packages.");
             }
@@ -552,7 +554,9 @@ echo 'Module file not found'"#,
         if input.is_empty() || input == "y" || input == "yes" {
             println!();
             // Run sync command
-            crate::commands::sync::run(paths, false, false, false, false, false, false, false)?;
+            crate::commands::sync::run(
+                paths, false, false, false, false, false, false, false, false,
+            )?;
         } else {
             println!("Skipped sync. Run 'dcli sync' later to install packages.");
         }

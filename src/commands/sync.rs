@@ -300,6 +300,73 @@ fn install_module_packages(
     Ok(summary)
 }
 
+/// Automatically stage and commit changes to git repository
+fn auto_commit_changes(paths: &ConfigPaths, json: bool) -> anyhow::Result<()> {
+    use std::process::Command;
+
+    // Check if the config directory is a git repository
+    let git_dir = paths.config_dir.join(".git");
+    if !git_dir.exists() {
+        anyhow::bail!("Not a git repository");
+    }
+
+    // Check if there are any changes to commit
+    let status_output = Command::new("git")
+        .args([
+            "-C",
+            paths.config_dir.to_str().unwrap(),
+            "status",
+            "--porcelain",
+        ])
+        .output()?;
+
+    if status_output.stdout.is_empty() {
+        // No changes to commit
+        return Ok(());
+    }
+
+    if !json {
+        println!("{}", "Auto-committing changes to git...".blue());
+    }
+
+    // Stage all changes
+    let add_result = Command::new("git")
+        .args(["-C", paths.config_dir.to_str().unwrap(), "add", "."])
+        .status()?;
+
+    if !add_result.success() {
+        anyhow::bail!("Failed to stage changes");
+    }
+
+    // Get hostname for the commit message
+    let hostname = hostname::get()
+        .ok()
+        .and_then(|h| h.into_string().ok())
+        .unwrap_or_else(|| "unknown".to_string());
+
+    // Commit changes
+    let commit_message = format!("Synced changes from {}", hostname);
+    let commit_result = Command::new("git")
+        .args([
+            "-C",
+            paths.config_dir.to_str().unwrap(),
+            "commit",
+            "-m",
+            &commit_message,
+        ])
+        .status()?;
+
+    if !commit_result.success() {
+        anyhow::bail!("Failed to commit changes");
+    }
+
+    if !json {
+        println!("{}", "Changes committed successfully".green());
+    }
+
+    Ok(())
+}
+
 /// Install packages one-at-a-time in strict order
 fn install_module_packages_strict_order(
     paths: &ConfigPaths,
@@ -682,6 +749,7 @@ pub fn run(
     no_hooks: bool,
     force_dotfiles: bool,
     json: bool,
+    auto_commit: bool,
 ) -> Result<()> {
     // Pre-flight validation check (similar to NixOS rebuild)
     if !json {
@@ -1323,6 +1391,16 @@ pub fn run(
     if !json {
         println!();
         println!("{}", "Sync complete!".green());
+    }
+
+    // Auto-commit changes to git if enabled
+    let should_auto_commit = auto_commit || config.auto_commit;
+    if should_auto_commit && !dry_run {
+        if let Err(e) = auto_commit_changes(paths, json) {
+            if !json {
+                eprintln!("{} Auto-commit failed: {}", "Warning:".yellow(), e);
+            }
+        }
     }
 
     Ok(())

@@ -1384,6 +1384,9 @@ fn extract_config(table: &Table) -> Result<Config> {
     // Sync sudo
     let sync_sudo: bool = table.get("sync_sudo").unwrap_or(false);
 
+    // Auto commit
+    let auto_commit: bool = table.get("auto_commit").unwrap_or(false);
+
     // Handle deprecated fields
     #[allow(deprecated)]
     let backup_tool: Option<String> = table.get("backup_tool").ok();
@@ -1416,6 +1419,7 @@ fn extract_config(table: &Table) -> Result<Config> {
         editor,
         aur_helper,
         sync_sudo,
+        auto_commit,
     })
 }
 

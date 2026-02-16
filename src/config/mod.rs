@@ -98,6 +98,10 @@ pub struct Config {
     /// Run sync operations with sudo (default: false)
     #[serde(default)]
     pub sync_sudo: bool,
+
+    /// Automatically commit changes to git after successful sync (default: false)
+    #[serde(default)]
+    pub auto_commit: bool,
 }
 
 fn default_snapper_config() -> String {

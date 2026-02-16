@@ -81,6 +81,10 @@ enum Commands {
         /// Force re-sync dotfiles even if already synced
         #[arg(long)]
         force_dotfiles: bool,
+
+        /// Automatically commit changes to git after successful sync
+        #[arg(long)]
+        auto_commit: bool,
     },
 
     /// Module management commands
@@ -503,6 +507,7 @@ fn main() -> Result<()> {
             no_backup,
             no_hooks,
             force_dotfiles,
+            auto_commit,
         } => {
             commands::sync::run(
                 &paths,
@@ -513,6 +518,7 @@ fn main() -> Result<()> {
                 no_hooks,
                 force_dotfiles,
                 cli.json,
+                auto_commit,
             )?;
         }
         Commands::Validate { check_packages } => {
