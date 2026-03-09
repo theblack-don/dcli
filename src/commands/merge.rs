@@ -2,12 +2,152 @@ use anyhow::{Context, Result};
 use colored::*;
 use std::collections::HashSet;
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::Command;
 
 use crate::config::{load_config, Config, ConfigPaths, ModuleManifest, RunHooksAsUser};
 use crate::defaults::DefaultsManager;
 use crate::package::PackageManager;
 use crate::services::ServiceManager;
+
+/// Create a backup path with timestamp
+fn create_backup_path(original: &Path) -> std::path::PathBuf {
+    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let parent = original.parent().unwrap_or(Path::new("."));
+    let name = original.file_name().unwrap().to_str().unwrap();
+    parent.join(format!("{}.backup.{}", name, timestamp))
+}
+
+/// Insert services into the services.enabled table in Lua content
+fn insert_services_into_lua(content: &str, services: &[String]) -> Result<String> {
+    // Find the services.enabled table pattern
+    // Look for: services = { enabled = { ... },
+    let pattern = regex::Regex::new(r"(services\s*=\s*\{[^}]*enabled\s*=\s*\{)([^}]*)").unwrap();
+
+    if let Some(captures) = pattern.captures(content) {
+        let existing_entries = captures.get(2).unwrap().as_str();
+
+        // Build new entries string
+        let mut new_entries = String::new();
+        for svc in services {
+            if !existing_entries.contains(&format!("\"{}\"", svc)) {
+                new_entries.push_str(&format!("\"{}\", ", svc));
+            }
+        }
+
+        // Replace in content
+        let result = pattern.replace(content, |caps: &regex::Captures| {
+            format!(
+                "{}{}{}",
+                caps.get(1).unwrap().as_str(),
+                new_entries,
+                caps.get(2).unwrap().as_str()
+            )
+        });
+
+        Ok(result.to_string())
+    } else {
+        // Fallback: try to find services table with different pattern
+        let alt_pattern =
+            regex::Regex::new(r"(local\s+services\s*=\s*\{[^}]*enabled\s*=\s*\{)([^}]*)").unwrap();
+
+        if let Some(_captures) = alt_pattern.captures(content) {
+            let mut new_entries = String::new();
+            for svc in services {
+                let full_svc = format!("\"{}\"", svc);
+                if !content.contains(&full_svc) {
+                    new_entries.push_str(&format!("\"{}\", ", svc));
+                }
+            }
+
+            let result = alt_pattern.replace(content, |caps: &regex::Captures| {
+                format!(
+                    "{}{}{}",
+                    caps.get(1).unwrap().as_str(),
+                    new_entries,
+                    caps.get(2).unwrap().as_str()
+                )
+            });
+
+            Ok(result.to_string())
+        } else {
+            anyhow::bail!("Could not find services.enabled table in Lua config")
+        }
+    }
+}
+
+/// Insert default apps into the default_apps table in Lua content
+fn insert_defaults_into_lua(
+    content: &str,
+    defaults: &std::collections::HashMap<String, String>,
+) -> Result<String> {
+    // Find the default_apps table pattern
+    let pattern = regex::Regex::new(r"(default_apps\s*=\s*\{)([^}]*)(\})").unwrap();
+
+    if let Some(captures) = pattern.captures(content) {
+        let existing_entries = captures.get(2).unwrap().as_str();
+
+        // Build new entries string
+        let mut new_entries = existing_entries.to_string();
+        for (category, desktop_file) in defaults {
+            let key = match category.as_str() {
+                "browser" => "browser",
+                "text_editor" => "text_editor",
+                "file_manager" => "file_manager",
+                "terminal" => "terminal",
+                "video_player" => "video_player",
+                "audio_player" => "audio_player",
+                "image_viewer" => "image_viewer",
+                "pdf_viewer" => "pdf_viewer",
+                _ => continue,
+            };
+
+            // Clean up the desktop file name
+            let clean_name = desktop_file.trim_end_matches(".desktop");
+            let entry = format!("{} = \"{}\",", key, clean_name);
+
+            // Only add if not already present
+            if !existing_entries.contains(&format!("{} =", key)) {
+                if !new_entries.is_empty() && !new_entries.ends_with('\n') {
+                    new_entries.push_str("\n        ");
+                }
+                new_entries.push_str(&entry);
+            }
+        }
+
+        // Replace in content
+        let result = pattern.replace(content, |caps: &regex::Captures| {
+            format!(
+                "{}{}{}",
+                caps.get(1).unwrap().as_str(),
+                new_entries,
+                caps.get(3).unwrap().as_str()
+            )
+        });
+
+        Ok(result.to_string())
+    } else {
+        anyhow::bail!("Could not find default_apps table in Lua config")
+    }
+}
+
+/// Backup the original Lua file and write modified content
+fn backup_and_write_lua(host_file: &Path, modified_content: &str) -> Result<std::path::PathBuf> {
+    // Create backup path
+    let backup_path = create_backup_path(host_file);
+
+    // Rename original to backup
+    std::fs::rename(host_file, &backup_path)
+        .context(format!("Failed to backup Lua file to {:?}", backup_path))?;
+
+    // Write modified content to original location
+    std::fs::write(host_file, modified_content).context(format!(
+        "Failed to write modified Lua file: {:?}",
+        host_file
+    ))?;
+
+    Ok(backup_path)
+}
 
 pub fn run(paths: &ConfigPaths, dry_run: bool, services: bool, defaults: bool) -> Result<()> {
     if defaults {
@@ -23,10 +163,29 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     println!("{} Loading configuration...", "→".blue());
 
     let config = load_config(paths)?;
+
+    // Check if we're using Lua configs
+    let is_lua = crate::config::is_lua_config(paths)?;
+
     // Use host-specific system-packages file in modules directory
     let module_name = format!("system-packages-{}", config.host);
     let module_dir = paths.config_dir.join("modules").join(&module_name);
-    let system_packages_file = module_dir.join("packages.yaml");
+    let (system_packages_file, manifest_file) = if is_lua {
+        (
+            module_dir.join("packages.lua"),
+            module_dir.join("module.lua"),
+        )
+    } else {
+        (
+            module_dir.join("packages.yaml"),
+            module_dir.join("module.yaml"),
+        )
+    };
+    let package_files_entry = if is_lua {
+        "packages.lua"
+    } else {
+        "packages.yaml"
+    };
 
     // Initialize package manager
     let pkg_manager = PackageManager::new(paths.clone());
@@ -277,39 +436,99 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         module_dir
     ))?;
 
-    // Save updated packages.yaml in the module directory
-    let yaml = serde_yaml::to_string(&system_list).context("Failed to serialize packages.yaml")?;
-    std::fs::write(&system_packages_file, yaml).context("Failed to write packages.yaml")?;
+    // Save updated packages file in the module directory
+    if is_lua {
+        // Convert PackageList to Lua format
+        let mut lua_content = String::new();
+        lua_content.push_str("-- System packages module\n");
+        lua_content.push_str("-- Auto-synced by dcli merge\n\n");
+        lua_content.push_str("local packages = {\n");
 
-    // Create module.yaml manifest to make this a valid directory-based module
-    let manifest = ModuleManifest {
-        description: format!(
-            "System packages for {} (auto-synced by dcli merge)",
-            config.host
-        ),
-        conflicts: Vec::new(),
-        pre_install_hook: None,
-        post_install_hook: None,
-        hook_behavior: "ask".to_string(),
-        pre_hook_behavior: None,
-        post_hook_behavior: None,
-        run_hooks_as_user: RunHooksAsUser::Bool(false),
-        post_disable_hook: None,
-        post_disable_behavior: None,
-        package_files: vec!["packages.yaml".to_string()],
-        dotfiles_sync: None,
-        dotfiles: Vec::new(),
-        author: None,
-        version: None,
-        category: None,
-        tags: Vec::new(),
-        license: None,
-        upstream_url: None,
-    };
-    let manifest_yaml =
-        serde_yaml::to_string(&manifest).context("Failed to serialize module.yaml")?;
-    let manifest_path = module_dir.join("module.yaml");
-    std::fs::write(&manifest_path, manifest_yaml).context("Failed to write module.yaml")?;
+        for entry in &system_list.packages {
+            let name = entry.name();
+            match entry {
+                crate::config::PackageEntry::Simple(_) => {
+                    lua_content.push_str(&format!("    \"{}\",\n", name));
+                }
+                crate::config::PackageEntry::WithType { r#type, .. } => {
+                    if let Some(pkg_type) = r#type {
+                        let type_str = match pkg_type {
+                            crate::config::PackageType::Flatpak => "flatpak",
+                            crate::config::PackageType::Pacman => "pacman",
+                        };
+                        lua_content.push_str(&format!(
+                            "    {{ name = \"{}\", type = \"{}\" }},\n",
+                            name, type_str
+                        ));
+                    }
+                }
+            }
+        }
+
+        lua_content.push_str("}\n\n");
+        lua_content.push_str("return {\n");
+        lua_content.push_str(&format!(
+            "    description = \"{}\",\n",
+            system_list.description
+        ));
+        lua_content.push_str("    packages = packages,\n");
+        lua_content.push_str("}\n");
+
+        std::fs::write(&system_packages_file, lua_content).context(format!(
+            "Failed to write packages.lua: {:?}",
+            system_packages_file
+        ))?;
+
+        // Create module.lua manifest
+        let manifest_lua = format!(
+            r#"-- Module manifest for {}
+return {{
+    description = "System packages for {} (auto-synced by dcli merge)",
+    package_files = {{ "{}" }},
+    hook_behavior = "ask",
+    run_hooks_as_user = false,
+}}
+"#,
+            module_name, config.host, package_files_entry
+        );
+
+        std::fs::write(&manifest_file, manifest_lua)
+            .context(format!("Failed to write module.lua: {:?}", manifest_file))?;
+    } else {
+        // Save as YAML (original behavior)
+        let yaml =
+            serde_yaml::to_string(&system_list).context("Failed to serialize packages.yaml")?;
+        std::fs::write(&system_packages_file, yaml).context("Failed to write packages.yaml")?;
+
+        // Create module.yaml manifest
+        let manifest = ModuleManifest {
+            description: format!(
+                "System packages for {} (auto-synced by dcli merge)",
+                config.host
+            ),
+            conflicts: Vec::new(),
+            pre_install_hook: None,
+            post_install_hook: None,
+            hook_behavior: "ask".to_string(),
+            pre_hook_behavior: None,
+            post_hook_behavior: None,
+            run_hooks_as_user: RunHooksAsUser::Bool(false),
+            post_disable_hook: None,
+            post_disable_behavior: None,
+            package_files: vec!["packages.yaml".to_string()],
+            dotfiles_sync: None,
+            dotfiles: Vec::new(),
+            author: None,
+            version: None,
+            category: None,
+            tags: Vec::new(),
+            license: None,
+            upstream_url: None,
+        };
+        let manifest_yaml =
+            serde_yaml::to_string(&manifest).context("Failed to serialize module.yaml")?;
+        std::fs::write(&manifest_file, manifest_yaml).context("Failed to write module.yaml")?;
+    }
 
     println!();
     if !unmanaged_packages.is_empty() && !unmanaged_flatpaks.is_empty() {
@@ -346,8 +565,15 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
 
     let config = load_config(paths)?;
 
+    // Check if we're using Lua configs
+    let is_lua = crate::config::is_lua_config(paths)?;
+
     // Get the host configuration file path
-    let host_file = paths.hosts_dir().join(format!("{}.yaml", config.host));
+    let host_file = if is_lua {
+        paths.host_packages_file(&config.host)
+    } else {
+        paths.hosts_dir().join(format!("{}.yaml", config.host))
+    };
 
     println!("{} Scanning enabled services...", "→".blue());
 
@@ -533,10 +759,36 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     }
 
     // Save updated host configuration
-    let yaml =
-        serde_yaml::to_string(&host_config).context("Failed to serialize host configuration")?;
-    std::fs::write(&host_file, yaml)
-        .context(format!("Failed to write host file: {:?}", host_file))?;
+    if is_lua && host_file.extension().and_then(|e| e.to_str()) == Some("lua") {
+        // Read existing Lua content and modify it
+        let lua_content = std::fs::read_to_string(&host_file)
+            .context(format!("Failed to read Lua host file: {:?}", host_file))?;
+
+        let services_to_add: Vec<String> = unmanaged
+            .iter()
+            .filter(|svc| !existing_enabled.contains(*svc))
+            .cloned()
+            .collect();
+
+        if !services_to_add.is_empty() {
+            let modified_content = insert_services_into_lua(&lua_content, &services_to_add)?;
+            let backup_path = backup_and_write_lua(&host_file, &modified_content)?;
+
+            println!();
+            println!("{} Created backup: {}", "⚠".yellow(), backup_path.display());
+            println!(
+                "{} When ready, delete: {}",
+                "ℹ".blue(),
+                backup_path.display()
+            );
+        }
+    } else {
+        // Save as YAML (original behavior)
+        let yaml = serde_yaml::to_string(&host_config)
+            .context("Failed to serialize host configuration")?;
+        std::fs::write(&host_file, yaml)
+            .context(format!("Failed to write host file: {:?}", host_file))?;
+    }
 
     println!();
     println!(
@@ -619,7 +871,15 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     println!("{} Loading configuration...", "→".blue());
 
     let config = load_config(paths)?;
-    let host_file = paths.hosts_dir().join(format!("{}.yaml", config.host));
+
+    // Check if we're using Lua configs
+    let is_lua = crate::config::is_lua_config(paths)?;
+
+    let host_file = if is_lua {
+        paths.host_packages_file(&config.host)
+    } else {
+        paths.hosts_dir().join(format!("{}.yaml", config.host))
+    };
 
     println!("{} Scanning current default applications...", "→".blue());
 
@@ -867,10 +1127,30 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     }
 
     // Save updated host configuration
-    let yaml =
-        serde_yaml::to_string(&host_config).context("Failed to serialize host configuration")?;
-    std::fs::write(&host_file, yaml)
-        .context(format!("Failed to write host file: {:?}", host_file))?;
+    if is_lua && host_file.extension().and_then(|e| e.to_str()) == Some("lua") {
+        // Read existing Lua content and modify it
+        let lua_content = std::fs::read_to_string(&host_file)
+            .context(format!("Failed to read Lua host file: {:?}", host_file))?;
+
+        if !unmanaged.is_empty() {
+            let modified_content = insert_defaults_into_lua(&lua_content, &unmanaged)?;
+            let backup_path = backup_and_write_lua(&host_file, &modified_content)?;
+
+            println!();
+            println!("{} Created backup: {}", "⚠".yellow(), backup_path.display());
+            println!(
+                "{} When ready, delete: {}",
+                "ℹ".blue(),
+                backup_path.display()
+            );
+        }
+    } else {
+        // Save as YAML (original behavior)
+        let yaml = serde_yaml::to_string(&host_config)
+            .context("Failed to serialize host configuration")?;
+        std::fs::write(&host_file, yaml)
+            .context(format!("Failed to write host file: {:?}", host_file))?;
+    }
 
     println!();
     println!(
