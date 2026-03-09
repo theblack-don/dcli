@@ -18,6 +18,8 @@ use crate::service_profile::ServiceProfileManager;
 use crate::services::{
     create_updated_state, load_services_state, save_services_state, ServiceManager, ServicesPreview,
 };
+use crate::theming::state::{create_theming_state, load_theming_state, save_theming_state};
+use crate::theming::ThemingManager;
 
 #[derive(Serialize)]
 struct SyncOutput {
@@ -1362,6 +1364,11 @@ pub fn run(
         sync_defaults(paths, &config, json)?;
     }
 
+    // Sync desktop theming
+    if !dry_run {
+        sync_theming(paths, &config, json)?;
+    }
+
     // Run post-install hooks
     if !no_hooks {
         run_post_install_hooks(paths, &config, json)?;
@@ -1447,6 +1454,54 @@ fn sync_defaults(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()>
             eprintln!();
             eprintln!(
                 "{}: Some default app operations failed. Check the output above for details.",
+                "Warning".yellow()
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// Sync desktop theming based on configuration
+fn sync_theming(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()> {
+    use crate::theming::has_theming_config;
+
+    // Skip if no theming is configured
+    if !has_theming_config(&config.theming) {
+        return Ok(());
+    }
+
+    if !json {
+        println!();
+    }
+
+    // Load previous theming state
+    let previous_state = load_theming_state(&paths.theming_state_file)
+        .context("Failed to load previous theming state")?;
+
+    // Check if configuration has changed
+    if !previous_state.has_changed(&config.theming) {
+        if !json {
+            println!("{} Desktop theming already in sync", "✓".green());
+        }
+        return Ok(());
+    }
+
+    // Sync theming
+    let report = ThemingManager::apply_theming(&config.theming, false)
+        .context("Failed to sync desktop theming")?;
+
+    // Update state file with new configuration
+    let new_state = create_theming_state(&config.theming);
+    save_theming_state(&paths.theming_state_file, &new_state)
+        .context("Failed to save theming state")?;
+
+    // Check for errors
+    if report.has_errors() {
+        if !json {
+            eprintln!();
+            eprintln!(
+                "{}: Some theming operations failed. Check the output above for details.",
                 "Warning".yellow()
             );
         }

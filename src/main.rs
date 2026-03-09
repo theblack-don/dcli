@@ -9,6 +9,7 @@ mod progress;
 mod service_profile;
 mod services;
 mod sharing;
+mod theming;
 mod tui;
 
 use anyhow::Result;

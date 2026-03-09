@@ -87,6 +87,10 @@ pub struct Config {
     #[serde(default)]
     pub default_apps: DefaultAppsConfig,
 
+    /// Desktop theming configuration (GTK, Qt, cursor, icons, fonts)
+    #[serde(default)]
+    pub theming: ThemingConfig,
+
     /// Editor to use for config file editing (falls back to $EDITOR env var)
     #[serde(default)]
     pub editor: Option<String>,
@@ -553,6 +557,151 @@ impl DefaultAppsConfig {
         }
 
         map
+    }
+}
+
+/// Scope for theming configuration (user or system-wide)
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemingScope {
+    #[default]
+    User,
+    System,
+}
+
+/// Desktop theming configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemingConfig {
+    /// Scope for theming: "user" (default) or "system"
+    #[serde(default)]
+    pub scope: ThemingScope,
+
+    /// Cursor theme configuration
+    #[serde(default)]
+    pub cursor: Option<CursorConfig>,
+
+    /// Icon theme name (e.g., "tela-purple-dark")
+    #[serde(default)]
+    pub icons: Option<String>,
+
+    /// Main theme name (e.g., "catppuccin-mocha")
+    #[serde(default)]
+    pub theme: Option<String>,
+
+    /// Dark mode preference: "dark", "light", or omit for auto
+    #[serde(default)]
+    pub dark_or_light: Option<String>,
+
+    /// Global font configuration
+    #[serde(default)]
+    pub font: Option<FontConfig>,
+
+    /// GTK-specific settings
+    #[serde(default)]
+    pub gtk: Option<GtkThemingConfig>,
+
+    /// Qt-specific settings
+    #[serde(default)]
+    pub qt: Option<QtThemingConfig>,
+
+    /// Additional environment variables to set
+    #[serde(default)]
+    pub env_vars: std::collections::HashMap<String, String>,
+}
+
+impl Default for ThemingConfig {
+    fn default() -> Self {
+        Self {
+            scope: ThemingScope::User,
+            cursor: None,
+            icons: None,
+            theme: None,
+            dark_or_light: None,
+            font: None,
+            gtk: None,
+            qt: None,
+            env_vars: std::collections::HashMap::new(),
+        }
+    }
+}
+
+/// Cursor theme configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CursorConfig {
+    /// Cursor theme name (e.g., "bibata-modern-ice")
+    pub theme: String,
+
+    /// Cursor size in pixels
+    #[serde(default)]
+    pub size: Option<u32>,
+}
+
+/// Font configuration with separate family and size
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FontConfig {
+    /// Font family name (e.g., "JetBrainsMono Nerd Font")
+    #[serde(default)]
+    pub family: Option<String>,
+
+    /// Font size in points
+    #[serde(default)]
+    pub size: Option<f32>,
+}
+
+/// GTK-specific theming configuration
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GtkThemingConfig {
+    /// Enable client-side window decorations
+    #[serde(default)]
+    pub decorations: Option<bool>,
+
+    /// Primary mouse button: "left" or "right"
+    #[serde(default)]
+    pub primary_button: Option<String>,
+
+    /// Enable animations
+    #[serde(default)]
+    pub enable_animations: Option<bool>,
+}
+
+/// Qt backend selection
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum QtBackend {
+    #[default]
+    Auto,
+    Qt5ct,
+    Kde,
+}
+
+/// Qt-specific theming configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QtThemingConfig {
+    /// Qt backend to use: "auto" (default), "kde", or "qt5ct"
+    #[serde(default)]
+    pub backend: QtBackend,
+
+    /// Qt style name (e.g., "kvantum", "fusion", "breeze")
+    #[serde(default)]
+    pub style: Option<String>,
+
+    /// Qt-specific icon theme override
+    #[serde(default)]
+    pub icon_theme: Option<String>,
+
+    /// Qt-specific font configuration
+    #[serde(default)]
+    pub font: Option<FontConfig>,
+}
+
+impl Default for QtThemingConfig {
+    fn default() -> Self {
+        Self {
+            backend: QtBackend::Auto,
+            style: None,
+            icon_theme: None,
+            font: None,
+        }
     }
 }
 
@@ -1056,6 +1205,7 @@ pub struct ConfigPaths {
     pub hooks_state_file: PathBuf,
     pub services_state_file: PathBuf,
     pub defaults_state_file: PathBuf,
+    pub theming_state_file: PathBuf,
     pub config_backups_dir: PathBuf,
 }
 
@@ -1076,6 +1226,7 @@ impl ConfigPaths {
         let hooks_state_file = state_dir.join("hooks-executed.yaml");
         let services_state_file = state_dir.join("services-state.yaml");
         let defaults_state_file = state_dir.join("defaults-state.yaml");
+        let theming_state_file = state_dir.join("theming-state.yaml");
         let config_backups_dir = state_dir.join("config-backups");
 
         Ok(Self {
@@ -1087,6 +1238,7 @@ impl ConfigPaths {
             hooks_state_file,
             services_state_file,
             defaults_state_file,
+            theming_state_file,
             config_backups_dir,
         })
     }

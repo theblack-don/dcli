@@ -1375,6 +1375,9 @@ fn extract_config(table: &Table) -> Result<Config> {
     // Default apps
     let default_apps = extract_default_apps(table)?;
 
+    // Theming
+    let theming = extract_theming(table)?;
+
     // Editor
     let editor: Option<String> = table.get("editor").ok();
 
@@ -1416,6 +1419,7 @@ fn extract_config(table: &Table) -> Result<Config> {
         enabled_service_profiles,
         update_hooks,
         default_apps,
+        theming,
         editor,
         aur_helper,
         sync_sudo,
@@ -1684,6 +1688,152 @@ fn extract_default_apps(table: &Table) -> Result<DefaultAppsConfig> {
             })
         }
         _ => anyhow::bail!("'default_apps' must be a table"),
+    }
+}
+
+/// Extract theming configuration from Lua table
+fn extract_theming(table: &Table) -> Result<crate::config::ThemingConfig> {
+    use crate::config::{
+        CursorConfig, FontConfig, GtkThemingConfig, QtBackend, QtThemingConfig, ThemingScope,
+    };
+
+    let theming_value: Value = match table.get("theming") {
+        Ok(v) => v,
+        Err(_) => return Ok(crate::config::ThemingConfig::default()),
+    };
+
+    match theming_value {
+        Value::Nil => Ok(crate::config::ThemingConfig::default()),
+        Value::Table(t) => {
+            // Scope
+            let scope_str: Option<String> = t.get("scope").ok();
+            let scope = match scope_str.as_deref() {
+                Some("system") => ThemingScope::System,
+                Some("user") | None => ThemingScope::User,
+                Some(other) => anyhow::bail!(
+                    "Invalid theming.scope: '{}'. Must be 'user' or 'system'",
+                    other
+                ),
+            };
+
+            // Cursor config
+            let cursor: Option<CursorConfig> = match t.get("cursor") {
+                Ok(Value::Table(cursor_table)) => {
+                    let theme: String = cursor_table.get("theme").map_err(|_| {
+                        anyhow!("theming.cursor.theme is required when cursor is specified")
+                    })?;
+                    let size: Option<u32> = cursor_table.get("size").ok();
+                    Some(CursorConfig { theme, size })
+                }
+                _ => None,
+            };
+
+            // Icons
+            let icons: Option<String> = t.get("icons").ok();
+
+            // Theme
+            let theme: Option<String> = t.get("theme").ok();
+
+            // Dark or light
+            let dark_or_light: Option<String> = t.get("dark_or_light").ok();
+
+            // Font config
+            let font: Option<FontConfig> = match t.get("font") {
+                Ok(Value::Table(font_table)) => {
+                    let family: Option<String> = font_table.get("family").ok();
+                    let size: Option<f32> = font_table.get("size").ok();
+                    Some(FontConfig { family, size })
+                }
+                _ => None,
+            };
+
+            // GTK config
+            let gtk: Option<GtkThemingConfig> = match t.get("gtk") {
+                Ok(Value::Table(gtk_table)) => {
+                    let decorations: Option<bool> = gtk_table.get("decorations").ok();
+                    let primary_button: Option<String> = gtk_table.get("primary_button").ok();
+                    let enable_animations: Option<bool> = gtk_table.get("enable_animations").ok();
+                    Some(GtkThemingConfig {
+                        decorations,
+                        primary_button,
+                        enable_animations,
+                    })
+                }
+                _ => None,
+            };
+
+            // Qt config
+            let qt: Option<QtThemingConfig> = match t.get("qt") {
+                Ok(Value::Table(qt_table)) => {
+                    let backend_str: Option<String> = qt_table.get("backend").ok();
+                    let backend = match backend_str.as_deref() {
+                        Some("kde") => QtBackend::Kde,
+                        Some("qt5ct") => QtBackend::Qt5ct,
+                        Some("auto") | None => QtBackend::Auto,
+                        Some(other) => anyhow::bail!(
+                            "Invalid theming.qt.backend: '{}'. Must be 'auto', 'kde', or 'qt5ct'",
+                            other
+                        ),
+                    };
+                    let style: Option<String> = qt_table.get("style").ok();
+                    let icon_theme: Option<String> = qt_table.get("icon_theme").ok();
+                    let font: Option<FontConfig> = match qt_table.get("font") {
+                        Ok(Value::Table(font_table)) => {
+                            let family: Option<String> = font_table.get("family").ok();
+                            let size: Option<f32> = font_table.get("size").ok();
+                            Some(FontConfig { family, size })
+                        }
+                        _ => None,
+                    };
+                    Some(QtThemingConfig {
+                        backend,
+                        style,
+                        icon_theme,
+                        font,
+                    })
+                }
+                _ => None,
+            };
+
+            // Environment variables
+            let env_vars = extract_env_vars(&t)?;
+
+            Ok(crate::config::ThemingConfig {
+                scope,
+                cursor,
+                icons,
+                theme,
+                dark_or_light,
+                font,
+                gtk,
+                qt,
+                env_vars,
+            })
+        }
+        _ => anyhow::bail!("'theming' must be a table"),
+    }
+}
+
+/// Extract environment variables HashMap from Lua table
+fn extract_env_vars(table: &Table) -> Result<std::collections::HashMap<String, String>> {
+    let env_value: Value = match table.get("env_vars") {
+        Ok(v) => v,
+        Err(_) => return Ok(std::collections::HashMap::new()),
+    };
+
+    match env_value {
+        Value::Nil => Ok(std::collections::HashMap::new()),
+        Value::Table(t) => {
+            let mut env_vars = std::collections::HashMap::new();
+
+            for pair in t.pairs::<String, String>() {
+                let (k, v) = pair.map_err(|e| anyhow!("Lua error: {}", e))?;
+                env_vars.insert(k, v);
+            }
+
+            Ok(env_vars)
+        }
+        _ => anyhow::bail!("'env_vars' must be a table"),
     }
 }
 
