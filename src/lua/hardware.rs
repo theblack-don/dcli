@@ -156,21 +156,34 @@ fn detect_gpu_vendors() -> Vec<String> {
 
 /// Detect if running on a laptop
 fn detect_is_laptop() -> bool {
-    // Method 1: Check DMI chassis type
+    // Method 1: Check DMI chassis type (most reliable)
     if let Ok(chassis) = fs::read_to_string("/sys/class/dmi/id/chassis_type") {
         let chassis_type: u32 = chassis.trim().parse().unwrap_or(0);
+
         // Laptop chassis types: 8, 9, 10, 11, 14
         if matches!(chassis_type, 8 | 9 | 10 | 11 | 14) {
             return true;
         }
+
+        // If it's explicitly a non-laptop chassis type (desktop, server, etc.),
+        // trust it and don't fall through to battery/lid checks
+        // This prevents false positives from UPS/battery on desktop systems
+        if matches!(
+            chassis_type,
+            3 | 4 | 5 | 6 | 7 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25
+        ) {
+            return false;
+        }
+
+        // Chassis types 1 (other) and 2 (unknown) fall through to secondary methods
     }
 
-    // Method 2: Check for battery
+    // Method 2: Check for battery (fallback for unknown chassis types)
     if detect_has_battery() {
         return true;
     }
 
-    // Method 3: Check for lid switch
+    // Method 3: Check for lid switch (fallback for unknown chassis types)
     if std::path::Path::new("/proc/acpi/button/lid").exists() {
         return true;
     }
