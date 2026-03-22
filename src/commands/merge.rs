@@ -71,7 +71,24 @@ fn insert_services_into_lua(content: &str, services: &[String]) -> Result<String
 
             Ok(result.to_string())
         } else {
-            anyhow::bail!("Could not find services.enabled table in Lua config")
+            // No services table exists yet — build one and insert before the final closing brace
+            let mut entries = String::new();
+            for svc in services {
+                entries.push_str(&format!("        \"{}\",\n", svc));
+            }
+
+            let new_table = format!(
+                "\n    services = {{\n        enabled = {{\n{}        }},\n        disabled = {{}},\n    }},\n",
+                entries
+            );
+
+            let insert_pos = content
+                .rfind('}')
+                .ok_or_else(|| anyhow::anyhow!("Could not find closing brace in Lua config"))?;
+
+            let mut result = content.to_string();
+            result.insert_str(insert_pos, &new_table);
+            Ok(result)
         }
     }
 }
