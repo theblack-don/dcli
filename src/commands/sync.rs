@@ -1369,6 +1369,11 @@ pub fn run(
         sync_theming(paths, &config, json)?;
     }
 
+    // Build source packages (only those not yet installed)
+    if !dry_run {
+        crate::commands::source::sync_sources(paths)?;
+    }
+
     // Run post-install hooks
     if !no_hooks {
         run_post_install_hooks(paths, &config, json)?;

@@ -728,6 +728,66 @@ return {
 }
 ```
 
+### Conditional Script Execution
+
+Run scripts conditionally based on package installation:
+
+```lua
+-- opensnitch-config.lua
+-- Add systemd override for OpenSnitch, but only if DMS is installed
+
+local result = {
+    description = "OpenSnitch configuration (DMS-aware)",
+    packages = {},
+}
+
+-- Check if DMS package is installed (use package as proxy for "using DMS")
+if dcli.package.is_installed("dms") then
+    dcli.log.info("DMS detected - will apply OpenSnitch override")
+    result.post_install_hook = "scripts/setup-opensnitch-dms.sh"
+    result.hook_behavior = "once"
+else
+    dcli.log.info("DMS not detected - skipping OpenSnitch override")
+end
+
+return result
+```
+
+The script `scripts/setup-opensnitch-dms.sh` would contain the actual override logic:
+
+```bash
+#!/bin/bash
+# scripts/setup-opensnitch-dms.sh
+
+# This script runs only when DMS is installed
+mkdir -p /etc/systemd/system/opensnitchd.service.d/
+cat > /etc/systemd/system/opensnitchd.service.d/override.conf << 'EOF'
+[Unit]
+After=dms.service
+EOF
+
+systemctl daemon-reload
+```
+
+This pattern can also be used for conditional service configuration:
+
+```lua
+-- network-config.lua
+local services = { enabled = {}, disabled = {} }
+
+if dcli.package.is_installed("networkmanager") then
+    table.insert(services.enabled, "NetworkManager.service")
+elseif dcli.package.is_installed("systemd-networkd") then
+    table.insert(services.enabled, "systemd-networkd.service")
+    table.insert(services.enabled, "systemd-resolved.service")
+end
+
+return {
+    description = "Network configuration",
+    services = services,
+}
+```
+
 ### Gaming Module with Detection
 
 ```lua

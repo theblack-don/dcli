@@ -1270,6 +1270,11 @@ impl ConfigPaths {
         self.config_dir.join("services")
     }
 
+    /// Get the sources directory (build-from-source configs)
+    pub fn sources_dir(&self) -> PathBuf {
+        self.config_dir.join("sources")
+    }
+
     /// Get the base packages file (supports both old and new structure)
     pub fn base_packages_file(&self) -> PathBuf {
         // Check new location first (modules/base.yaml)

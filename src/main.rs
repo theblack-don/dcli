@@ -9,6 +9,7 @@ mod progress;
 mod service_profile;
 mod services;
 mod sharing;
+mod source;
 mod theming;
 mod tui;
 
@@ -206,6 +207,12 @@ enum Commands {
         #[command(subcommand)]
         action: GenerateAction,
     },
+
+    /// Build packages from source using makepkg
+    Source {
+        #[command(subcommand)]
+        action: SourceAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -387,6 +394,33 @@ enum GenerateAction {
         #[arg(short, long)]
         force: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum SourceAction {
+    /// List all declared sources and their install status
+    List,
+
+    /// Build and install sources (all by default, or a specific one by name)
+    Build {
+        /// Source name to build (builds all if not specified)
+        name: Option<String>,
+    },
+
+    /// Force clean rebuild of sources (all by default, or a specific one by name)
+    Rebuild {
+        /// Source name to rebuild (rebuilds all if not specified)
+        name: Option<String>,
+    },
+
+    /// Uninstall a source-built package via pacman
+    Remove {
+        /// Source package name to remove
+        name: String,
+    },
+
+    /// Show install status of all sources
+    Status,
 }
 
 fn main() -> Result<()> {
@@ -618,6 +652,23 @@ fn main() -> Result<()> {
             }
             GenerateAction::Util { force } => {
                 commands::generate::util(&paths, force)?;
+            }
+        },
+        Commands::Source { action } => match action {
+            SourceAction::List => {
+                commands::source::list(&paths)?;
+            }
+            SourceAction::Build { name } => {
+                commands::source::build(&paths, name.as_deref())?;
+            }
+            SourceAction::Rebuild { name } => {
+                commands::source::rebuild(&paths, name.as_deref())?;
+            }
+            SourceAction::Remove { name } => {
+                commands::source::remove(&name)?;
+            }
+            SourceAction::Status => {
+                commands::source::status(&paths)?;
             }
         },
     }
