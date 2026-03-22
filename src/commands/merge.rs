@@ -19,7 +19,7 @@ fn create_backup_path(original: &Path) -> std::path::PathBuf {
 }
 
 /// Insert services into the services.enabled table in Lua content
-fn insert_services_into_lua(content: &str, services: &[String]) -> Result<String> {
+fn insert_services_into_lua(content: &str, services: &[String], user_scope: bool) -> Result<String> {
     // Find the services.enabled table pattern
     // Look for: services = { enabled = { ... },
     let pattern = regex::Regex::new(r"(services\s*=\s*\{[^}]*enabled\s*=\s*\{)([^}]*)").unwrap();
@@ -77,9 +77,14 @@ fn insert_services_into_lua(content: &str, services: &[String]) -> Result<String
                 entries.push_str(&format!("        \"{}\",\n", svc));
             }
 
+            let scope_line = if user_scope {
+                "        scope = \"user\",\n"
+            } else {
+                ""
+            };
             let new_table = format!(
-                "\n    services = {{\n        enabled = {{\n{}        }},\n        disabled = {{}},\n    }},\n",
-                entries
+                "\n    services = {{\n{}        enabled = {{\n{}        }},\n        disabled = {{}},\n    }},\n",
+                scope_line, entries
             );
 
             let insert_pos = content
@@ -193,11 +198,11 @@ fn backup_and_write_lua(host_file: &Path, modified_content: &str) -> Result<std:
     Ok(backup_path)
 }
 
-pub fn run(paths: &ConfigPaths, dry_run: bool, services: bool, defaults: bool) -> Result<()> {
+pub fn run(paths: &ConfigPaths, dry_run: bool, services: bool, user: bool, defaults: bool) -> Result<()> {
     if defaults {
         run_defaults_merge(paths, dry_run)
     } else if services {
-        run_services_merge(paths, dry_run)
+        run_services_merge(paths, dry_run, user)
     } else {
         run_packages_merge(paths, dry_run)
     }
@@ -604,7 +609,14 @@ return {{
     Ok(())
 }
 
-fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
+fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> Result<()> {
+    use crate::config::ServiceScope;
+    let scope = if user_scope {
+        ServiceScope::User
+    } else {
+        ServiceScope::System
+    };
+
     println!("{} Loading configuration...", "→".blue());
 
     let config = load_config(paths)?;
@@ -622,8 +634,8 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     println!("{} Scanning enabled services...", "→".blue());
 
     // Get all currently enabled services
-    let all_enabled =
-        ServiceManager::get_all_enabled_services().context("Failed to get enabled services")?;
+    let all_enabled = ServiceManager::get_all_enabled_services(scope)
+        .context("Failed to get enabled services")?;
 
     println!(
         "{} Found {} enabled services on system",
@@ -631,19 +643,30 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         all_enabled.len().to_string().green()
     );
 
-    // Filter out system-critical services we should NOT manage
-    let system_services = get_system_critical_services();
-    let manageable_services: Vec<String> = all_enabled
-        .iter()
-        .filter(|s| !system_services.contains(&s.as_str()))
-        .cloned()
-        .collect();
+    // Filter out system-critical services (only relevant for system scope)
+    let manageable_services: Vec<String> = if user_scope {
+        all_enabled
+    } else {
+        let system_services = get_system_critical_services();
+        all_enabled
+            .into_iter()
+            .filter(|s| !system_services.contains(&s.as_str()))
+            .collect()
+    };
 
-    println!(
-        "{} {} manageable services (after filtering system-critical)",
-        "→".blue(),
-        manageable_services.len().to_string().green()
-    );
+    if user_scope {
+        println!(
+            "{} {} manageable user services",
+            "→".blue(),
+            manageable_services.len().to_string().green()
+        );
+    } else {
+        println!(
+            "{} {} manageable services (after filtering system-critical)",
+            "→".blue(),
+            manageable_services.len().to_string().green()
+        );
+    }
 
     // Get services already declared in config
     let declared_enabled: HashSet<String> = config.services.enabled.iter().cloned().collect();
@@ -785,6 +808,9 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         }
     };
 
+    // Set the correct scope on the host config
+    host_config.services.scope = scope;
+
     // Get existing enabled services
     let existing_enabled: HashSet<String> = host_config.services.enabled.iter().cloned().collect();
 
@@ -820,7 +846,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             .collect();
 
         if !services_to_add.is_empty() {
-            let modified_content = insert_services_into_lua(&lua_content, &services_to_add)?;
+            let modified_content = insert_services_into_lua(&lua_content, &services_to_add, user_scope)?;
             let backup_path = backup_and_write_lua(&host_file, &modified_content)?;
 
             println!();

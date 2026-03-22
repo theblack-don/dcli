@@ -355,19 +355,21 @@ impl ServiceManager {
     }
 
     /// Get list of all currently enabled services on the system
-    pub fn get_all_enabled_services() -> Result<Vec<String>> {
+    pub fn get_all_enabled_services(scope: crate::config::ServiceScope) -> Result<Vec<String>> {
         debug!("Getting all enabled services");
 
-        let output = Command::new("systemctl")
-            .args([
-                "list-unit-files",
-                "--type=service",
-                "--state=enabled",
-                "--no-pager",
-                "--no-legend",
-            ])
-            .output()
-            .context("Failed to get enabled services")?;
+        let mut cmd = Command::new("systemctl");
+        if let Some(flag) = scope.as_flag() {
+            cmd.arg(flag);
+        }
+        cmd.args([
+            "list-unit-files",
+            "--type=service",
+            "--state=enabled",
+            "--no-pager",
+            "--no-legend",
+        ]);
+        let output = cmd.output().context("Failed to get enabled services")?;
 
         let output_str = String::from_utf8_lossy(&output.stdout);
         let services: Vec<String> = output_str

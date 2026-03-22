@@ -126,6 +126,10 @@ enum Commands {
         #[arg(long)]
         services: bool,
 
+        /// Merge user-scope services (systemctl --user) instead of system services
+        #[arg(long)]
+        user: bool,
+
         /// Merge current default applications
         #[arg(long)]
         defaults: bool,
@@ -522,9 +526,10 @@ fn main() -> Result<()> {
         Commands::Merge {
             dry_run,
             services,
+            user,
             defaults,
         } => {
-            commands::merge::run(&paths, dry_run, services, defaults)?;
+            commands::merge::run(&paths, dry_run, services, user, defaults)?;
         }
         Commands::Migrate { dry_run } => {
             commands::migrate::run(&paths, dry_run)?;
