@@ -127,7 +127,34 @@ fn insert_defaults_into_lua(
 
         Ok(result.to_string())
     } else {
-        anyhow::bail!("Could not find default_apps table in Lua config")
+        // No default_apps table exists yet — build one and insert it before the final closing brace
+        let mut entries = String::new();
+        for (category, desktop_file) in defaults {
+            let key = match category.as_str() {
+                "browser" => "browser",
+                "text_editor" => "text_editor",
+                "file_manager" => "file_manager",
+                "terminal" => "terminal",
+                "video_player" => "video_player",
+                "audio_player" => "audio_player",
+                "image_viewer" => "image_viewer",
+                "pdf_viewer" => "pdf_viewer",
+                _ => continue,
+            };
+            let clean_name = desktop_file.trim_end_matches(".desktop");
+            entries.push_str(&format!("        {} = \"{}\",\n", key, clean_name));
+        }
+
+        let new_table = format!("\n    default_apps = {{\n{}}},\n", entries);
+
+        // Insert before the final closing brace of the return table
+        let insert_pos = content
+            .rfind('}')
+            .ok_or_else(|| anyhow::anyhow!("Could not find closing brace in Lua config"))?;
+
+        let mut result = content.to_string();
+        result.insert_str(insert_pos, &new_table);
+        Ok(result)
     }
 }
 
@@ -703,9 +730,13 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
 
     // Load or create host configuration
     let mut host_config = if host_file.exists() {
-        let content = std::fs::read_to_string(&host_file)
-            .context(format!("Failed to read host file: {:?}", host_file))?;
-        serde_yaml::from_str::<Config>(&content).context("Failed to parse host configuration")?
+        if host_file.extension().and_then(|e| e.to_str()) == Some("lua") {
+            crate::lua::load_lua_config(&host_file).context("Failed to parse host configuration")?
+        } else {
+            let content = std::fs::read_to_string(&host_file)
+                .context(format!("Failed to read host file: {:?}", host_file))?;
+            serde_yaml::from_str::<Config>(&content).context("Failed to parse host configuration")?
+        }
     } else {
         Config {
             host: config.host.clone(),
@@ -760,7 +791,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     }
 
     // Save updated host configuration
-    if is_lua && host_file.extension().and_then(|e| e.to_str()) == Some("lua") {
+    if host_file.extension().and_then(|e| e.to_str()) == Some("lua") {
         // Read existing Lua content and modify it
         let lua_content = std::fs::read_to_string(&host_file)
             .context(format!("Failed to read Lua host file: {:?}", host_file))?;
@@ -1029,9 +1060,13 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
 
     // Load or create host configuration
     let mut host_config = if host_file.exists() {
-        let content = std::fs::read_to_string(&host_file)
-            .context(format!("Failed to read host file: {:?}", host_file))?;
-        serde_yaml::from_str::<Config>(&content).context("Failed to parse host configuration")?
+        if host_file.extension().and_then(|e| e.to_str()) == Some("lua") {
+            crate::lua::load_lua_config(&host_file).context("Failed to parse host configuration")?
+        } else {
+            let content = std::fs::read_to_string(&host_file)
+                .context(format!("Failed to read host file: {:?}", host_file))?;
+            serde_yaml::from_str::<Config>(&content).context("Failed to parse host configuration")?
+        }
     } else {
         Config {
             host: config.host.clone(),
@@ -1129,7 +1164,7 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     }
 
     // Save updated host configuration
-    if is_lua && host_file.extension().and_then(|e| e.to_str()) == Some("lua") {
+    if host_file.extension().and_then(|e| e.to_str()) == Some("lua") {
         // Read existing Lua content and modify it
         let lua_content = std::fs::read_to_string(&host_file)
             .context(format!("Failed to read Lua host file: {:?}", host_file))?;
