@@ -90,6 +90,7 @@ enum Commands {
     },
 
     /// Module management commands
+    #[command(alias = "modules")]
     Module {
         #[command(subcommand)]
         action: ModuleAction,
@@ -301,8 +302,12 @@ enum ModuleAction {
 
     /// Enable a module
     Enable {
-        /// Module name or path
-        name: Option<String>,
+        /// Module name(s) or path(s)
+        module_names: Vec<String>,
+
+        /// Enable modules without prompting to run sync afterward
+        #[arg(long)]
+        skip_sync: bool,
     },
 
     /// Disable a module
@@ -451,11 +456,14 @@ fn main() -> Result<()> {
             ModuleAction::List => {
                 commands::module::list(&paths, cli.json)?;
             }
-            ModuleAction::Enable { name } => {
-                if let Some(name) = name {
-                    commands::module::enable(&paths, &name, cli.json)?;
+            ModuleAction::Enable {
+                module_names,
+                skip_sync,
+            } => {
+                if module_names.is_empty() {
+                    commands::module::enable_interactive(&paths, skip_sync)?;
                 } else {
-                    commands::module::enable_interactive(&paths)?;
+                    commands::module::enable(&paths, &module_names, cli.json, skip_sync)?;
                 }
             }
             ModuleAction::Disable { name } => {

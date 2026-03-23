@@ -42,17 +42,18 @@ Update system (respects version constraints)
 List all available modules with status and package counts
 - `--json` - Output in JSON format
 
-### `dcli module enable [<module>]`
-Enable a module (interactive if no name provided)
+### `dcli module enable [<module>...]`
+Enable one or more modules (interactive if no name provided)
 - Detects and prompts for conflicts
 - Uses fzf for interactive selection
+- `--skip-sync` - Enable without prompting to run sync afterward
 - `--json` - Output in JSON format
 
 ### `dcli module disable [<module>]`
 Disable a module (interactive if no name provided)
 - Uses fzf for interactive selection
 - `--json` - Output in JSON format
-added a commands cheat sheet. 
+
 ### `dcli module run-hook [<module>]`
 Run a module's post-install hook
 - Interactive selection if no name provided

@@ -371,6 +371,9 @@ dcli module enable python
 # Full path
 dcli module enable development/python
 
+# Enable several modules in one command
+dcli module enable development/python development/rust --skip-sync
+
 # Interactive mode
 dcli module enable
 ```
