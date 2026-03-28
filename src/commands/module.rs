@@ -29,6 +29,16 @@ struct ModuleActionOutput {
     action: String,
 }
 
+#[derive(Serialize)]
+struct ModuleBatchActionOutput {
+    results: Vec<ModuleActionOutput>,
+}
+
+struct EnableOutcome {
+    output: ModuleActionOutput,
+    changed: bool,
+}
+
 pub fn list(paths: &ConfigPaths, json: bool) -> Result<()> {
     let config = load_config(paths)?;
     let module_manager = ModuleManager::new(paths.clone());
@@ -164,16 +174,93 @@ fn display_module_inline(name: &str, description: &str, pkg_count: usize, is_ena
     println!();
 }
 
-pub fn enable(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<()> {
-    enable_internal(paths, module_name, json, true)
+pub fn enable(
+    paths: &ConfigPaths,
+    module_names: &[String],
+    json: bool,
+    skip_sync: bool,
+) -> Result<()> {
+    let is_batch = module_names.len() > 1;
+    let mut results = Vec::new();
+    let mut changed_count = 0usize;
+
+    if !json && is_batch {
+        println!();
+        println!(
+            "{} Enabling {} module(s)...",
+            "→".blue(),
+            module_names.len()
+        );
+        println!();
+    }
+
+    for module_name in module_names {
+        if !json && is_batch {
+            println!("{} Enabling: {}", "→".blue(), module_name.green());
+        }
+
+        match enable_internal(paths, module_name, json) {
+            Ok(outcome) => {
+                if outcome.changed {
+                    changed_count += 1;
+                }
+                results.push(outcome.output);
+            }
+            Err(err) => {
+                if !json {
+                    eprintln!("{} Failed to enable: {} - {}", "✗".red(), module_name, err);
+                }
+                results.push(ModuleActionOutput {
+                    success: false,
+                    message: err.to_string(),
+                    module: module_name.clone(),
+                    action: "enable".to_string(),
+                });
+            }
+        }
+    }
+
+    if json {
+        if is_batch {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&ModuleBatchActionOutput { results })?
+            );
+        } else if let Some(result) = results.into_iter().next() {
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+        return Ok(());
+    }
+
+    if is_batch {
+        let success_count = results.iter().filter(|r| r.success).count();
+        let failed_count = results.len().saturating_sub(success_count);
+
+        println!();
+        if success_count > 0 {
+            println!(
+                "{} Successfully enabled {} module(s)",
+                "✓".green(),
+                success_count
+            );
+        }
+        if failed_count > 0 {
+            println!(
+                "{} {} module(s) failed to enable",
+                "✗".yellow(),
+                failed_count
+            );
+        }
+    }
+
+    if changed_count > 0 && !skip_sync {
+        prompt_for_sync(paths)?;
+    }
+
+    Ok(())
 }
 
-fn enable_internal(
-    paths: &ConfigPaths,
-    module_name: &str,
-    json: bool,
-    prompt_sync: bool,
-) -> Result<()> {
+fn enable_internal(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<EnableOutcome> {
     let spinner = if !json {
         Some(crate::progress::create_spinner("Checking module..."))
     } else {
@@ -189,20 +276,20 @@ fn enable_internal(
     // Check if already enabled
     if config.enabled_modules.contains(&resolved_name) {
         let message = format!("Module '{}' is already enabled", resolved_name);
-        if json {
-            let output = ModuleActionOutput {
+        if !json {
+            if let Some(s) = spinner {
+                s.finish_with_message(message.clone());
+            }
+        }
+        return Ok(EnableOutcome {
+            output: ModuleActionOutput {
                 success: false,
                 message,
                 module: resolved_name,
                 action: "enable".to_string(),
-            };
-            println!("{}", serde_json::to_string_pretty(&output)?);
-        } else {
-            if let Some(s) = spinner {
-                s.finish_with_message(message);
-            }
-        }
-        return Ok(());
+            },
+            changed: false,
+        });
     }
 
     // Check for conflicts
@@ -210,27 +297,24 @@ fn enable_internal(
 
     // Finish spinner before any prompts
     if let Some(s) = spinner {
-        if conflicts.is_empty() {
-            s.finish_and_clear();
-        } else {
-            s.finish_and_clear();
-        }
+        s.finish_and_clear();
     }
 
     if !conflicts.is_empty() {
         if json {
-            let output = ModuleActionOutput {
-                success: false,
-                message: format!(
-                    "Module '{}' conflicts with enabled module(s): {}",
-                    resolved_name,
-                    conflicts.join(", ")
-                ),
-                module: resolved_name,
-                action: "enable".to_string(),
-            };
-            println!("{}", serde_json::to_string_pretty(&output)?);
-            return Ok(());
+            return Ok(EnableOutcome {
+                output: ModuleActionOutput {
+                    success: false,
+                    message: format!(
+                        "Module '{}' conflicts with enabled module(s): {}",
+                        resolved_name,
+                        conflicts.join(", ")
+                    ),
+                    module: resolved_name,
+                    action: "enable".to_string(),
+                },
+                changed: false,
+            });
         } else {
             println!(
                 "{}",
@@ -255,7 +339,15 @@ fn enable_internal(
                 }
             } else {
                 println!("{}", "Cancelled".yellow());
-                return Ok(());
+                return Ok(EnableOutcome {
+                    output: ModuleActionOutput {
+                        success: false,
+                        message: format!("Cancelled enabling module '{}'", resolved_name),
+                        module: resolved_name,
+                        action: "enable".to_string(),
+                    },
+                    changed: false,
+                });
             }
         }
     }
@@ -266,42 +358,40 @@ fn enable_internal(
     // Save config
     save_config(paths, &config)?;
 
-    if json {
-        let output = ModuleActionOutput {
-            success: true,
-            message: format!("Enabled module '{}'", resolved_name),
-            module: resolved_name,
-            action: "enable".to_string(),
-        };
-        println!("{}", serde_json::to_string_pretty(&output)?);
+    let output = ModuleActionOutput {
+        success: true,
+        message: format!("Enabled module '{}'", resolved_name),
+        module: resolved_name,
+        action: "enable".to_string(),
+    };
+
+    if !json {
+        println!("{}", format!("✓ {}", output.message).green());
+    }
+
+    Ok(EnableOutcome {
+        output,
+        changed: true,
+    })
+}
+
+fn prompt_for_sync(paths: &ConfigPaths) -> Result<()> {
+    println!();
+
+    print!("Run sync now to install packages? [Y/n] ");
+    io::stdout().flush()?;
+
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    let input = input.trim().to_lowercase();
+
+    if input.is_empty() || input == "y" || input == "yes" {
+        println!();
+        crate::commands::sync::run(
+            paths, false, false, false, false, false, false, false, false,
+        )?;
     } else {
-        println!(
-            "{}",
-            format!("✓ Enabled module '{}'", resolved_name).green()
-        );
-
-        // Only prompt to sync if this is a single module enable (not bulk)
-        if prompt_sync {
-            println!();
-
-            // Prompt to sync
-            print!("Run sync now to install packages? [Y/n] ");
-            io::stdout().flush()?;
-
-            let mut input = String::new();
-            io::stdin().read_line(&mut input)?;
-            let input = input.trim().to_lowercase();
-
-            if input.is_empty() || input == "y" || input == "yes" {
-                println!();
-                // Run sync command
-                crate::commands::sync::run(
-                    paths, false, false, false, false, false, false, false, false,
-                )?;
-            } else {
-                println!("Skipped sync. Run 'dcli sync' later to install packages.");
-            }
-        }
+        println!("Skipped sync. Run 'dcli sync' later to install packages.");
     }
 
     Ok(())
@@ -430,7 +520,7 @@ pub fn disable(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<()>
     Ok(())
 }
 
-pub fn enable_interactive(paths: &ConfigPaths) -> Result<()> {
+pub fn enable_interactive(paths: &ConfigPaths, skip_sync: bool) -> Result<()> {
     use std::process::{Command, Stdio};
 
     // Check if fzf is installed
@@ -511,65 +601,8 @@ echo 'Module file not found'"#,
         return Ok(());
     }
 
-    let module_names: Vec<&str> = selected.lines().collect();
-
-    println!();
-    println!(
-        "{} Enabling {} module(s)...",
-        "→".blue(),
-        module_names.len()
-    );
-    println!();
-
-    let mut enabled_count = 0;
-    let mut failed_count = 0;
-
-    for module_name in &module_names {
-        println!("{} Enabling: {}", "→".blue(), module_name.green());
-
-        if let Err(e) = enable_internal(paths, module_name, false, false) {
-            failed_count += 1;
-            eprintln!("{} Failed to enable: {} - {}", "✗".red(), module_name, e);
-        } else {
-            enabled_count += 1;
-        }
-    }
-
-    println!();
-    if enabled_count > 0 {
-        println!(
-            "{} Successfully enabled {} module(s)",
-            "✓".green(),
-            enabled_count
-        );
-
-        // Prompt to sync once for all modules
-        print!("Run sync now to install packages? [Y/n] ");
-        io::stdout().flush()?;
-
-        let mut input = String::new();
-        io::stdin().read_line(&mut input)?;
-        let input = input.trim().to_lowercase();
-
-        if input.is_empty() || input == "y" || input == "yes" {
-            println!();
-            // Run sync command
-            crate::commands::sync::run(
-                paths, false, false, false, false, false, false, false, false,
-            )?;
-        } else {
-            println!("Skipped sync. Run 'dcli sync' later to install packages.");
-        }
-    }
-    if failed_count > 0 {
-        println!(
-            "{} {} module(s) failed to enable",
-            "✗".yellow(),
-            failed_count
-        );
-    }
-
-    Ok(())
+    let module_names: Vec<String> = selected.lines().map(ToOwned::to_owned).collect();
+    enable(paths, &module_names, false, skip_sync)
 }
 
 pub fn disable_interactive(paths: &ConfigPaths) -> Result<()> {
