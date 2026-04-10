@@ -234,38 +234,29 @@ fn install_module_packages(
         return Ok(summary);
     }
 
-    // Separate pacman and flatpak packages
-    let (pacman_pkgs, flatpak_pkgs): (Vec<_>, Vec<_>) = packages
+    // Separate native and flatpak packages
+    let (native_pkgs, flatpak_pkgs): (Vec<_>, Vec<_>) = packages
         .iter()
-        .partition(|p| matches!(p.package_type, PackageType::Pacman));
+        .partition(|p| matches!(p.package_type, PackageType::Native));
 
-    // Install pacman packages
-    if !pacman_pkgs.is_empty() {
-        let pkg_names: Vec<String> = pacman_pkgs.iter().map(|p| p.name.clone()).collect();
+    // Install native packages via backend
+    if !native_pkgs.is_empty() {
+        let pkg_names: Vec<String> = native_pkgs.iter().map(|p| p.name.clone()).collect();
         let config = load_config(paths)?;
-        let aur_helper = crate::config::resolve_aur_helper(&config)?;
+        let backend = crate::backend::create_backend(&config)?;
 
-        let status = std::process::Command::new(&aur_helper)
-            .args(&["-S", "--needed", "--noconfirm"])
-            .args(&pkg_names)
-            .stdin(std::process::Stdio::inherit())
-            .stdout(std::process::Stdio::inherit())
-            .stderr(std::process::Stdio::inherit())
-            .status()
-            .context("Failed to install pacman packages")?;
+        let pkg_refs: Vec<&str> = pkg_names.iter().map(|s| s.as_str()).collect();
+        let success = backend.install_packages_batch(&pkg_refs)?;
 
-        if !status.success() {
-            // On failure, mark all pacman packages as failed
-            let error_msg = format!(
-                "Batch installation failed (exit code: {})",
-                status.code().unwrap_or(-1)
-            );
-            for pkg in pacman_pkgs {
+        if !success {
+            // On failure, mark all native packages as failed
+            let error_msg = "Batch installation failed".to_string();
+            for pkg in native_pkgs {
                 summary.failed.push((pkg.name.clone(), error_msg.clone()));
             }
         } else {
-            // On success, mark all pacman packages as succeeded
-            for pkg in pacman_pkgs {
+            // On success, mark all native packages as succeeded
+            for pkg in native_pkgs {
                 summary.succeeded.push(pkg.name.clone());
             }
         }
@@ -384,14 +375,14 @@ fn install_module_packages_strict_order(
         return Ok(summary);
     }
 
-    // Separate pacman and flatpak packages (preserving order within each type)
-    let (pacman_pkgs, flatpak_pkgs): (Vec<_>, Vec<_>) = packages
+    // Separate native and flatpak packages (preserving order within each type)
+    let (native_pkgs, flatpak_pkgs): (Vec<_>, Vec<_>) = packages
         .iter()
-        .partition(|p| matches!(p.package_type, PackageType::Pacman));
+        .partition(|p| matches!(p.package_type, PackageType::Native));
 
-    // Get AUR helper once
+    // Create backend once
     let config = load_config(paths)?;
-    let aur_helper = crate::config::resolve_aur_helper(&config)?;
+    let backend = crate::backend::create_backend(&config)?;
 
     let total_packages = packages.len() as u64;
 
@@ -400,30 +391,23 @@ fn install_module_packages_strict_order(
     let mut progress =
         DetailedProgress::new(module_name, module_num, total_modules, total_packages);
 
-    // Install pacman packages one at a time
-    for pkg in pacman_pkgs.iter() {
+    // Install native packages one at a time
+    for pkg in native_pkgs.iter() {
         progress.set_current_package(&pkg.name);
 
         let start = std::time::Instant::now();
-        let result = std::process::Command::new(&aur_helper)
-            .args(&["-S", "--needed", "--noconfirm", &pkg.name])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        let result = backend.install_packages_batch(&[&pkg.name]);
 
         let duration = start.elapsed().as_secs_f64();
 
         match result {
-            Ok(status) if status.success() => {
+            Ok(true) => {
                 progress.package_completed(&pkg.name, duration, true);
                 summary.succeeded.push(pkg.name.clone());
             }
-            Ok(status) => {
+            Ok(false) => {
                 progress.package_completed(&pkg.name, duration, false);
-                let error_msg = format!(
-                    "Installation failed (exit code: {})",
-                    status.code().unwrap_or(-1)
-                );
+                let error_msg = "Installation failed".to_string();
                 summary.failed.push((pkg.name.clone(), error_msg));
             }
             Err(e) => {
@@ -478,20 +462,12 @@ fn install_module_packages_strict_order(
 }
 
 /// Refresh package database after repo changes
-fn refresh_package_database() -> Result<()> {
+fn refresh_package_database(paths: &ConfigPaths) -> Result<()> {
     println!("  {} Refreshing package database...", "→".blue());
 
-    let status = std::process::Command::new("sudo")
-        .args(&["pacman", "-Sy"])
-        .stdin(std::process::Stdio::inherit())
-        .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit())
-        .status()
-        .context("Failed to refresh package database")?;
-
-    if !status.success() {
-        return Err(anyhow!("Package database refresh failed"));
-    }
+    let config = load_config(paths)?;
+    let backend = crate::backend::create_backend(&config)?;
+    backend.refresh_db()?;
 
     Ok(())
 }
@@ -586,7 +562,7 @@ fn sync_modules_sequential(
 
         // Step 1.5: Refresh package database if hook ran (likely repo setup)
         if ran_pre_hook {
-            refresh_package_database()?;
+            refresh_package_database(paths)?;
         }
 
         // Step 2: Install module packages
@@ -600,7 +576,7 @@ fn sync_modules_sequential(
             // Check which packages need to be installed
             let total_packages = module_packages.len();
             let pkg_manager = PackageManager::new(paths.clone());
-            let installed_pacman = pkg_manager.get_installed_pacman_packages()?;
+            let installed_pacman = pkg_manager.get_installed_native_packages(&config)?;
             let installed_pacman_map: HashMap<String, String> =
                 installed_pacman.into_iter().collect();
 
@@ -615,7 +591,7 @@ fn sync_modules_sequential(
             let packages_to_install: Vec<Package> = module_packages
                 .into_iter()
                 .filter(|pkg| match pkg.package_type {
-                    PackageType::Pacman => !installed_pacman_map.contains_key(&pkg.name),
+                    PackageType::Native => !installed_pacman_map.contains_key(&pkg.name),
                     PackageType::Flatpak => !installed_flatpak_set.contains(&pkg.name),
                 })
                 .collect();
@@ -910,7 +886,7 @@ pub fn run(
                     let mut flatpak_to_remove: Vec<String> = Vec::new();
 
                     // Get currently installed packages
-                    let installed_pacman = pkg_manager.get_installed_pacman_packages()?;
+                    let installed_pacman = pkg_manager.get_installed_native_packages(&config)?;
                     let installed_pacman_map: HashMap<String, String> =
                         installed_pacman.into_iter().collect();
 
@@ -943,25 +919,23 @@ pub fn run(
 
                     // Remove packages
                     if !pacman_to_remove.is_empty() {
+                        let backend = crate::backend::create_backend(&config)?;
                         println!(
-                            "  {} Removing {} pacman package{} from disabled modules: {}",
+                            "  {} Removing {} native package{} from disabled modules: {}",
                             "→".blue(),
                             pacman_to_remove.len(),
                             if pacman_to_remove.len() == 1 { "" } else { "s" },
                             pacman_to_remove.join(", ")
                         );
 
-                        let aur_helper = crate::config::resolve_aur_helper(&config)?;
-                        let status = std::process::Command::new(&aur_helper)
-                            .args(&["-R", "--noconfirm"])
-                            .args(&pacman_to_remove)
-                            .status()
-                            .context("Failed to remove pacman packages")?;
+                        let pkg_refs: Vec<&str> =
+                            pacman_to_remove.iter().map(|s| s.as_str()).collect();
+                        let success = backend.remove_packages_batch(&pkg_refs)?;
 
-                        if status.success() {
-                            println!("  {} Removed pacman packages", "✓".green());
+                        if success {
+                            println!("  {} Removed packages", "✓".green());
                         } else {
-                            println!("  {} Failed to remove some pacman packages", "!".yellow());
+                            println!("  {} Failed to remove some packages", "!".yellow());
                         }
                     }
 
@@ -1059,7 +1033,7 @@ pub fn run(
     }
 
     // Get installed packages
-    let installed_pacman = pkg_manager.get_installed_pacman_packages()?;
+    let installed_pacman = pkg_manager.get_installed_native_packages(&config)?;
     let flatpak_scope = match config.flatpak_scope {
         FlatpakScope::User => "--user",
         FlatpakScope::System => "--system",
@@ -1068,7 +1042,7 @@ pub fn run(
 
     if !json {
         println!(
-            "  {} Found {} installed pacman packages",
+            "  {} Found {} installed native packages",
             "→".blue(),
             installed_pacman.len()
         );
@@ -1090,7 +1064,7 @@ pub fn run(
                     flatpak_to_install.push(pkg.name.clone());
                 }
             }
-            PackageType::Pacman => {
+            PackageType::Native => {
                 if !installed_pacman_map.contains_key(&pkg.name) {
                     // Package not installed
                     to_install.push(pkg.name.clone());
@@ -1523,29 +1497,22 @@ fn execute_sync(
     flatpak_to_remove: &[String],
     json: bool,
 ) -> Result<()> {
-    // Load config and resolve AUR helper
+    // Load config and create backend
     let config = load_config(paths)?;
-    let aur_helper = crate::config::resolve_aur_helper(&config)?;
+    let backend = crate::backend::create_backend(&config)?;
 
-    // Install packages
+    // Install native packages
     if !to_install.is_empty() {
+        let pkg_refs: Vec<&str> = to_install.iter().map(|s| s.as_str()).collect();
+
         if !json {
             println!();
-
-            let mut install_args = vec!["-S"];
-            let package_refs: Vec<&str> = to_install.iter().map(|s| s.as_str()).collect();
-            install_args.extend(package_refs);
-
-            execute_command(&aur_helper, &install_args, json, false)?;
-
+            // Interactive mode for non-JSON
+            backend.install_packages_batch(&pkg_refs)?;
             println!();
             println!("{}", "✓ Packages synced successfully".green());
         } else {
-            let mut install_args = vec!["--noconfirm", "-S"];
-            let package_refs: Vec<&str> = to_install.iter().map(|s| s.as_str()).collect();
-            install_args.extend(package_refs);
-
-            execute_command(&aur_helper, &install_args, json, false)?;
+            backend.install_packages_batch(&pkg_refs)?;
         }
     }
 
@@ -1573,17 +1540,15 @@ fn execute_sync(
         }
     }
 
-    // Remove packages
+    // Remove native packages
     if !to_remove.is_empty() {
         if !json {
             println!();
             println!("{}", "Removing packages...".blue());
         }
 
-        let mut remove_args: Vec<&str> = vec!["pacman", "-Rs", "--noconfirm"];
-        remove_args.extend(to_remove.iter().map(|s| s.as_str()));
-
-        execute_command("sudo", &remove_args, json, false)?;
+        let pkg_refs: Vec<&str> = to_remove.iter().map(|s| s.as_str()).collect();
+        backend.remove_packages_batch(&pkg_refs)?;
 
         if !json {
             println!("{}", "✓ Packages removed successfully".green());
@@ -2148,7 +2113,7 @@ fn update_state_file(paths: &ConfigPaths, declared: &[Package]) -> Result<()> {
         let version = if pkg.package_type == PackageType::Flatpak {
             get_flatpak_version(&pkg.name).unwrap_or(None)
         } else {
-            get_package_version(&pkg.name).unwrap_or(None)
+            get_package_version(&pkg.name, paths).unwrap_or(None)
         };
 
         if let Some(ver) = version {
@@ -2157,7 +2122,7 @@ fn update_state_file(paths: &ConfigPaths, declared: &[Package]) -> Result<()> {
 
         let type_str = match pkg.package_type {
             PackageType::Flatpak => "flatpak",
-            PackageType::Pacman => "pacman",
+            PackageType::Native => "native",
         };
         writeln!(file, "    type: {}", type_str)?;
     }
@@ -2165,23 +2130,10 @@ fn update_state_file(paths: &ConfigPaths, declared: &[Package]) -> Result<()> {
     Ok(())
 }
 
-fn get_package_version(package: &str) -> Result<Option<String>> {
-    let output = std::process::Command::new("pacman")
-        .args(["-Q", package])
-        .output();
-
-    match output {
-        Ok(out) if out.status.success() => {
-            let result = String::from_utf8_lossy(&out.stdout);
-            let parts: Vec<&str> = result.trim().split_whitespace().collect();
-            if parts.len() >= 2 {
-                Ok(Some(parts[1].to_string()))
-            } else {
-                Ok(None)
-            }
-        }
-        _ => Ok(None),
-    }
+fn get_package_version(package: &str, paths: &ConfigPaths) -> Result<Option<String>> {
+    let config = load_config(paths)?;
+    let backend = crate::backend::create_backend(&config)?;
+    backend.get_package_version(package)
 }
 
 fn get_flatpak_version(package: &str) -> Result<Option<String>> {

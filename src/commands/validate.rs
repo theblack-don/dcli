@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use colored::*;
 use serde_json::json;
 use std::collections::HashMap;
@@ -10,7 +10,15 @@ use crate::lua::service_profile::load_service_profile;
 use crate::package::PackageManager;
 
 pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> {
-    if !json {
+    run_internal(paths, check_packages, json, false)
+}
+
+pub fn run_quiet(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> {
+    run_internal(paths, check_packages, json, true)
+}
+
+fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bool) -> Result<()> {
+    if !json && !quiet {
         println!(
             "{}",
             "=== Validating arch-config Structure ===".blue().bold()
@@ -23,7 +31,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     let mut checks = Vec::new();
 
     // 1. Check if arch-config directory exists
-    if !json {
+    if !json && !quiet {
         println!("{} Checking arch-config directory...", "→".blue());
     }
     if !paths.config_dir.exists() {
@@ -43,7 +51,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
         }
         anyhow::bail!("arch-config directory not found");
     }
-    if !json {
+    if !json && !quiet {
         println!("  {} Directory exists", "✓".green());
     }
     checks.push(json!({
@@ -59,7 +67,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
         paths.config_file.clone()
     };
     let has_config = config_path.exists();
-    if !json {
+    if !json && !quiet {
         println!("{} Checking config.yaml/config.lua...", "→".blue());
     }
     if !has_config {
@@ -76,7 +84,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     } else {
         match load_config(paths) {
             Ok(config) => {
-                if !json {
+                if !json && !quiet {
                     println!(
                         "  {} Valid config syntax ({})",
                         "✓".green(),
@@ -96,7 +104,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                         println!("  {} Missing 'host' field in config.yaml", "⚠".yellow());
                     }
                 } else {
-                    if !json {
+                    if !json && !quiet {
                         println!("  {} Host configured: {}", "✓".green(), config.host);
                     }
                     checks.push(json!({
@@ -106,7 +114,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                     }));
                 }
 
-                if !json {
+                if !json && !quiet {
                     println!("  {} enabled_modules is valid array", "✓".green());
                 }
                 checks.push(json!({
@@ -130,19 +138,19 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     }
 
     // 3. Check packages directory structure (old structure - now optional)
-    if !json {
+    if !json && !quiet {
         println!("{} Checking packages directory structure...", "→".blue());
     }
     if !paths.packages_dir.exists() {
         // This is OK for new structure - just inform user
-        if !json {
+        if !json && !quiet {
             println!(
                 "  {} packages directory not found (using new structure)",
                 "✓".green()
             );
         }
     } else {
-        if !json {
+        if !json && !quiet {
             println!("  {} packages directory exists", "✓".green());
         }
 
@@ -152,7 +160,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             match std::fs::read_to_string(&base_file) {
                 Ok(content) => {
                     if serde_yaml::from_str::<serde_yaml::Value>(&content).is_ok() {
-                        if !json {
+                        if !json && !quiet {
                             println!("  {} base.yaml is valid", "✓".green());
                         }
                         checks.push(json!({
@@ -201,7 +209,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
         // Check hosts directory
         let hosts_dir = paths.hosts_dir();
         if hosts_dir.exists() {
-            if !json {
+            if !json && !quiet {
                 println!("  {} hosts directory exists", "✓".green());
             }
             checks.push(json!({
@@ -223,7 +231,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     }
 
     // 4. Check modules directory structure
-    if !json {
+    if !json && !quiet {
         println!("{} Checking modules directory...", "→".blue());
     }
     let modules_dir = paths.modules_dir();
@@ -239,7 +247,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             println!("  {} modules directory not found", "✗".red());
         }
     } else {
-        if !json {
+        if !json && !quiet {
             println!("  {} modules directory exists", "✓".green());
         }
 
@@ -297,14 +305,14 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                     Ok(content) => {
                         if serde_yaml::from_str::<serde_yaml::Value>(&content).is_err() {
                             errors += 1;
-                            if !json {
+                            if !json && !quiet {
                                 println!("  {} Invalid YAML syntax: {}", "✗".red(), module_name);
                             }
                         }
                     }
                     Err(e) => {
                         errors += 1;
-                        if !json {
+                        if !json && !quiet {
                             println!("  {} Failed to read {}: {}", "✗".red(), module_name, e);
                         }
                     }
@@ -314,20 +322,20 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                 let lua_result = crate::lua::validate_lua_module_detailed(path);
 
                 if lua_result.valid {
-                    if !json {
+                    if !json && !quiet {
                         println!("  {} Valid Lua module: {}", "✓".green(), module_name);
                     }
                     // Show warnings even for valid modules
                     for warning in &lua_result.warnings {
                         warnings += 1;
-                        if !json {
+                        if !json && !quiet {
                             println!("    {} {}", "⚠".yellow(), warning);
                         }
                     }
                 } else {
                     errors += lua_result.errors.len();
                     warnings += lua_result.warnings.len();
-                    if !json {
+                    if !json && !quiet {
                         println!("  {} Invalid Lua module: {}", "✗".red(), module_name);
                         for error in &lua_result.errors {
                             println!("    {} {}", "✗".red(), error.message);
@@ -348,7 +356,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             // Check for duplicate base names
             if let Some(existing) = module_names.get(&base_name) {
                 errors += 1;
-                if !json {
+                if !json && !quiet {
                     println!(
                         "  {} Duplicate module base name: '{}'",
                         "✗".red(),
@@ -370,7 +378,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             let depth = module_name.matches('/').count();
             if depth > 1 {
                 warnings += 1;
-                if !json {
+                if !json && !quiet {
                     println!(
                         "  {} Module nested deeper than recommended (max 1 level): {}",
                         "⚠".yellow(),
@@ -380,7 +388,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             }
         }
 
-        if !json {
+        if !json && !quiet {
             println!("  {} Found {} module(s)", "✓".green(), module_count);
         }
         checks.push(json!({
@@ -410,7 +418,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
 
             if yaml_conflict.exists() || lua_conflict.exists() {
                 errors += 1;
-                if !json {
+                if !json && !quiet {
                     let conflict_type = if yaml_conflict.exists() {
                         "yaml"
                     } else {
@@ -430,13 +438,13 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     }
 
     // 5. Validate enabled modules exist
-    if !json {
+    if !json && !quiet {
         println!("{} Checking enabled modules...", "→".blue());
     }
     if has_config {
         if let Ok(config) = load_config(paths) {
             if config.enabled_modules.is_empty() {
-                if !json {
+                if !json && !quiet {
                     println!("  {} No modules enabled", "✓".green());
                 }
             } else {
@@ -456,7 +464,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                     if !exists {
                         errors += 1;
                         all_exist = false;
-                        if !json {
+                        if !json && !quiet {
                             println!("  {} Enabled module not found: {}", "✗".red(), module);
                             println!(
                                 "      Expected: {}, {}, {}/module.yaml, or {}/module.lua",
@@ -481,7 +489,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     }
 
     // 6. Validate services configuration
-    if !json {
+    if !json && !quiet {
         println!("{} Checking services configuration...", "→".blue());
     }
     if has_config {
@@ -489,7 +497,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             let total_services = config.services.enabled.len() + config.services.disabled.len();
 
             if total_services == 0 {
-                if !json {
+                if !json && !quiet {
                     println!("  {} No services configured", "✓".green());
                 }
             } else {
@@ -502,7 +510,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
 
                 if !systemctl_available {
                     errors += 1;
-                    if !json {
+                    if !json && !quiet {
                         println!(
                             "  {} systemctl not found but services are configured",
                             "✗".red()
@@ -526,7 +534,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
 
                     if !invalid_services.is_empty() {
                         errors += invalid_services.len();
-                        if !json {
+                        if !json && !quiet {
                             println!(
                                 "  {} Found {} invalid service name(s):",
                                 "✗".red(),
@@ -537,7 +545,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                             }
                         }
                     } else {
-                        if !json {
+                        if !json && !quiet {
                             println!(
                                 "  {} {} service(s) configured ({} enabled, {} disabled)",
                                 "✓".green(),
@@ -559,7 +567,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     }
 
     // 7. Validate default applications configuration
-    if !json {
+    if !json && !quiet {
         println!("{} Checking default applications...", "→".blue());
     }
     if has_config {
@@ -568,7 +576,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             let total_defaults = apps_map.len() + config.default_apps.mime_types.len();
 
             if total_defaults == 0 {
-                if !json {
+                if !json && !quiet {
                     println!("  {} No default applications configured", "✓".green());
                 }
             } else {
@@ -581,7 +589,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
 
                 if !xdg_mime_available {
                     warnings += 1;
-                    if !json {
+                    if !json && !quiet {
                         println!(
                             "  {} xdg-mime not found but default apps are configured",
                             "⚠".yellow()
@@ -619,7 +627,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
 
                     if !invalid_apps.is_empty() {
                         errors += invalid_apps.len();
-                        if !json {
+                        if !json && !quiet {
                             println!(
                                 "  {} Found {} invalid .desktop file(s):",
                                 "✗".red(),
@@ -633,7 +641,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                             );
                         }
                     } else {
-                        if !json {
+                        if !json && !quiet {
                             println!(
                                 "  {} {} default application(s) configured",
                                 "✓".green(),
@@ -652,7 +660,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     }
 
     // 8. Check state directory
-    if !json {
+    if !json && !quiet {
         println!("{} Checking state directory...", "→".blue());
     }
     if !paths.state_dir.exists() {
@@ -670,14 +678,14 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
             );
         }
     } else {
-        if !json {
+        if !json && !quiet {
             println!("  {} state directory exists", "✓".green());
         }
 
         let gitignore = paths.state_dir.join(".gitignore");
         if !gitignore.exists() {
             warnings += 1;
-            if !json {
+            if !json && !quiet {
                 println!(
                     "  {} state/.gitignore not found (state files may be committed to git)",
                     "⚠".yellow()
@@ -688,7 +696,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
 
     // 9. Validate package existence (optional)
     if check_packages {
-        if !json {
+        if !json && !quiet {
             println!(
                 "{} Checking if packages exist in repositories...",
                 "→".blue()
@@ -696,53 +704,52 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
         }
 
         if let Ok(config) = load_config(paths) {
-            let aur_helper = crate::config::resolve_aur_helper(&config).ok();
-            if aur_helper.is_none() {
+            let backend = crate::backend::create_backend(&config).ok();
+            if backend.is_none() {
                 warnings += 1;
-                if !json {
+                if !json && !quiet {
                     println!(
-                        "  {} No AUR helper (paru/yay) found - skipping package validation",
+                        "  {} Could not create package backend - skipping package validation",
                         "⚠".yellow()
                     );
-                    println!("      Install paru or yay to enable package existence checking");
                 }
             } else {
+                let backend = backend.unwrap();
                 let pkg_manager = PackageManager::new(paths.clone());
                 if let Ok(declared) = pkg_manager.get_declared_packages(&config) {
-                    let pacman_packages: Vec<_> = declared
+                    let native_packages: Vec<_> = declared
                         .iter()
-                        .filter(|p| matches!(p.package_type, crate::config::PackageType::Pacman))
+                        .filter(|p| matches!(p.package_type, crate::config::PackageType::Native))
                         .map(|p| p.name.as_str())
                         .collect();
 
-                    if pacman_packages.is_empty() {
-                        if !json {
+                    if native_packages.is_empty() {
+                        if !json && !quiet {
                             println!("  {} No packages to validate", "✓".green());
                         }
                     } else {
-                        if !json {
+                        if !json && !quiet {
                             println!(
                                 "  {} Checking {} package(s) (this may take a moment)...",
                                 "ℹ".blue(),
-                                pacman_packages.len()
+                                native_packages.len()
                             );
                         }
 
-                        let invalid =
-                            check_packages_batch(&pacman_packages, aur_helper.as_deref())?;
+                        let invalid = check_packages_with_backend(&native_packages, &*backend)?;
 
                         if invalid.is_empty() {
-                            if !json {
+                            if !json && !quiet {
                                 println!(
                                     "  {} All {} package(s) exist in repositories",
                                     "✓".green(),
-                                    pacman_packages.len()
+                                    native_packages.len()
                                 );
                             }
                             checks.push(json!({
                                 "check": "packages_exist",
                                 "status": "ok",
-                                "count": pacman_packages.len()
+                                "count": native_packages.len()
                             }));
                         } else {
                             errors += invalid.len();
@@ -776,7 +783,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     // 7. Validate service profiles
     let services_dir = paths.services_dir();
     if services_dir.exists() {
-        if !json {
+        if !json && !quiet {
             println!("{} Checking service profiles...", "→".blue());
         }
 
@@ -806,7 +813,7 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
 
             match load_service_profile(path) {
                 Ok(_) => {
-                    if !json {
+                    if !json && !quiet {
                         println!("  {} {}", "✓".green(), relative_name);
                     }
                 }
@@ -828,11 +835,11 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
         }
 
         if profile_count == 0 {
-            if !json {
+            if !json && !quiet {
                 println!("  {} No service profiles found", "ℹ".blue());
             }
         } else if profile_errors == 0 {
-            if !json {
+            if !json && !quiet {
                 println!(
                     "  {} All {} service profile(s) valid",
                     "✓".green(),
@@ -858,6 +865,16 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
                 "checks": checks
             })
         );
+    } else if quiet {
+        // Quiet mode - only show brief result
+        if errors == 0 && warnings == 0 {
+            println!("{}", "✓ Configuration is valid".green());
+        } else if errors == 0 {
+            println!("{}", "⚠ Configuration is valid with warnings".yellow());
+        } else {
+            println!("{}", "✗ Configuration has errors".red());
+            anyhow::bail!("Validation failed");
+        }
     } else {
         println!();
         println!("{}", "=== Validation Summary ===".blue().bold());
@@ -889,31 +906,16 @@ pub fn run(paths: &ConfigPaths, check_packages: bool, json: bool) -> Result<()> 
     Ok(())
 }
 
-fn check_packages_batch(packages: &[&str], aur_helper: Option<&str>) -> Result<Vec<String>> {
+/// Check packages using the backend's check_package_exists method
+fn check_packages_with_backend(
+    packages: &[&str],
+    backend: &dyn crate::backend::PkgBackend,
+) -> Result<Vec<String>> {
     let mut invalid = Vec::new();
 
     for &pkg in packages {
-        // Check official repos first
-        let status = Command::new("pacman")
-            .args(["-Si", pkg])
-            .output()
-            .context("Failed to run pacman -Si")?;
-
-        if status.status.success() {
+        if backend.check_package_exists(pkg) {
             continue;
-        }
-
-        // Check AUR with timeout
-        if let Some(helper) = aur_helper {
-            let status = Command::new("timeout")
-                .args(["5", helper, "-Si", pkg])
-                .output();
-
-            if let Ok(output) = status {
-                if output.status.success() {
-                    continue;
-                }
-            }
         }
 
         invalid.push(pkg.to_string());

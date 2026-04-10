@@ -16,7 +16,7 @@ const USER_DOCS: &[&str] = &[
     "SERVICES.md",
 ];
 
-/// Initialize arch-config directory structure
+/// Initialize dcli configuration directory structure
 pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, advanced_lua: bool) -> Result<()> {
     if bootstrap_blackdon {
         return bootstrap_blackdon_config(paths);
@@ -26,12 +26,12 @@ pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, advanced_lua: bool) ->
         return run_advanced_lua(paths);
     }
 
-    println!("{}", "=== Initializing arch-config ===".blue());
+    println!("{}", "=== Initializing dcli configuration ===".blue());
     println!();
 
     // Check if already exists
     if paths.config_dir.exists() {
-        println!("{}", "arch-config directory already exists".yellow());
+        println!("{}", "dcli config directory already exists".yellow());
         println!("Location: {}", paths.config_dir.display());
         print!("Reinitialize? [y/N] ");
         io::stdout().flush()?;
@@ -45,10 +45,31 @@ pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, advanced_lua: bool) ->
         }
     }
 
+    // Detect package manager type
+    let pkg_manager_type = crate::config::detect_package_manager_type().unwrap_or_else(|_| {
+        println!(
+            "{} Could not auto-detect package manager, defaulting to pacman",
+            "⚠".yellow()
+        );
+        crate::config::PackageManagerType::Pacman
+    });
+
+    let pkg_manager_str = match pkg_manager_type {
+        crate::config::PackageManagerType::Pacman => "pacman",
+        crate::config::PackageManagerType::Apt => "apt",
+    };
+
+    println!(
+        "{} Detected package manager: {}",
+        "→".blue(),
+        pkg_manager_str.green()
+    );
+    println!();
+
     // Create NEW directory structure (no packages/ parent directory)
     println!("{} Creating directory structure...", "→".blue());
 
-    fs::create_dir_all(&paths.config_dir).context("Failed to create arch-config directory")?;
+    fs::create_dir_all(&paths.config_dir).context("Failed to create dcli config directory")?;
 
     // New structure: hosts/, modules/, scripts/, state/ at top level
     fs::create_dir_all(paths.config_dir.join("hosts"))
@@ -134,12 +155,16 @@ pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, advanced_lua: bool) ->
         let config_content = format!(
             r#"# dcli configuration pointer
 # This file points to the active host configuration
-# The full configuration lives in hosts/{}.yaml
+# The full configuration lives in hosts/{hostname}.yaml
 
 # Active host
-host: {}
+host: {hostname}
+
+# Package manager: pacman (Arch) or apt (Debian/Ubuntu)
+package_manager: {pkg_manager}
 "#,
-            hostname, hostname
+            hostname = hostname,
+            pkg_manager = pkg_manager_str
         );
 
         fs::write(&config_file, config_content).context("Failed to create config.yaml")?;
@@ -148,12 +173,14 @@ host: {}
         println!("  {} config.yaml already exists", "→".yellow());
     }
 
-    // Create base.yaml in modules/ (new location)
+    // Create base.yaml in modules/ (new location) - distro-aware
     let base_file = paths.config_dir.join("modules/base.yaml");
     if !base_file.exists() {
         println!("{} Creating modules/base.yaml...", "→".blue());
 
-        let base_content = r#"# Base packages installed on all systems
+        let base_content = match pkg_manager_type {
+            crate::config::PackageManagerType::Pacman => {
+                r#"# Base packages installed on all systems
 # These packages are included regardless of host or modules
 
 description: Base system packages
@@ -182,7 +209,34 @@ packages:
   - paru         # AUR helper (required for AUR package management)
   - fzf          # Fuzzy finder (required for dcli search/module/backup TUI)
   - timeshift    # System backup tool (required for dcli backup commands)
-"#;
+"#
+                .to_string()
+            }
+            crate::config::PackageManagerType::Apt => {
+                r#"# Base packages installed on all systems
+# These packages are included regardless of host or modules
+
+description: Base system packages
+
+packages:
+  # Essential build tools
+  - build-essential
+
+  # Basic tools (uncomment as needed)
+  # - git
+  # - vim
+  # - neovim
+  # - htop
+  # - curl
+  # - wget
+
+  # dcli dependencies
+  - fzf          # Fuzzy finder (required for dcli search/module/backup TUI)
+  - timeshift    # System backup tool (required for dcli backup commands)
+"#
+                .to_string()
+            }
+        };
 
         fs::write(&base_file, base_content).context("Failed to create base.yaml")?;
         println!("  {} modules/base.yaml", "✓".green());
@@ -198,12 +252,33 @@ packages:
     if !host_file.exists() {
         println!("{} Creating host configuration...", "→".blue());
 
-        let host_content = format!(
-            r#"# Host configuration for {}
-# {}
+        let pkg_manager_section = match pkg_manager_type {
+            crate::config::PackageManagerType::Pacman => format!(
+                r#"# AUR helper to use (auto-detects paru or yay if not specified)
+# aur_helper: paru   # Options: paru, yay, or any AUR helper
 
-host: {}
-description: {}
+# Update hooks (optional - run scripts before/after system updates)
+# update_hooks:
+#   pre_update: "scripts/pre-update.sh"   # Run before system update
+#   post_update: "scripts/post-update.sh" # Run after flatpak update
+#   behavior: ask                          # Options: ask, always, once, skip
+#   devel: false                           # Set to true to always use --devel flag (updates -git packages)"#
+            ),
+            crate::config::PackageManagerType::Apt => format!(
+                r#"# Update hooks (optional - run scripts before/after system updates)
+# update_hooks:
+#   pre_update: "scripts/pre-update.sh"   # Run before system update
+#   post_update: "scripts/post-update.sh" # Run after update
+#   behavior: ask                          # Options: ask, always, once, skip"#
+            ),
+        };
+
+        let host_content = format!(
+            r#"# Host configuration for {hostname}
+# {description}
+
+host: {hostname}
+description: {description}
 
 # Import shared configurations (optional)
 # Example:
@@ -234,25 +309,20 @@ system_backups:
   enabled: true           # Global toggle for system backups
   backup_on_sync: true    # Create backup during dcli sync
   backup_on_update: true  # Create backup during dcli update
-  tool: {}                # Backup tool: timeshift or snapper
+  tool: {backup_tool}     # Backup tool: timeshift or snapper
   snapper_config: root    # Snapper config name (if using snapper)
   max_backups: 5          # Keep last N backups (0 = unlimited)
-
-# Update hooks (optional - run scripts before/after system updates)
-# update_hooks:
-#   pre_update: "scripts/pre-update.sh"   # Run before yay -Syu
-#   post_update: "scripts/post-update.sh" # Run after flatpak update
-#   behavior: ask                          # Options: ask, always, once, skip
-#   devel: false                           # Set to true to always use --devel flag (updates -git packages)
 
 # Settings
 flatpak_scope: user
 auto_prune: false
 
-# AUR helper to use (auto-detects paru or yay if not specified)
-# aur_helper: paru   # Options: paru, yay, or any AUR helper
+{pkg_manager_section}
 "#,
-            hostname, machine_desc, hostname, machine_desc, backup_tool
+            hostname = hostname,
+            description = machine_desc,
+            backup_tool = backup_tool,
+            pkg_manager_section = pkg_manager_section
         );
 
         fs::write(&host_file, host_content).context("Failed to create host file")?;
@@ -290,10 +360,14 @@ post_install_hook: ""
     }
 
     println!();
-    println!("{}", "✓ arch-config initialized successfully!".green());
+    println!("{}", "✓ dcli initialized successfully!".green());
     println!();
     println!("{}", "Structure:".bold());
     println!("  config.yaml          → Points to hosts/{}.yaml", hostname);
+    println!(
+        "                         (package_manager: {})",
+        pkg_manager_str
+    );
     println!("  hosts/{}.yaml   → Your full configuration", hostname);
     println!("  modules/base.yaml    → Base packages for all hosts");
     println!("  modules/             → Optional package modules");

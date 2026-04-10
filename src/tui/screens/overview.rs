@@ -147,20 +147,24 @@ impl OverviewScreenState {
     }
 
     fn get_installed_package_count(&self) -> Result<usize> {
-        // Try to count installed pacman packages
-        let output = std::process::Command::new("pacman").args(["-Q"]).output()?;
-
-        if output.status.success() {
-            let count = String::from_utf8_lossy(&output.stdout).lines().count();
-            Ok(count)
-        } else {
-            Ok(0)
+        // Try to count installed native packages via backend
+        if let Ok(config) = crate::config::load_config(&crate::config::ConfigPaths::new()?) {
+            if let Ok(backend) = crate::backend::create_backend(&config) {
+                if let Ok(installed) = backend.get_installed_packages() {
+                    return Ok(installed.len());
+                }
+            }
         }
+        Ok(0)
     }
 
     fn build_config_tree(&self, config_dir: &PathBuf) -> Result<Vec<String>> {
         let mut tree = Vec::new();
-        tree.push("📁 arch-config/".to_string());
+        let dir_name = config_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("dcli");
+        tree.push(format!("📁 {}/", dir_name));
 
         // Walk the directory structure
         let mut entries: Vec<_> = WalkDir::new(config_dir)

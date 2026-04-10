@@ -3,7 +3,7 @@ name = "dcli"
 version = "0.2.0"
 edition = "2021"
 authors = ["Don"]
-description = "A declarative package management CLI tool for Arch Linux, inspired by NixOS"
+description = "A declarative package management CLI tool for Linux, inspired by NixOS"
 license = "0BSD"
 
 [[bin]]

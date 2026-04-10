@@ -95,7 +95,13 @@ pub struct Config {
     #[serde(default)]
     pub editor: Option<String>,
 
+    /// Package manager type: pacman (Arch) or apt (Debian/Ubuntu)
+    /// Auto-detected during `dcli init`, can be overridden
+    #[serde(default)]
+    pub package_manager: Option<PackageManagerType>,
+
     /// AUR helper to use for package management (paru, yay, etc.)
+    /// Only applicable when package_manager is "pacman"
     #[serde(default)]
     pub aur_helper: Option<String>,
 
@@ -181,6 +187,11 @@ impl Config {
         // If description is empty, use imported description
         if self.description.is_empty() && !other.description.is_empty() {
             self.description = other.description;
+        }
+
+        // If package_manager not set, use imported value
+        if self.package_manager.is_none() && other.package_manager.is_some() {
+            self.package_manager = other.package_manager;
         }
 
         // Note: host, snapper_config, flatpak_scope, auto_prune from main file always win
@@ -741,19 +752,32 @@ impl PackageEntry {
                 if name.starts_with("flatpak:") {
                     PackageType::Flatpak
                 } else {
-                    PackageType::Pacman
+                    PackageType::Native
                 }
             }
-            PackageEntry::WithType { r#type, .. } => r#type.clone().unwrap_or(PackageType::Pacman),
+            PackageEntry::WithType { r#type, .. } => r#type.clone().unwrap_or(PackageType::Native),
         }
     }
 }
 
+/// The type of a package entry (native system package or flatpak)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PackageType {
+    /// Native system package (pacman on Arch, apt on Debian, etc.)
+    #[serde(alias = "pacman", alias = "native", rename = "native")]
+    Native,
+    #[serde(rename = "flatpak")]
+    Flatpak,
+}
+
+/// The system package manager to use for native package operations
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum PackageType {
+pub enum PackageManagerType {
+    /// Arch Linux pacman (with AUR helper support)
     Pacman,
-    Flatpak,
+    /// Debian/Ubuntu apt
+    Apt,
 }
 
 /// Package list file (base.yaml, host files, legacy modules)
@@ -1190,7 +1214,7 @@ pub struct InstalledPackage {
 
 #[allow(dead_code)]
 fn default_package_type() -> PackageType {
-    PackageType::Pacman
+    PackageType::Native
 }
 
 /// Configuration paths
@@ -1210,13 +1234,30 @@ pub struct ConfigPaths {
 }
 
 impl ConfigPaths {
-    /// Create configuration paths from environment or defaults
+    /// Create configuration paths from environment or defaults.
+    /// Checks for config directories in this order:
+    /// 1. DCLI_CONFIG_DIR env var (if set)
+    /// 2. ARCH_CONFIG_DIR env var (legacy, if set)
+    /// 3. ~/.config/dcli/ (new default)
+    /// 4. ~/.config/arch-config/ (legacy fallback)
     pub fn new() -> Result<Self> {
-        let config_dir = if let Ok(custom) = std::env::var("ARCH_CONFIG_DIR") {
+        let config_dir = if let Ok(custom) = std::env::var("DCLI_CONFIG_DIR") {
+            PathBuf::from(custom)
+        } else if let Ok(custom) = std::env::var("ARCH_CONFIG_DIR") {
             PathBuf::from(custom)
         } else {
             let home = std::env::var("HOME").context("HOME environment variable not set")?;
-            PathBuf::from(home).join(".config/arch-config")
+            let new_path = PathBuf::from(&home).join(".config/dcli");
+            let legacy_path = PathBuf::from(&home).join(".config/arch-config");
+
+            if new_path.exists() {
+                new_path
+            } else if legacy_path.exists() {
+                legacy_path
+            } else {
+                // Default to new path for fresh installs
+                new_path
+            }
         };
 
         let config_file = config_dir.join("config.yaml");
@@ -1404,12 +1445,33 @@ pub fn declared_packages_paths(paths: &ConfigPaths) -> Result<(PathBuf, PathBuf)
 /// Also handles import: directive for loading additional config files
 /// Now supports both YAML and Lua config files
 pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
+    // Read the pointer config to extract package_manager before resolving
+    let pointer_pkg_manager = read_pointer_package_manager(paths);
+
     let config_path = resolve_config_path(paths)?;
-    load_config_from_file(paths, &config_path)
+    let mut config = load_config_from_file(paths, &config_path)?;
+
+    // If the pointer config specified a package_manager, apply it to the loaded config
+    // (the pointer config is the authoritative source for this field)
+    if let Some(pm) = pointer_pkg_manager {
+        config.package_manager = Some(pm);
+    }
+
+    Ok(config)
+}
+
+/// Read the package_manager field from the pointer config.yaml (if it's a pointer)
+fn read_pointer_package_manager(paths: &ConfigPaths) -> Option<PackageManagerType> {
+    let content = std::fs::read_to_string(&paths.config_file).ok()?;
+    if !is_pointer_config_raw(&content) {
+        return None;
+    }
+    let config: Config = serde_yaml::from_str(&content).ok()?;
+    config.package_manager
 }
 
 /// Check if a config file is a "pointer" config by examining raw YAML content
-/// A pointer config only has the "host" field (and maybe comments)
+/// A pointer config only has the "host" field (and optionally "package_manager")
 fn is_pointer_config_raw(yaml_content: &str) -> bool {
     // Parse as a raw YAML value to check field count
     let value: serde_yaml::Value = match serde_yaml::from_str(yaml_content) {
@@ -1417,10 +1479,14 @@ fn is_pointer_config_raw(yaml_content: &str) -> bool {
         Err(_) => return false,
     };
 
-    // Check if it's a mapping with only "host" field
+    // Check if it's a mapping with only pointer fields (host, and optionally package_manager)
     if let serde_yaml::Value::Mapping(map) = value {
-        // A pointer config should only have "host" field
-        if map.len() == 1 && map.contains_key(&serde_yaml::Value::String("host".to_string())) {
+        let has_host = map.contains_key(&serde_yaml::Value::String("host".to_string()));
+        let has_pkg_mgr =
+            map.contains_key(&serde_yaml::Value::String("package_manager".to_string()));
+
+        // A pointer config has "host" and optionally "package_manager", nothing else
+        if has_host && (map.len() == 1 || (map.len() == 2 && has_pkg_mgr)) {
             return true;
         }
     }
@@ -2183,6 +2249,73 @@ pub fn resolve_editor(config: &Config) -> Result<String> {
     )
 }
 
+/// Resolve the effective package manager type from config or auto-detect from the system.
+/// Resolution order: 1) config.package_manager, 2) auto-detect from /etc/os-release
+pub fn resolve_package_manager(config: &Config) -> Result<PackageManagerType> {
+    // Priority 1: Config file setting
+    if let Some(ref pm) = config.package_manager {
+        return Ok(pm.clone());
+    }
+
+    // Priority 2: Auto-detect from system
+    detect_package_manager_type()
+}
+
+/// Detect the package manager type from the system
+pub fn detect_package_manager_type() -> Result<PackageManagerType> {
+    // Check /etc/os-release for distro family
+    if let Ok(content) = std::fs::read_to_string("/etc/os-release") {
+        let id = content
+            .lines()
+            .find(|l| l.starts_with("ID="))
+            .map(|l| l.trim_start_matches("ID=").trim_matches('"').to_lowercase());
+        let id_like = content
+            .lines()
+            .find(|l| l.starts_with("ID_LIKE="))
+            .map(|l| {
+                l.trim_start_matches("ID_LIKE=")
+                    .trim_matches('"')
+                    .to_lowercase()
+            });
+
+        if let Some(ref id) = id {
+            // Direct ID matches
+            match id.as_str() {
+                "arch" | "manjaro" | "endeavouros" | "garuda" | "cachyos" | "artix" => {
+                    return Ok(PackageManagerType::Pacman);
+                }
+                "debian" | "ubuntu" | "pop" | "linuxmint" | "elementary" | "zorin" | "pikaos"
+                | "pika" | "neon" | "kali" | "raspbian" | "mx" => {
+                    return Ok(PackageManagerType::Apt);
+                }
+                _ => {}
+            }
+        }
+
+        // Check ID_LIKE for derivative distros
+        if let Some(ref id_like) = id_like {
+            if id_like.contains("arch") {
+                return Ok(PackageManagerType::Pacman);
+            }
+            if id_like.contains("debian") || id_like.contains("ubuntu") {
+                return Ok(PackageManagerType::Apt);
+            }
+        }
+    }
+
+    // Fallback: check which package manager binaries exist
+    if which::which("pacman").is_ok() {
+        return Ok(PackageManagerType::Pacman);
+    }
+    if which::which("apt").is_ok() {
+        return Ok(PackageManagerType::Apt);
+    }
+
+    anyhow::bail!(
+        "Could not detect package manager. Please set 'package_manager: pacman' or 'package_manager: apt' in your config.yaml."
+    )
+}
+
 /// Resolve the AUR helper to use for package management
 /// Resolution order: 1) config.aur_helper, 2) auto-detect (paru, then yay)
 pub fn resolve_aur_helper(config: &Config) -> Result<String> {
@@ -2221,7 +2354,7 @@ mod tests {
     fn test_package_entry_simple() {
         let entry = PackageEntry::Simple("vim".to_string());
         assert_eq!(entry.name(), "vim");
-        assert_eq!(entry.package_type(), PackageType::Pacman);
+        assert_eq!(entry.package_type(), PackageType::Native);
     }
 
     #[test]
@@ -2235,9 +2368,9 @@ mod tests {
     fn test_package_entry_with_type() {
         let entry = PackageEntry::WithType {
             name: "vim".to_string(),
-            r#type: Some(PackageType::Pacman),
+            r#type: Some(PackageType::Native),
         };
         assert_eq!(entry.name(), "vim");
-        assert_eq!(entry.package_type(), PackageType::Pacman);
+        assert_eq!(entry.package_type(), PackageType::Native);
     }
 }

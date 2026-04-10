@@ -23,18 +23,14 @@ struct BackupMetadata {
 
 /// Create a config backup
 pub fn save_config(paths: &ConfigPaths, backup_type: &str, json: bool) -> Result<()> {
-    // Step 1: Run validation
+    // Step 1: Run validation (quiet mode - no verbose output)
     // Run validation (use the validate command logic)
     // If validation fails, it will return an error
-    let validation_result = crate::commands::validate::run(paths, false, false);
-
-    // Show a brief spinner after validation completes for visual polish
     if !json {
-        let spinner = crate::progress::create_spinner("Validating configuration...");
-        spinner.enable_steady_tick(std::time::Duration::from_millis(100));
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        spinner.finish_and_clear();
+        print!("Validating configuration... ");
     }
+
+    let validation_result = crate::commands::validate::run_quiet(paths, false, false);
 
     // Check if validation passed
     if let Err(e) = validation_result {
@@ -47,14 +43,12 @@ pub fn save_config(paths: &ConfigPaths, backup_type: &str, json: bool) -> Result
                     .bold()
             );
             println!();
-            println!("Fix the errors above before creating a backup.");
-            println!("You can run 'dcli validate' to see detailed validation results.");
+            println!("Run 'dcli validate' to see detailed validation results.");
         }
         anyhow::bail!("Validation failed: {}", e);
     }
 
     if !json {
-        println!("{}", "✓ Validation passed".green());
         println!();
     }
 

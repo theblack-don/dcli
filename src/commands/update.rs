@@ -2,12 +2,12 @@ use anyhow::{Context, Result};
 use colored::*;
 use std::process::Command;
 
-use crate::config::{load_config, resolve_aur_helper, ConfigPaths};
+use crate::config::{load_config, ConfigPaths};
 
 pub fn run(paths: &ConfigPaths, no_backup: bool, no_hooks: bool, devel: bool) -> Result<()> {
-    // Load config and resolve AUR helper
+    // Load config and create backend
     let config = load_config(paths)?;
-    let aur_helper = resolve_aur_helper(&config)?;
+    let backend = crate::backend::create_backend(&config)?;
 
     println!();
     println!("{}", "=== System Update ===".blue().bold());
@@ -46,27 +46,22 @@ pub fn run(paths: &ConfigPaths, no_backup: bool, no_hooks: bool, devel: bool) ->
 
     // Run system update
     // Check if devel flag should be used (from CLI flag or config)
+    // Note: devel flag only applies to pacman/AUR helpers
     let use_devel = devel || config.update_hooks.devel;
 
-    let mut args = vec!["-Syu"];
-    if use_devel {
-        args.push("--devel");
+    if use_devel
+        && config.package_manager == Some(crate::config::PackageManagerType::Pacman)
+    {
         println!("{}", "  Using --devel flag to update VCS packages".dimmed());
         println!();
     }
 
-    // Execute update with interactive mode to allow user to resolve conflicts
-    let status = Command::new(&aur_helper)
-        .args(&args)
-        .stdin(std::process::Stdio::inherit())
-        .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit())
-        .status()
-        .context(format!("Failed to run {} {}", aur_helper, args.join(" ")))?;
+    // Execute system update via backend
+    let success = backend.system_update(use_devel)?;
 
     // Show completion message
     println!();
-    if status.success() {
+    if success {
         println!("{}", "✓ System update complete!".green());
     } else {
         println!("{}", "⚠ System update completed with errors".yellow());

@@ -68,7 +68,7 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
 
     let pacman_count = declared
         .iter()
-        .filter(|p| matches!(p.package_type, crate::config::PackageType::Pacman))
+        .filter(|p| matches!(p.package_type, crate::config::PackageType::Native))
         .count();
     let flatpak_count = declared
         .iter()
@@ -76,7 +76,7 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
         .count();
 
     // Check installed packages
-    let installed = pkg_manager.get_installed_pacman_packages()?;
+    let installed = pkg_manager.get_installed_native_packages(&config)?;
 
     // Check if default apps are configured
     let default_apps_configured =

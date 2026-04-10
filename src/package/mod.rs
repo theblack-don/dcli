@@ -131,9 +131,19 @@ impl PackageManager {
         Ok(unique_packages.into_values().collect())
     }
 
-    /// Get installed pacman packages with versions
+    /// Get installed native packages with versions (uses the configured backend)
+    pub fn get_installed_native_packages(
+        &self,
+        config: &Config,
+    ) -> Result<HashMap<String, String>> {
+        let backend = crate::backend::create_backend(config)?;
+        backend.get_installed_packages()
+    }
+
+    /// Get installed native packages with versions (legacy name, uses pacman directly)
+    /// Prefer get_installed_native_packages() for new code
     pub fn get_installed_pacman_packages(&self) -> Result<HashMap<String, String>> {
-        let output = Command::new("pacman")
+        let output = std::process::Command::new("pacman")
             .args(["-Q"])
             .output()
             .context("Failed to run pacman -Q")?;
@@ -178,7 +188,7 @@ impl PackageManager {
         installed: &HashMap<String, String>,
     ) -> PackageStatus {
         match &pkg.package_type {
-            PackageType::Pacman => {
+            PackageType::Native => {
                 if installed.contains_key(&pkg.name) {
                     PackageStatus::Satisfied
                 } else {

@@ -3,7 +3,6 @@ use colored::*;
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::Command;
 
 use crate::config::{load_config, Config, ConfigPaths, ModuleManifest, RunHooksAsUser};
 use crate::defaults::DefaultsManager;
@@ -19,7 +18,11 @@ fn create_backup_path(original: &Path) -> std::path::PathBuf {
 }
 
 /// Insert services into the services.enabled table in Lua content
-fn insert_services_into_lua(content: &str, services: &[String], user_scope: bool) -> Result<String> {
+fn insert_services_into_lua(
+    content: &str,
+    services: &[String],
+    user_scope: bool,
+) -> Result<String> {
     // Find the services.enabled table pattern
     // Look for: services = { enabled = { ... },
     let pattern = regex::Regex::new(r"(services\s*=\s*\{[^}]*enabled\s*=\s*\{)([^}]*)").unwrap();
@@ -198,7 +201,13 @@ fn backup_and_write_lua(host_file: &Path, modified_content: &str) -> Result<std:
     Ok(backup_path)
 }
 
-pub fn run(paths: &ConfigPaths, dry_run: bool, services: bool, user: bool, defaults: bool) -> Result<()> {
+pub fn run(
+    paths: &ConfigPaths,
+    dry_run: bool,
+    services: bool,
+    user: bool,
+    defaults: bool,
+) -> Result<()> {
     if defaults {
         run_defaults_merge(paths, dry_run)
     } else if services {
@@ -241,18 +250,9 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
 
     println!("{} Scanning installed packages...", "→".blue());
 
-    // Get explicitly installed packages (not dependencies)
-    let output = Command::new("pacman")
-        .args(["-Qeq"])
-        .output()
-        .context("Failed to run pacman -Qeq")?;
-
-    if !output.status.success() {
-        anyhow::bail!("pacman -Qeq failed");
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let installed_packages: Vec<String> = stdout.lines().map(|s| s.to_string()).collect();
+    // Get explicitly installed packages (not dependencies) via backend
+    let backend = crate::backend::create_backend(&config)?;
+    let installed_packages: Vec<String> = backend.get_explicit_packages()?;
 
     println!(
         "{} Found {} explicitly installed packages",
@@ -283,7 +283,7 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
 
     let declared_pacman_names: HashSet<String> = declared
         .iter()
-        .filter(|p| matches!(p.package_type, crate::config::PackageType::Pacman))
+        .filter(|p| matches!(p.package_type, crate::config::PackageType::Native))
         .map(|p| p.name.clone())
         .collect();
 
@@ -503,7 +503,7 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
                     if let Some(pkg_type) = r#type {
                         let type_str = match pkg_type {
                             crate::config::PackageType::Flatpak => "flatpak",
-                            crate::config::PackageType::Pacman => "pacman",
+                            crate::config::PackageType::Native => "native",
                         };
                         lua_content.push_str(&format!(
                             "    {{ name = \"{}\", type = \"{}\" }},\n",
@@ -775,7 +775,8 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> R
         } else {
             let content = std::fs::read_to_string(&host_file)
                 .context(format!("Failed to read host file: {:?}", host_file))?;
-            serde_yaml::from_str::<Config>(&content).context("Failed to parse host configuration")?
+            serde_yaml::from_str::<Config>(&content)
+                .context("Failed to parse host configuration")?
         }
     } else {
         Config {
@@ -801,6 +802,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> R
             theming: crate::config::ThemingConfig::default(),
             module_processing: crate::config::ModuleProcessing::Parallel,
             strict_package_order: false,
+            package_manager: config.package_manager.clone(),
             editor: None,
             aur_helper: None,
             sync_sudo: false,
@@ -846,7 +848,8 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> R
             .collect();
 
         if !services_to_add.is_empty() {
-            let modified_content = insert_services_into_lua(&lua_content, &services_to_add, user_scope)?;
+            let modified_content =
+                insert_services_into_lua(&lua_content, &services_to_add, user_scope)?;
             let backup_path = backup_and_write_lua(&host_file, &modified_content)?;
 
             println!();
@@ -1108,7 +1111,8 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         } else {
             let content = std::fs::read_to_string(&host_file)
                 .context(format!("Failed to read host file: {:?}", host_file))?;
-            serde_yaml::from_str::<Config>(&content).context("Failed to parse host configuration")?
+            serde_yaml::from_str::<Config>(&content)
+                .context("Failed to parse host configuration")?
         }
     } else {
         Config {
@@ -1134,6 +1138,7 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             theming: crate::config::ThemingConfig::default(),
             module_processing: crate::config::ModuleProcessing::Parallel,
             strict_package_order: false,
+            package_manager: config.package_manager.clone(),
             editor: None,
             aur_helper: None,
             sync_sudo: false,

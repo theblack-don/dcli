@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use colored::*;
 use std::collections::HashSet;
 use std::fs;
-use std::process::Command;
 
 use crate::config::{
     declared_packages_paths, load_config, load_package_list_any, write_package_list_any,
@@ -10,17 +9,17 @@ use crate::config::{
 };
 use crate::package::PackageManager;
 
-/// Install a package using the configured AUR helper and add to host config
+/// Install a package using the configured package manager and add to host config
 pub fn install(package: &str, paths: &ConfigPaths) -> Result<()> {
     println!("{} Installing package: {}", "→".blue(), package.green());
 
-    // Load config and resolve AUR helper
+    // Load config and create backend
     let config = load_config(paths)?;
-    let aur_helper = crate::config::resolve_aur_helper(&config)?;
+    let backend = crate::backend::create_backend(&config)?;
 
-    let status = Command::new(&aur_helper).args(["-S", package]).status()?;
+    let success = backend.install_interactive(package)?;
 
-    if status.success() {
+    if success {
         println!("{} Package installed successfully", "✓".green());
 
         // Add package to host config
@@ -116,17 +115,17 @@ fn add_package_to_host_config(package: &str, paths: &ConfigPaths) -> Result<()> 
     Ok(())
 }
 
-/// Remove a package using the configured AUR helper and remove from host config
+/// Remove a package using the configured package manager and remove from host config
 pub fn remove(package: &str, paths: &ConfigPaths) -> Result<()> {
     println!("{} Removing package: {}", "→".blue(), package.yellow());
 
-    // Load config and resolve AUR helper
+    // Load config and create backend
     let config = load_config(paths)?;
-    let aur_helper = crate::config::resolve_aur_helper(&config)?;
+    let backend = crate::backend::create_backend(&config)?;
 
-    let status = Command::new(&aur_helper).args(["-R", package]).status()?;
+    let success = backend.remove_interactive(package)?;
 
-    if status.success() {
+    if success {
         println!("{} Package removed successfully", "✓".green());
 
         // Remove package from host config

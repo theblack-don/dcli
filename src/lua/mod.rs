@@ -924,7 +924,7 @@ fn extract_packages(table: &Table) -> Result<Vec<PackageEntry>> {
                         name,
                         r#type: Some(match pt.as_str() {
                             "flatpak" => PackageType::Flatpak,
-                            _ => PackageType::Pacman,
+                            _ => PackageType::Native,
                         }),
                     });
                 } else {
@@ -949,8 +949,7 @@ fn extract_string_array(table: &Table, key: &str) -> Result<Vec<String>> {
         Value::Table(arr) => {
             let mut result = Vec::new();
             for pair in arr.pairs::<i64, Value>() {
-                let (_, v) =
-                    pair.map_err(|e| anyhow!("Lua error iterating '{}': {}", key, e))?;
+                let (_, v) = pair.map_err(|e| anyhow!("Lua error iterating '{}': {}", key, e))?;
                 match v {
                     Value::String(s) => {
                         result.push(
@@ -1408,6 +1407,15 @@ fn extract_config(table: &Table) -> Result<Config> {
     // AUR helper
     let aur_helper: Option<String> = table.get("aur_helper").ok();
 
+    // Package manager (auto-detect if not specified)
+    let package_manager_str: Option<String> = table.get("package_manager").ok();
+    let package_manager: Option<crate::config::PackageManagerType> =
+        package_manager_str.and_then(|s| match s.as_str() {
+            "pacman" => Some(crate::config::PackageManagerType::Pacman),
+            "apt" => Some(crate::config::PackageManagerType::Apt),
+            _ => None,
+        });
+
     // Sync sudo
     let sync_sudo: bool = table.get("sync_sudo").unwrap_or(false);
 
@@ -1445,6 +1453,7 @@ fn extract_config(table: &Table) -> Result<Config> {
         default_apps,
         theming,
         editor,
+        package_manager,
         aur_helper,
         sync_sudo,
         auto_commit,
@@ -1492,7 +1501,7 @@ fn extract_packages_optional(table: &Table) -> Result<Vec<PackageEntry>> {
                         name,
                         r#type: Some(match pt.as_str() {
                             "flatpak" => PackageType::Flatpak,
-                            _ => PackageType::Pacman,
+                            _ => PackageType::Native,
                         }),
                     });
                 } else {
@@ -1540,7 +1549,7 @@ fn extract_additional_packages(table: &Table) -> Result<Vec<PackageEntry>> {
                         name,
                         r#type: Some(match pt.as_str() {
                             "flatpak" => PackageType::Flatpak,
-                            _ => PackageType::Pacman,
+                            _ => PackageType::Native,
                         }),
                     });
                 } else {

@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use colored::*;
 use std::process::Command;
 
-use crate::config::{load_config, resolve_aur_helper, ConfigPaths};
+use crate::config::{load_config, ConfigPaths, PackageManagerType};
 
 /// Run interactive package search with fzf and install selected packages
 pub fn run(paths: &ConfigPaths) -> Result<()> {
@@ -11,27 +11,48 @@ pub fn run(paths: &ConfigPaths) -> Result<()> {
         anyhow::bail!("fzf is not installed. Please install fzf to use the search command.");
     }
 
-    // Load config and resolve AUR helper
+    // Load config and create backend
     let config = load_config(paths)?;
-    let aur_helper = resolve_aur_helper(&config)?;
+    let backend = crate::backend::create_backend(&config)?;
+    let pm_type = crate::config::resolve_package_manager(&config)?;
 
-    // Run: {aur_helper} -Slq | fzf --multi --preview '{aur_helper} -Si {1}'
-    // Use sh -c to run as a proper shell pipeline so fzf gets terminal control
-    let fzf_cmd = format!(
-        "{} -Slq --color=never 2>/dev/null | fzf \
-        --multi \
-        --ansi \
-        --preview '{} -Si {{1}} --color=never' \
-        --preview-window=right:60%:wrap \
-        --header='→ Interactive package search\nℹ Use TAB to select multiple packages, ENTER to install' \
-        --prompt='Search packages > ' \
-        --height=100% \
-        --border=rounded \
-        --border-label=' dcli search ' \
-        --border-label-pos=2 \
-        --color=border:blue,label:cyan",
-        aur_helper, aur_helper
-    );
+    // Build the fzf command depending on the package manager
+    let fzf_cmd = match pm_type {
+        PackageManagerType::Pacman => {
+            let info_cmd = backend.package_info_command().to_string();
+            format!(
+                "{cmd} -Slq --color=never 2>/dev/null | fzf \
+                --multi \
+                --ansi \
+                --preview '{cmd} -Si {{1}} --color=never' \
+                --preview-window=right:60%:wrap \
+                --header='→ Interactive package search\nℹ Use TAB to select multiple packages, ENTER to install' \
+                --prompt='Search packages > ' \
+                --height=100% \
+                --border=rounded \
+                --border-label=' dcli search ' \
+                --border-label-pos=2 \
+                --color=border:blue,label:cyan",
+                cmd = info_cmd
+            )
+        }
+        PackageManagerType::Apt => {
+            format!(
+                "apt-cache pkgnames 2>/dev/null | sort | fzf \
+                --multi \
+                --ansi \
+                --preview 'apt-cache show {{1}} 2>/dev/null' \
+                --preview-window=right:60%:wrap \
+                --header='→ Interactive package search\nℹ Use TAB to select multiple packages, ENTER to install' \
+                --prompt='Search packages > ' \
+                --height=100% \
+                --border=rounded \
+                --border-label=' dcli search ' \
+                --border-label-pos=2 \
+                --color=border:blue,label:cyan"
+            )
+        }
+    };
 
     let output = Command::new("sh")
         .arg("-c")

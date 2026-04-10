@@ -1,3 +1,4 @@
+mod backend;
 mod commands;
 mod config;
 mod defaults;
@@ -20,7 +21,7 @@ use config::ConfigPaths;
 
 #[derive(Parser)]
 #[command(name = "dcli")]
-#[command(author, version, about = "A declarative package management CLI tool for Arch Linux", long_about = None)]
+#[command(author, version, about = "A declarative package management CLI tool for Linux", long_about = None)]
 struct Cli {
     /// Output in JSON format (for programmatic use)
     #[arg(short, long, global = true)]
@@ -32,7 +33,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Initialize arch-config directory structure
+    /// Initialize dcli configuration directory structure
     Init {
         /// Bootstrap from BlackDon's config
         #[arg(short = 'b', long = "bd")]
@@ -43,13 +44,13 @@ enum Commands {
         adv: bool,
     },
 
-    /// Install a package with pacman
+    /// Install a package and add to dcli management
     Install {
         /// Package name
         package: String,
     },
 
-    /// Remove a package with pacman
+    /// Remove a package and untrack from dcli
     Remove {
         /// Package name
         package: String,
@@ -143,7 +144,7 @@ enum Commands {
         dry_run: bool,
     },
 
-    /// Find where a package is defined in your arch-config
+    /// Find where a package is defined in your dcli config
     Find {
         /// Package name to search for
         package: String,
@@ -155,7 +156,7 @@ enum Commands {
         package: String,
     },
 
-    /// Validate arch-config structure and modules
+    /// Validate dcli config structure and modules
     Validate {
         /// Also check if packages exist in repos (slower)
         #[arg(long)]
@@ -279,10 +280,10 @@ enum HooksAction {
 
 #[derive(Subcommand)]
 enum RepoAction {
-    /// Initialize git repository for arch-config
+    /// Initialize git repository for dcli config
     Init,
 
-    /// Clone existing arch-config repository
+    /// Clone existing dcli config repository
     Clone,
 
     /// Commit and push changes
@@ -667,23 +668,40 @@ fn main() -> Result<()> {
                 commands::generate::util(&paths, force)?;
             }
         },
-        Commands::Source { action } => match action {
-            SourceAction::List => {
-                commands::source::list(&paths)?;
+        Commands::Source { action } => {
+            // Source builds require pacman (makepkg/PKGBUILD)
+            if let Ok(config) = config::load_config(&paths) {
+                let pm = config::resolve_package_manager(&config).ok();
+                if pm == Some(config::PackageManagerType::Apt) {
+                    eprintln!(
+                        "{}",
+                        "Error: Source builds (makepkg/PKGBUILD) are only supported on Arch-based systems."
+                    );
+                    eprintln!(
+                        "{}",
+                        "This feature is not available with the apt package manager."
+                    );
+                    std::process::exit(1);
+                }
             }
-            SourceAction::Build { name } => {
-                commands::source::build(&paths, name.as_deref())?;
+            match action {
+                SourceAction::List => {
+                    commands::source::list(&paths)?;
+                }
+                SourceAction::Build { name } => {
+                    commands::source::build(&paths, name.as_deref())?;
+                }
+                SourceAction::Rebuild { name } => {
+                    commands::source::rebuild(&paths, name.as_deref())?;
+                }
+                SourceAction::Remove { name } => {
+                    commands::source::remove(&name)?;
+                }
+                SourceAction::Status => {
+                    commands::source::status(&paths)?;
+                }
             }
-            SourceAction::Rebuild { name } => {
-                commands::source::rebuild(&paths, name.as_deref())?;
-            }
-            SourceAction::Remove { name } => {
-                commands::source::remove(&name)?;
-            }
-            SourceAction::Status => {
-                commands::source::status(&paths)?;
-            }
-        },
+        }
     }
 
     Ok(())
