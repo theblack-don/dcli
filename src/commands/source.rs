@@ -51,10 +51,7 @@ pub fn list(paths: &ConfigPaths) -> Result<()> {
     }
 
     println!();
-    println!(
-        "  {} source(s) declared",
-        sources.len().to_string().bold()
-    );
+    println!("  {} source(s) declared", sources.len().to_string().bold());
 
     Ok(())
 }
@@ -150,11 +147,7 @@ pub fn rebuild(paths: &ConfigPaths, name: Option<&str>) -> Result<()> {
 /// Remove (uninstall) a source-built package
 pub fn remove(name: &str) -> Result<()> {
     if !builder::is_pacman_installed(name) {
-        println!(
-            "{} '{}' is not installed",
-            "→".yellow(),
-            name.bold()
-        );
+        println!("{} '{}' is not installed", "→".yellow(), name.bold());
         return Ok(());
     }
 
@@ -170,10 +163,7 @@ pub fn status(paths: &ConfigPaths) -> Result<()> {
     let sources = discover_sources(paths)?;
 
     if sources.is_empty() {
-        println!(
-            "{}",
-            "No sources declared.".yellow()
-        );
+        println!("{}", "No sources declared.".yellow());
         return Ok(());
     }
 
@@ -187,7 +177,11 @@ pub fn status(paths: &ConfigPaths) -> Result<()> {
 
     for source in &sources {
         let installed = builder::is_pacman_installed(&source.config.name);
-        let marker = if installed { "✓".green() } else { "✗".red() };
+        let marker = if installed {
+            "✓".green()
+        } else {
+            "✗".red()
+        };
         println!("  {} {}", marker, source.config.name.bold());
     }
 

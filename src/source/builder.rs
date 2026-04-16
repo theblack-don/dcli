@@ -56,10 +56,7 @@ pub fn build_source(source: &SourceInfo, force: bool) -> Result<BuildResult> {
     let pkgbuild_path = build_dir.join("PKGBUILD");
     if let Some(custom_pkgbuild) = source.custom_pkgbuild_path() {
         if !custom_pkgbuild.exists() {
-            anyhow::bail!(
-                "Custom PKGBUILD not found: {}",
-                custom_pkgbuild.display()
-            );
+            anyhow::bail!("Custom PKGBUILD not found: {}", custom_pkgbuild.display());
         }
         std::fs::copy(&custom_pkgbuild, &pkgbuild_path).with_context(|| {
             format!(
@@ -91,12 +88,7 @@ pub fn build_source(source: &SourceInfo, force: bool) -> Result<BuildResult> {
             })
         }
         Err(e) => {
-            println!(
-                "  {} Failed to build {}: {}",
-                "✗".red(),
-                name.bold(),
-                e
-            );
+            println!("  {} Failed to build {}: {}", "✗".red(), name.bold(), e);
             println!(
                 "    Build directory kept for inspection: {}",
                 build_dir.display()
@@ -112,9 +104,9 @@ pub fn build_source(source: &SourceInfo, force: bool) -> Result<BuildResult> {
 
 fn run_makepkg(build_dir: &Path, force: bool) -> Result<()> {
     let mut args = vec![
-        "-si",        // sync deps + install
+        "-si",         // sync deps + install
         "--noconfirm", // no prompts
-        "--rmdeps",   // remove makedepends after build
+        "--rmdeps",    // remove makedepends after build
     ];
 
     if force {
@@ -131,10 +123,7 @@ fn run_makepkg(build_dir: &Path, force: bool) -> Result<()> {
         .context("Failed to run makepkg — is base-devel installed?")?;
 
     if !status.success() {
-        anyhow::bail!(
-            "makepkg exited with code {}",
-            status.code().unwrap_or(-1)
-        );
+        anyhow::bail!("makepkg exited with code {}", status.code().unwrap_or(-1));
     }
 
     Ok(())

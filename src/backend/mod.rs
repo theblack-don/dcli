@@ -33,6 +33,12 @@ pub trait PkgBackend {
     /// Get explicitly installed package names (not dependencies)
     fn get_explicit_packages(&self) -> Result<Vec<String>>;
 
+    /// Get all installed package names (including dependencies)
+    /// Default implementation falls back to get_explicit_packages
+    fn get_all_packages(&self) -> Result<Vec<String>> {
+        self.get_explicit_packages()
+    }
+
     /// Check if a single package is installed
     fn is_installed(&self, package: &str) -> bool;
 

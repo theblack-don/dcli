@@ -49,9 +49,7 @@ pub fn run(paths: &ConfigPaths, no_backup: bool, no_hooks: bool, devel: bool) ->
     // Note: devel flag only applies to pacman/AUR helpers
     let use_devel = devel || config.update_hooks.devel;
 
-    if use_devel
-        && config.package_manager == Some(crate::config::PackageManagerType::Pacman)
-    {
+    if use_devel && config.package_manager == Some(crate::config::PackageManagerType::Pacman) {
         println!("{}", "  Using --devel flag to update VCS packages".dimmed());
         println!();
     }

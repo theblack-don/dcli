@@ -146,6 +146,20 @@ impl PkgBackend for AptBackend {
         Ok(stdout.lines().map(|s| s.to_string()).collect())
     }
 
+    fn get_all_packages(&self) -> Result<Vec<String>> {
+        let output = Command::new("dpkg-query")
+            .args(["-W", "-f", "${Package}\n"])
+            .output()
+            .context("Failed to run dpkg-query")?;
+
+        if !output.status.success() {
+            anyhow::bail!("dpkg-query failed");
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout.lines().map(|s| s.to_string()).collect())
+    }
+
     fn is_installed(&self, package: &str) -> bool {
         Command::new("dpkg-query")
             .args(["-W", "-f", "${Status}", package])

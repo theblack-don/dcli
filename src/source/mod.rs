@@ -175,10 +175,7 @@ pub fn discover_sources(paths: &ConfigPaths) -> Result<Vec<SourceInfo>> {
             }
         };
 
-        let config_dir = path
-            .parent()
-            .unwrap_or(&sources_dir)
-            .to_path_buf();
+        let config_dir = path.parent().unwrap_or(&sources_dir).to_path_buf();
 
         sources.push(SourceInfo { config, config_dir });
     }

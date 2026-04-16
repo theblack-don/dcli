@@ -140,6 +140,20 @@ impl PkgBackend for PacmanBackend {
         Ok(stdout.lines().map(|s| s.to_string()).collect())
     }
 
+    fn get_all_packages(&self) -> Result<Vec<String>> {
+        let output = Command::new("pacman")
+            .args(["-Qq"])
+            .output()
+            .context("Failed to run pacman -Qq")?;
+
+        if !output.status.success() {
+            anyhow::bail!("pacman -Qq failed");
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout.lines().map(|s| s.to_string()).collect())
+    }
+
     fn is_installed(&self, package: &str) -> bool {
         Command::new("pacman")
             .args(["-Q", package])

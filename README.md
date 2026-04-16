@@ -1,6 +1,10 @@
 <!--# dcli-->
 
-**A declarative package management tool for Arch Linux** that brings NixOS-style configuration management to Arch. Define your entire system in YAML files, organize packages into reusable modules, and sync your setup across multiple machines with confidence. No more manually tracking what you installed - your configuration is the source of truth.
+**A declarative package management tool for Linux** that brings NixOS-style configuration management to Arch Linux and Debian/Ubuntu-based distributions. Define your entire system in YAML files, organize packages into reusable modules, and sync your setup across multiple machines with confidence. No more manually tracking what you installed - your configuration is the source of truth.
+
+**Supported Package Managers:**
+- **Pacman** (Arch Linux, Manjaro, EndeavourOS, etc.)
+- **APT** (Debian, Ubuntu, Linux Mint, Pop!_OS, etc.)
 
 **Why use dcli?**
 - 🎯 **Declarative**: Define what you want, not how to get there
@@ -25,6 +29,8 @@ If dcli saves you time or makes your Arch life easier, consider supporting devel
 ## Quick Links
 
 - [Installation](#installation)
+  - [Arch Linux (AUR)](#arch-linux-aur)
+  - [Debian/Ubuntu (Manual Install)](#debianubuntu-manual-install)
 - [Quick Start](#quick-start)
 - [Core Commands](#core-commands)
 - [Configuration](#configuration)
@@ -43,6 +49,7 @@ If dcli saves you time or makes your Arch life easier, consider supporting devel
 - **Host-Specific Configs** - Different package sets per machine with shared modules
 - **Flatpak Support** - Seamlessly manage flatpak apps alongside pacman packages
 - **Safe Merge** - Capture manually installed packages without dependencies
+- **Dependency Tracking** - Optional `--include-deps` flag to capture all dependencies in a separate module
 - **Conflict Detection** - Prevents enabling conflicting modules
 
 ### Interactive TUI (powered by fzf)
@@ -72,7 +79,9 @@ If dcli saves you time or makes your Arch life easier, consider supporting devel
 
 ## Installation
 
-### From AUR (Recommended)
+### Arch Linux (AUR)
+
+**Recommended for Arch-based distributions:**
 
 ```bash
 # Using an AUR helper
@@ -96,17 +105,57 @@ The installer will:
 - `paru` or `yay` - AUR package support
 - `timeshift` or `snapper` - System backups
 
-## Manual Install
+### Debian/Ubuntu (Manual Install)
 
-If AUR installs fail, clone the repo and run the installer directly (Lua is vendored; no system Lua required):
+**For Debian, Ubuntu, and derivatives, use the manual install script:**
+
+> ⚠️ **Note:** The AUR package is Arch-specific. Debian/Ubuntu users **must** use the manual install method below.
 
 ```bash
+# Install prerequisites
+sudo apt update
+sudo apt install -y git curl build-essential
+
+# Clone and install
 git clone https://gitlab.com/theblackdon/dcli.git
 cd dcli
 ./install.sh
 ```
 
-This builds from source with the same script used in the AUR package. Requires a Rust toolchain; all features (including Lua scripting) are enabled by default.
+**Prerequisites:**
+- Debian 11+ or Ubuntu 20.04+
+- `git`, `curl`, `build-essential` (for Rust compilation)
+- Rust toolchain (installer handles this)
+
+**Optional:**
+- `fzf` - For interactive TUI features
+- `timeshift` - System backups
+
+**Note:** The install script will:
+1. Detect your package manager (pacman or apt)
+2. Install Rust toolchain if needed
+3. Build the release binary
+4. Install to `/usr/local/bin/dcli`
+
+## Manual Install (All Distros)
+
+If the install script fails, you can manually build from source:
+
+```bash
+git clone https://gitlab.com/theblackdon/dcli.git
+cd dcli
+cargo build --release --locked --all-features
+```
+
+Then copy the binary to your PATH:
+```bash
+sudo cp target/release/dcli /usr/local/bin/
+```
+
+**Requirements:**
+- Rust toolchain (1.70+)
+- For Arch: `base-devel` group
+- For Debian/Ubuntu: `build-essential` package
 
 ### Manual cargo build (alternative)
 
@@ -171,7 +220,8 @@ exclude:
 flatpak_scope: user           # "user" or "system"
 auto_prune: false             # Auto-remove unmanaged packages during sync
 module_processing: parallel   # "parallel" (default) or "sequential"
-aur_helper: paru              # AUR helper to use (paru, yay, etc.)
+aur_helper: paru              # AUR helper for Arch (paru, yay, etc.) - auto-detected if not set
+package_manager: apt          # Optional: force package manager (pacman or apt)
 editor: nano                  # Editor for config files (falls back to $EDITOR)
 
 # Config backups
@@ -228,6 +278,7 @@ dcli forget <package>          # Remove from dcli tracking (keep installed)
 dcli update                    # Update system
 dcli find <package>            # Find where package is defined
 dcli merge                     # Add unmanaged packages to config
+dcli merge --include-deps      # Also capture dependencies in separate module
 dcli merge --services          # Add enabled services to config
 dcli merge --defaults          # Add current default apps to config
 ```
@@ -351,7 +402,8 @@ default_apps:
 flatpak_scope: user           # "user" or "system"
 auto_prune: false
 module_processing: parallel   # "parallel" or "sequential"
-aur_helper: paru
+aur_helper: paru              # AUR helper (Arch only) - auto-detected
+package_manager: apt          # Optional: force package manager (pacman/apt)
 
 # Config backups
 config_backups:
@@ -1012,6 +1064,47 @@ The command removes the package from:
 
 If found in other locations (base.yaml, host config, modules), it will warn you to remove manually.
 
+### Capturing Installed Packages (Merge)
+
+The `dcli merge` command captures packages already installed on your system and adds them to your dcli configuration:
+
+```bash
+# Capture explicitly installed packages (excludes dependencies)
+dcli merge
+
+# Preview what would be captured
+dcli merge --dry-run
+
+# Capture all packages including dependencies
+dcli merge --include-deps
+```
+
+**What it creates:**
+- `system-packages-{hostname}` module - Contains explicitly installed packages
+- `dependencies-{hostname}` module (with `--include-deps`) - Contains all dependency packages
+
+**Note about dependencies:**
+The `--include-deps` flag creates a separate module containing all packages installed as dependencies. This is useful for:
+- **Complete system documentation** - Track every package on your system
+- **Visibility** - See what dependencies are pulled in
+- **Special cases** - When you need to ensure specific dependency versions
+
+However, in most cases you don't need to enable the dependencies module because:
+- Dependencies are automatically resolved when installing packages
+- It can add significant overhead (thousands of packages)
+- It may cause conflicts on fresh installs
+
+```bash
+# Typical workflow
+dcli merge                    # Capture your explicitly installed packages
+dcli module enable system-packages-myhost
+dcli sync
+
+# Optional: Also track dependencies (usually not needed)
+dcli merge --include-deps
+dcli module enable dependencies-myhost  # Only if you really need this
+```
+
 ### Config Backups
 
 Automatic validation and backup before syncing:
@@ -1034,7 +1127,16 @@ Backups include:
 
 ### AUR Helper
 
-Configure your preferred AUR helper:
+### Package Manager Configuration
+
+dcli automatically detects your package manager (pacman for Arch, apt for Debian/Ubuntu). You can optionally override this:
+
+```yaml
+# Force specific package manager
+package_manager: apt  # or "pacman"
+```
+
+**Arch Linux only** - Configure your preferred AUR helper:
 
 ```yaml
 aur_helper: paru  # or "yay"
@@ -1281,6 +1383,17 @@ dcli sync                          # Installs packages & syncs dotfiles
 
 ### Latest Features
 
+**Debian/Ubuntu Support** 🐧
+- Full APT package manager support (in addition to Pacman)
+- Works on Debian, Ubuntu, Linux Mint, Pop!_OS, and other Debian-based distros
+- Use `./install.sh` for manual installation on Debian/Ubuntu
+
+**Dependency Tracking** 📦
+- New `dcli merge --include-deps` flag captures all dependencies
+- Creates a separate `dependencies-{hostname}` module
+- Perfect for complete system documentation
+- Optional - dependencies are auto-resolved during normal installs
+
 **Default Applications Management** 🎨
 - Declaratively set default apps for browsers, editors, terminals, and more
 - Pre-flight validation ensures .desktop files exist
@@ -1333,4 +1446,4 @@ Special thanks to:
 - **Ddubs** - https://gitlab.com/dwilliam62
 - **Tyler Kelly** - https://gitlab.com/Zaney
 
-Built with ❤️ for the Arch Linux community.
+Built with ❤️ for the Linux community.

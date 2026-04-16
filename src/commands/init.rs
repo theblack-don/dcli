@@ -212,8 +212,7 @@ packages:
 "#
                 .to_string()
             }
-            crate::config::PackageManagerType::Apt => {
-                r#"# Base packages installed on all systems
+            crate::config::PackageManagerType::Apt => r#"# Base packages installed on all systems
 # These packages are included regardless of host or modules
 
 description: Base system packages
@@ -234,8 +233,7 @@ packages:
   - fzf          # Fuzzy finder (required for dcli search/module/backup TUI)
   - timeshift    # System backup tool (required for dcli backup commands)
 "#
-                .to_string()
-            }
+            .to_string(),
         };
 
         fs::write(&base_file, base_content).context("Failed to create base.yaml")?;

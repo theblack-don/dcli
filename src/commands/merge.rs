@@ -207,17 +207,18 @@ pub fn run(
     services: bool,
     user: bool,
     defaults: bool,
+    include_deps: bool,
 ) -> Result<()> {
     if defaults {
         run_defaults_merge(paths, dry_run)
     } else if services {
         run_services_merge(paths, dry_run, user)
     } else {
-        run_packages_merge(paths, dry_run)
+        run_packages_merge(paths, dry_run, include_deps)
     }
 }
 
-fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
+fn run_packages_merge(paths: &ConfigPaths, dry_run: bool, include_deps: bool) -> Result<()> {
     println!("{} Loading configuration...", "→".blue());
 
     let config = load_config(paths)?;
@@ -315,7 +316,39 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         .cloned()
         .collect();
 
-    if unmanaged_packages.is_empty() && unmanaged_flatpaks.is_empty() {
+    // Get dependency packages if --include-deps flag is used
+    let mut dependency_packages: Vec<String> = Vec::new();
+    if include_deps {
+        println!(
+            "{} Scanning for all installed packages (including dependencies)...",
+            "→".blue()
+        );
+
+        let all_installed: Vec<String> = backend.get_all_packages()?;
+        let explicit_set: HashSet<String> = installed_packages.iter().cloned().collect();
+        let declared_set: HashSet<String> = declared_pacman_names.clone();
+
+        // Dependencies are packages that are:
+        // 1. Installed (all packages)
+        // 2. NOT explicitly installed
+        // 3. NOT already declared in config
+        dependency_packages = all_installed
+            .iter()
+            .filter(|pkg| !explicit_set.contains(*pkg) && !declared_set.contains(*pkg))
+            .cloned()
+            .collect();
+
+        println!(
+            "{} Found {} dependency packages",
+            "→".blue(),
+            dependency_packages.len().to_string().green()
+        );
+    }
+
+    if unmanaged_packages.is_empty()
+        && unmanaged_flatpaks.is_empty()
+        && dependency_packages.is_empty()
+    {
         println!();
         println!(
             "{} All installed packages and flatpaks are already managed by dcli",
@@ -364,15 +397,39 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     if dry_run {
         println!("{}", "[DRY RUN - No changes will be made]".yellow());
         println!();
-        let total_count = unmanaged_packages.len() + unmanaged_flatpaks.len();
-        println!("These {} items would be added to:", total_count);
-        println!("  {}", system_packages_file.display().to_string().cyan());
+
+        if include_deps && !dependency_packages.is_empty() {
+            let deps_module_name = format!("dependencies-{}", config.host);
+            println!("These changes would be made:");
+            println!();
+            println!(
+                "  {} Explicit packages → {}",
+                unmanaged_packages.len(),
+                system_packages_file.display().to_string().cyan()
+            );
+            println!(
+                "  {} Dependency packages → modules/{}/packages.yaml",
+                dependency_packages.len(),
+                deps_module_name.cyan()
+            );
+        } else {
+            let total_count = unmanaged_packages.len() + unmanaged_flatpaks.len();
+            println!("These {} items would be added to:", total_count);
+            println!("  {}", system_packages_file.display().to_string().cyan());
+        }
         println!();
         println!("{}", "What is this module?".bold());
         println!("  • A module containing your manually installed packages");
         println!("  • Enable it in your host config to use these packages");
         println!("  • Handles both pacman packages and flatpaks");
         println!("  • You can gradually move packages to other modules");
+        if include_deps {
+            println!();
+            println!("{}", "Note about dependencies module:".bold());
+            println!("  • Contains packages auto-installed as dependencies");
+            println!("  • Only needed if you want to track ALL packages");
+            println!("  • Usually not needed - dependencies are auto-resolved");
+        }
         return Ok(());
     }
 
@@ -411,6 +468,25 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
         println!("  • Add {} packages", unmanaged_packages.len());
     } else {
         println!("  • Add {} flatpaks", unmanaged_flatpaks.len());
+    }
+
+    // Add dependencies module info if flag is used
+    if include_deps && !dependency_packages.is_empty() {
+        let deps_module_name = format!("dependencies-{}", config.host);
+        let deps_module_dir = paths.config_dir.join("modules").join(&deps_module_name);
+        println!();
+        println!(
+            "  • Create dependencies module: {}",
+            deps_module_name.cyan()
+        );
+        println!("    at: {}", deps_module_dir.display().to_string().cyan());
+        println!("    with {} dependency packages", dependency_packages.len());
+        println!();
+        println!("{}", "Note: The dependencies module is optional.".dimmed());
+        println!(
+            "{}",
+            "      Dependencies are usually auto-resolved during install.".dimmed()
+        );
     }
     println!();
     print!("Proceed? [y/N] ");
@@ -581,6 +657,11 @@ return {{
         std::fs::write(&manifest_file, manifest_yaml).context("Failed to write module.yaml")?;
     }
 
+    // Create dependencies module if --include-deps flag was used
+    if include_deps && !dependency_packages.is_empty() {
+        create_dependencies_module(paths, &config, &dependency_packages, is_lua)?;
+    }
+
     println!();
     if !unmanaged_packages.is_empty() && !unmanaged_flatpaks.is_empty() {
         println!(
@@ -596,17 +677,165 @@ return {{
             added_count.to_string().green()
         );
     }
+
     println!();
     println!("{}", "What's next:".bold());
-    println!("  • Module created: {}", module_name.cyan());
+    println!("  • Module created/updated: {}", module_name.cyan());
     println!("  • File: {}", system_packages_file.display());
-    println!();
-    println!("  {} this module in your host config:", "Enable".bold());
-    println!("    {}", "enabled_modules:".dimmed());
-    println!("    {}", format!("  - {}", module_name).cyan());
+
+    // Show dependencies module instructions if --include-deps was used
+    if include_deps && !dependency_packages.is_empty() {
+        let deps_module_name = format!("dependencies-{}", config.host);
+        println!();
+        println!("  {} this module in your host config:", "Enable".bold());
+        println!("    {}", "enabled_modules:".dimmed());
+        println!("    {}", format!("  - {}", module_name).cyan());
+        println!();
+        println!("  {} dependencies tracking (optional):", "Enable".bold());
+        println!("    {}", "enabled_modules:".dimmed());
+        println!("    {}", format!("  - {}", deps_module_name).cyan());
+    } else {
+        println!();
+        println!("  {} this module in your host config:", "Enable".bold());
+        println!("    {}", "enabled_modules:".dimmed());
+        println!("    {}", format!("  - {}", module_name).cyan());
+    }
+
     println!();
     println!("  • Then run 'dcli sync' to maintain these packages");
     println!("  • Gradually move packages to other modules for better organization");
+
+    Ok(())
+}
+
+/// Create a module containing all dependency packages
+fn create_dependencies_module(
+    paths: &ConfigPaths,
+    config: &crate::config::Config,
+    dependency_packages: &[String],
+    _is_lua: bool,
+) -> Result<()> {
+    let deps_module_name = format!("dependencies-{}", config.host);
+    let deps_module_dir = paths.config_dir.join("modules").join(&deps_module_name);
+    let deps_packages_file = deps_module_dir.join("packages.yaml");
+    let deps_manifest_file = deps_module_dir.join("module.yaml");
+
+    // Check if module already exists
+    let module_exists = deps_packages_file.exists() && deps_manifest_file.exists();
+
+    // Get existing packages if module exists
+    let existing_count = if module_exists {
+        match crate::config::load_package_list_any(&deps_packages_file) {
+            Ok(existing_list) => existing_list.packages.len(),
+            Err(_) => 0,
+        }
+    } else {
+        0
+    };
+
+    // Check if packages have changed
+    let packages_changed = dependency_packages.len() != existing_count;
+
+    if module_exists && !packages_changed {
+        // Module exists and package count is the same, skip
+        println!();
+        println!("{} Dependencies module already up to date", "✓".green());
+        return Ok(());
+    }
+
+    println!();
+    if module_exists {
+        println!("{} Updating dependencies module...", "→".blue());
+    } else {
+        println!("{} Creating dependencies module...", "→".blue());
+    }
+
+    // Create module directory
+    std::fs::create_dir_all(&deps_module_dir).context(format!(
+        "Failed to create dependencies module directory: {:?}",
+        deps_module_dir
+    ))?;
+
+    // Create packages.yaml for dependencies
+    let mut deps_list = crate::config::PackageList {
+        description: format!(
+            "Dependency packages for {} (auto-synced by dcli merge --include-deps)",
+            config.host
+        ),
+        packages: Vec::new(),
+        deb_packages: Vec::new(),
+        exclude: Vec::new(),
+        conflicts: Vec::new(),
+        pre_install_hook: None,
+        post_install_hook: None,
+        hook_behavior: "ask".to_string(),
+        pre_hook_behavior: None,
+        post_hook_behavior: None,
+        run_hooks_as_user: crate::config::RunHooksAsUser::Bool(false),
+        post_disable_hook: None,
+        post_disable_behavior: None,
+    };
+
+    // Add dependency packages
+    for pkg in dependency_packages {
+        deps_list
+            .packages
+            .push(crate::config::PackageEntry::Simple(pkg.clone()));
+    }
+
+    // Sort packages alphabetically
+    deps_list.packages.sort_by(|a, b| a.name().cmp(b.name()));
+
+    // Save packages file
+    let yaml = serde_yaml::to_string(&deps_list)
+        .context("Failed to serialize dependencies packages.yaml")?;
+    std::fs::write(&deps_packages_file, yaml)
+        .context("Failed to write dependencies packages.yaml")?;
+
+    // Create module.yaml manifest
+    let deps_manifest = crate::config::ModuleManifest {
+        description: format!(
+            "Dependency packages for {} (auto-synced by dcli merge --include-deps)",
+            config.host
+        ),
+        conflicts: Vec::new(),
+        pre_install_hook: None,
+        post_install_hook: None,
+        hook_behavior: "ask".to_string(),
+        pre_hook_behavior: None,
+        post_hook_behavior: None,
+        run_hooks_as_user: crate::config::RunHooksAsUser::Bool(false),
+        post_disable_hook: None,
+        post_disable_behavior: None,
+        package_files: vec!["packages.yaml".to_string()],
+        dotfiles_sync: None,
+        dotfiles: Vec::new(),
+        author: None,
+        version: None,
+        category: None,
+        tags: Vec::new(),
+        license: None,
+        upstream_url: None,
+    };
+
+    let manifest_yaml = serde_yaml::to_string(&deps_manifest)
+        .context("Failed to serialize dependencies module.yaml")?;
+    std::fs::write(&deps_manifest_file, manifest_yaml)
+        .context("Failed to write dependencies module.yaml")?;
+
+    if module_exists {
+        println!(
+            "{} Dependencies module updated at: {}",
+            "✓".green(),
+            deps_module_dir.display().to_string().cyan()
+        );
+    } else {
+        println!(
+            "{} Dependencies module created at: {}",
+            "✓".green(),
+            deps_module_dir.display().to_string().cyan()
+        );
+    }
 
     Ok(())
 }

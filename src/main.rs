@@ -135,6 +135,10 @@ enum Commands {
         /// Merge current default applications
         #[arg(long)]
         defaults: bool,
+
+        /// Include all installed packages (including dependencies) in a separate module
+        #[arg(long)]
+        include_deps: bool,
     },
 
     /// Migrate from old structure (packages/) to new structure (hosts/, modules/)
@@ -537,8 +541,9 @@ fn main() -> Result<()> {
             services,
             user,
             defaults,
+            include_deps,
         } => {
-            commands::merge::run(&paths, dry_run, services, user, defaults)?;
+            commands::merge::run(&paths, dry_run, services, user, defaults, include_deps)?;
         }
         Commands::Migrate { dry_run } => {
             commands::migrate::run(&paths, dry_run)?;
