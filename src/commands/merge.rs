@@ -432,6 +432,7 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             description: "Packages installed manually on the system (auto-synced by dcli)"
                 .to_string(),
             packages: Vec::new(),
+            deb_packages: Vec::new(),
             exclude: Vec::new(),
             conflicts: Vec::new(),
             pre_install_hook: None,
@@ -504,6 +505,7 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
                         let type_str = match pkg_type {
                             crate::config::PackageType::Flatpak => "flatpak",
                             crate::config::PackageType::Native => "native",
+                            crate::config::PackageType::Deb => "deb",
                         };
                         lua_content.push_str(&format!(
                             "    {{ name = \"{}\", type = \"{}\" }},\n",

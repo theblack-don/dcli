@@ -760,7 +760,7 @@ impl PackageEntry {
     }
 }
 
-/// The type of a package entry (native system package or flatpak)
+/// The type of a package entry (native system package, flatpak, or deb)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PackageType {
     /// Native system package (pacman on Arch, apt on Debian, etc.)
@@ -768,6 +768,9 @@ pub enum PackageType {
     Native,
     #[serde(rename = "flatpak")]
     Flatpak,
+    /// Local .deb package file
+    #[serde(rename = "deb")]
+    Deb,
 }
 
 /// The system package manager to use for native package operations
@@ -790,6 +793,10 @@ pub struct PackageList {
     /// List of packages
     #[serde(default)]
     pub packages: Vec<PackageEntry>,
+
+    /// List of local .deb packages to install (filename only, files go in debs/ subdirectory)
+    #[serde(default)]
+    pub deb_packages: Vec<String>,
 
     /// Packages to exclude (only in host files)
     #[serde(default)]
@@ -973,6 +980,22 @@ impl ModuleStructure {
                 all_packages
             }
             ModuleStructure::Lua(lua) => lua.packages.clone(),
+        }
+    }
+
+    /// Get all deb package filenames from any format
+    pub fn deb_packages(&self) -> Vec<String> {
+        match self {
+            ModuleStructure::Legacy { content, .. } => content.deb_packages.clone(),
+            ModuleStructure::Directory(dir) => {
+                // Merge deb packages from all package files
+                let mut all_debs = Vec::new();
+                for pkg_list in &dir.package_lists {
+                    all_debs.extend(pkg_list.deb_packages.clone());
+                }
+                all_debs
+            }
+            ModuleStructure::Lua(lua) => lua.deb_packages.clone(),
         }
     }
 
@@ -1672,6 +1695,7 @@ fn load_package_list_lua(path: &Path) -> Result<PackageList> {
     Ok(PackageList {
         description: lua_module.description,
         packages: lua_module.packages,
+        deb_packages: lua_module.deb_packages,
         exclude: Vec::new(),
         conflicts: lua_module.conflicts,
         pre_install_hook: lua_module.pre_install_hook,
@@ -1814,11 +1838,13 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
 
         // Determine which manifest to use (prefer Lua over YAML)
         // If no manifest exists, create a default one for simple package-only modules
+        let mut inline_deb_packages: Vec<String> = Vec::new();
         let manifest: ModuleManifest = if lua_manifest_path.exists() {
             // Load Lua manifest (and optional inline packages)
             log::debug!("Loading Lua manifest: {:?}", lua_manifest_path);
             let lua_dir = crate::lua::load_lua_directory_module(&lua_manifest_path)?;
             inline_packages = lua_dir.packages;
+            inline_deb_packages = lua_dir.deb_packages;
             lua_dir.manifest
         } else if yaml_manifest_path.exists() {
             // Load YAML manifest
@@ -1892,11 +1918,12 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
             package_lists.push(pkg_list);
         }
 
-        if !inline_packages.is_empty() {
+        if !inline_packages.is_empty() || !inline_deb_packages.is_empty() {
             package_file_paths.push(lua_manifest_path.clone());
             package_lists.push(PackageList {
                 description: "Packages defined in module.lua".to_string(),
                 packages: inline_packages,
+                deb_packages: inline_deb_packages,
                 exclude: Vec::new(),
                 conflicts: Vec::new(),
                 pre_install_hook: None,
@@ -2027,6 +2054,16 @@ pub fn validate_module(module: &ModuleStructure, module_name: &str) -> ModuleVal
                     result.errors.push(format!("Duplicate package: {}", name));
                 }
             }
+
+            // Validate deb packages end with .deb extension
+            for deb in &content.deb_packages {
+                if !deb.ends_with(".deb") {
+                    result.errors.push(format!(
+                        "deb package '{}' must end with .deb extension",
+                        deb
+                    ));
+                }
+            }
         }
         ModuleStructure::Directory(dir) => {
             // Validate directory module
@@ -2141,6 +2178,37 @@ pub fn validate_module(module: &ModuleStructure, module_name: &str) -> ModuleVal
                     ));
                 }
             }
+
+            // Validate deb packages: check extension and existence
+            let debs_dir = dir.root.join("debs");
+            for pkg_list in &dir.package_lists {
+                for deb in &pkg_list.deb_packages {
+                    if !deb.ends_with(".deb") {
+                        result.errors.push(format!(
+                            "deb package '{}' must end with .deb extension",
+                            deb
+                        ));
+                    }
+
+                    // Warn if debs/ directory doesn't exist but deb_packages are specified
+                    if !debs_dir.exists() && !pkg_list.deb_packages.is_empty() {
+                        result.warnings.push(format!(
+                            "debs/ directory not found but deb_packages are specified"
+                        ));
+                        break;
+                    }
+
+                    // Check if deb file exists
+                    if debs_dir.exists() {
+                        let deb_path = debs_dir.join(deb);
+                        if !deb_path.exists() {
+                            result
+                                .errors
+                                .push(format!("deb package file not found: debs/{}", deb));
+                        }
+                    }
+                }
+            }
         }
         ModuleStructure::Lua(lua) => {
             // Validate Lua module
@@ -2156,6 +2224,30 @@ pub fn validate_module(module: &ModuleStructure, module_name: &str) -> ModuleVal
                 let name = pkg.name();
                 if !seen.insert(name) {
                     result.errors.push(format!("Duplicate package: {}", name));
+                }
+            }
+
+            // Validate deb packages: check extension and existence
+            let lua_parent = lua.path.parent();
+            let debs_dir = lua_parent.map(|p| p.join("debs"));
+            for deb in &lua.deb_packages {
+                if !deb.ends_with(".deb") {
+                    result.errors.push(format!(
+                        "deb package '{}' must end with .deb extension",
+                        deb
+                    ));
+                }
+
+                // Check if deb file exists
+                if let Some(ref debs) = debs_dir {
+                    if debs.exists() {
+                        let deb_path = debs.join(deb);
+                        if !deb_path.exists() {
+                            result
+                                .errors
+                                .push(format!("deb package file not found: debs/{}", deb));
+                        }
+                    }
                 }
             }
 

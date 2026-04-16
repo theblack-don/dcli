@@ -42,7 +42,7 @@ pub trait PkgBackend {
     /// Check if a package is available in repos
     fn is_available(&self, package: &str) -> bool;
 
-    /// Get package info (for validation)
+    /// Check package info (for validation)
     fn check_package_exists(&self, package: &str) -> bool;
 
     /// List all available packages (for search/fzf)
@@ -56,6 +56,12 @@ pub trait PkgBackend {
 
     /// Human-readable name for this backend (for log messages)
     fn name(&self) -> &str;
+
+    /// Install local .deb packages (only supported on apt-based systems)
+    /// Default implementation returns an error for non-apt backends
+    fn install_deb_packages(&self, _deb_paths: &[&str]) -> Result<bool> {
+        anyhow::bail!("Installing .deb packages is only supported on apt-based systems")
+    }
 }
 
 /// Create a PkgBackend instance based on the resolved package manager type.

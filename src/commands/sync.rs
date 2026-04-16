@@ -593,6 +593,7 @@ fn sync_modules_sequential(
                 .filter(|pkg| match pkg.package_type {
                     PackageType::Native => !installed_pacman_map.contains_key(&pkg.name),
                     PackageType::Flatpak => !installed_flatpak_set.contains(&pkg.name),
+                    PackageType::Deb => false, // Deb packages are handled separately
                 })
                 .collect();
 
@@ -651,6 +652,83 @@ fn sync_modules_sequential(
                     "✓".green(),
                     total_packages,
                     if total_packages == 1 { " is" } else { "s are" }
+                );
+            }
+        }
+
+        // Step 2.5: Install deb packages from the module's debs/ directory
+        let deb_packages = module.deb_packages();
+        if !deb_packages.is_empty() {
+            let module_root = module.root_dir();
+            let debs_dir = module_root.join("debs");
+
+            if debs_dir.exists() && debs_dir.is_dir() {
+                let mut deb_paths_to_install = Vec::new();
+
+                for deb_filename in &deb_packages {
+                    let deb_path = debs_dir.join(deb_filename);
+                    if deb_path.exists() {
+                        // Check if already installed using dpkg
+                        let pkg_name = deb_filename.trim_end_matches(".deb");
+                        // Extract package name from deb file (remove version info if present)
+                        let pkg_name_base = pkg_name.split('_').next().unwrap_or(pkg_name);
+
+                        let is_installed = std::process::Command::new("dpkg-query")
+                            .args(["-W", "-f", "${Status}", pkg_name_base])
+                            .output()
+                            .map(|out| {
+                                out.status.success()
+                                    && String::from_utf8_lossy(&out.stdout)
+                                        .contains("install ok installed")
+                            })
+                            .unwrap_or(false);
+
+                        if !is_installed {
+                            deb_paths_to_install.push(deb_path);
+                        }
+                    } else {
+                        eprintln!("  {} Deb file not found: {:?}", "!".yellow(), deb_path);
+                    }
+                }
+
+                if !deb_paths_to_install.is_empty() {
+                    println!(
+                        "  {} Installing {} .deb package{}...",
+                        "→".blue(),
+                        deb_paths_to_install.len(),
+                        if deb_paths_to_install.len() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    );
+
+                    // Install the deb packages using the backend
+                    let backend = crate::backend::create_backend(config)?;
+                    let deb_refs: Vec<&str> = deb_paths_to_install
+                        .iter()
+                        .map(|p| p.to_str().unwrap_or(""))
+                        .collect();
+
+                    match backend.install_deb_packages(&deb_refs) {
+                        Ok(true) => {
+                            println!("  {} All .deb packages installed successfully", "✓".green());
+                        }
+                        Ok(false) => {
+                            eprintln!("  {} Failed to install some .deb packages", "!".yellow());
+                        }
+                        Err(e) => {
+                            eprintln!("  {} Error installing .deb packages: {}", "✗".red(), e);
+                        }
+                    }
+                } else {
+                    println!("  {} All .deb packages already installed", "✓".green());
+                }
+            } else {
+                eprintln!(
+                    "  {} debs/ directory not found for module '{}'",
+                    "!".yellow(),
+                    module_name
                 );
             }
         }
@@ -1069,6 +1147,9 @@ pub fn run(
                     // Package not installed
                     to_install.push(pkg.name.clone());
                 }
+            }
+            PackageType::Deb => {
+                // Deb packages are handled separately via their file paths
             }
         }
     }
@@ -2123,6 +2204,7 @@ fn update_state_file(paths: &ConfigPaths, declared: &[Package]) -> Result<()> {
         let type_str = match pkg.package_type {
             PackageType::Flatpak => "flatpak",
             PackageType::Native => "native",
+            PackageType::Deb => "deb",
         };
         writeln!(file, "    type: {}", type_str)?;
     }

@@ -219,12 +219,40 @@ impl PkgBackend for AptBackend {
             .status();
 
         match eq_result {
-            Ok(status) if status.success() => 0,  // v1 == v2
-            _ => 1,                                // v1 > v2
+            Ok(status) if status.success() => 0, // v1 == v2
+            _ => 1,                              // v1 > v2
         }
     }
 
     fn name(&self) -> &str {
         "apt"
+    }
+
+    fn install_deb_packages(&self, deb_paths: &[&str]) -> Result<bool> {
+        // Use dpkg to install .deb files, then apt-get install -f to fix dependencies
+        let status = Command::new("sudo")
+            .arg("dpkg")
+            .arg("-i")
+            .args(deb_paths)
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit())
+            .status()
+            .context("Failed to install .deb packages")?;
+
+        if !status.success() {
+            // Try to fix broken dependencies
+            let fix_status = Command::new("sudo")
+                .args(["apt-get", "install", "-f", "-y"])
+                .stdin(std::process::Stdio::inherit())
+                .stdout(std::process::Stdio::inherit())
+                .stderr(std::process::Stdio::inherit())
+                .status()
+                .context("Failed to fix dependencies after .deb installation")?;
+
+            return Ok(fix_status.success());
+        }
+
+        Ok(status.success())
     }
 }

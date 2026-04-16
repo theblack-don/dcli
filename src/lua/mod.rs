@@ -108,6 +108,9 @@ pub struct LuaModule {
     /// Cached package list
     pub packages: Vec<PackageEntry>,
 
+    /// Cached deb package filenames
+    pub deb_packages: Vec<String>,
+
     /// Cached services configuration
     #[allow(dead_code)]
     pub services: ServicesConfig,
@@ -782,6 +785,12 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
     // Extract packages (required)
     let packages = extract_packages(table)?;
 
+    // Extract deb packages (optional)
+    let deb_packages: Vec<String> = table
+        .get("deb_packages")
+        .map_err(|e| anyhow!("Lua error: {}", e))
+        .unwrap_or_default();
+
     // Extract services (optional)
     let services = extract_services(table)?;
 
@@ -861,6 +870,7 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
         path: path.to_path_buf(),
         description,
         packages,
+        deb_packages,
         services,
         conflicts,
         pre_install_hook,
@@ -1071,6 +1081,7 @@ pub fn load_lua_manifest(path: &Path) -> Result<ModuleManifest> {
 pub struct LuaDirectoryModule {
     pub manifest: ModuleManifest,
     pub packages: Vec<PackageEntry>,
+    pub deb_packages: Vec<String>,
 }
 
 /// Load a Lua directory module (manifest + optional packages) from module.lua.
@@ -1102,8 +1113,13 @@ pub fn load_lua_directory_module(path: &Path) -> Result<LuaDirectoryModule> {
 
     let manifest = extract_manifest_config(&result)?;
     let packages = extract_packages_optional(&result)?;
+    let deb_packages: Vec<String> = result.get("deb_packages").unwrap_or_default();
 
-    Ok(LuaDirectoryModule { manifest, packages })
+    Ok(LuaDirectoryModule {
+        manifest,
+        packages,
+        deb_packages,
+    })
 }
 
 /// Extract ModuleManifest from a Lua table

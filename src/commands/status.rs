@@ -2,7 +2,7 @@ use anyhow::Result;
 use colored::*;
 use serde::Serialize;
 
-use crate::config::{load_config, resolve_config_path, ConfigPaths};
+use crate::config::{load_config, resolve_config_path, ConfigPaths, PackageManagerType};
 use crate::package::PackageManager;
 
 /// Parse /etc/os-release and get the NAME field
@@ -50,7 +50,8 @@ struct PackageStats {
 
 #[derive(Serialize)]
 struct InstalledStats {
-    pacman: usize,
+    native: usize,
+    flatpak: usize,
 }
 
 pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
@@ -77,6 +78,20 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
 
     // Check installed packages
     let installed = pkg_manager.get_installed_native_packages(&config)?;
+
+    // Check installed flatpaks
+    let flatpak_scope_str = match config.flatpak_scope {
+        crate::config::FlatpakScope::User => "--user",
+        crate::config::FlatpakScope::System => "--system",
+    };
+    let installed_flatpaks = pkg_manager.get_installed_flatpaks(flatpak_scope_str)?;
+
+    // Detect package manager type for display
+    let pm_type = crate::config::resolve_package_manager(&config)?;
+    let pm_label = match pm_type {
+        PackageManagerType::Pacman => "Pacman packages",
+        PackageManagerType::Apt => "dpkg/apt packages",
+    };
 
     // Check if default apps are configured
     let default_apps_configured =
@@ -114,7 +129,8 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
                 total: declared.len(),
             },
             installed_packages: InstalledStats {
-                pacman: installed.len(),
+                native: installed.len(),
+                flatpak: installed_flatpaks.len(),
             },
         };
         println!("{}", serde_json::to_string_pretty(&output)?);
@@ -204,13 +220,17 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
         }
 
         println!("{}", "Declared packages:".cyan().bold());
-        println!("  Pacman packages: {}", pacman_count.to_string().green());
+        println!("  {}: {}", pm_label, pacman_count.to_string().green());
         println!("  Flatpak packages: {}", flatpak_count.to_string().green());
         println!("  Total: {}", declared.len().to_string().green().bold());
         println!();
 
         println!("{}", "Installed packages:".cyan().bold());
-        println!("  Pacman packages: {}", installed.len().to_string().green());
+        println!("  {}: {}", pm_label, installed.len().to_string().green());
+        println!(
+            "  Flatpak packages: {}",
+            installed_flatpaks.len().to_string().green()
+        );
     }
 
     Ok(())

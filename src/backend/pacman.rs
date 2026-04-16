@@ -151,9 +151,7 @@ impl PkgBackend for PacmanBackend {
     }
 
     fn get_package_version(&self, package: &str) -> Result<Option<String>> {
-        let output = Command::new("pacman")
-            .args(["-Q", package])
-            .output();
+        let output = Command::new("pacman").args(["-Q", package]).output();
 
         match output {
             Ok(out) if out.status.success() => {

@@ -196,6 +196,7 @@ impl PackageManager {
                 }
             }
             PackageType::Flatpak => PackageStatus::NeedsInstall, // Simplified for now
+            PackageType::Deb => PackageStatus::NeedsInstall,     // Deb packages handled separately
         }
     }
 }
