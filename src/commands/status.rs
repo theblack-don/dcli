@@ -91,6 +91,7 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
     let pm_label = match pm_type {
         PackageManagerType::Pacman => "Pacman packages",
         PackageManagerType::Apt => "dpkg/apt packages",
+        PackageManagerType::Dnf => "rpm/dnf packages",
     };
 
     // Check if default apps are configured
@@ -231,6 +232,35 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
             "  Flatpak packages: {}",
             installed_flatpaks.len().to_string().green()
         );
+
+        // Nix status
+        if config.nix.enabled || config.nix.home_manager_enabled {
+            println!();
+            println!("{}", "Nix & Home Manager:".cyan().bold());
+            println!("  Nix enabled: {}", if config.nix.enabled { "yes".green().to_string() } else { "no".yellow().to_string() });
+            println!("  Home Manager enabled: {}", if config.nix.home_manager_enabled { "yes".green().to_string() } else { "no".yellow().to_string() });
+            println!("  Flake enabled: {}", if config.nix.flake_enabled { "yes".green().to_string() } else { "no".to_string() });
+            println!("  Nixpkgs channel/input: {}", config.nix.nixpkgs_channel);
+            println!("  Home Manager channel/input: {}", config.nix.home_manager_channel);
+
+            if crate::nix::is_nix_installed() {
+                println!("  Nix installed: {}", "yes".green());
+            } else {
+                println!("  Nix installed: {}", "no".red());
+            }
+
+            if crate::nix::is_home_manager_installed() {
+                println!("  Home Manager installed: {}", "yes".green());
+            } else {
+                println!("  Home Manager installed: {}", "no".red());
+            }
+
+            if config.nix.flake_enabled {
+                let hn = paths.home_manager_dir();
+                println!("  flake.nix: {}", if hn.join("flake.nix").exists() { "exists".green().to_string() } else { "not found".yellow().to_string() });
+                println!("  flake.lock: {}", if hn.join("flake.lock").exists() { "exists".green().to_string() } else { "not found".yellow().to_string() });
+            }
+        }
     }
 
     Ok(())

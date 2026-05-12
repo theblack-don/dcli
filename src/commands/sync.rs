@@ -593,7 +593,8 @@ fn sync_modules_sequential(
                 .filter(|pkg| match pkg.package_type {
                     PackageType::Native => !installed_pacman_map.contains_key(&pkg.name),
                     PackageType::Flatpak => !installed_flatpak_set.contains(&pkg.name),
-                    PackageType::Deb => false, // Deb packages are handled separately
+                    PackageType::Deb => false,
+                    PackageType::Nix => false,
                 })
                 .collect();
 
@@ -947,6 +948,11 @@ pub fn run(
                 sync_defaults(paths, &config, json)?;
             }
 
+            // Sync Home Manager (nix packages)
+            if !dry_run && config.nix.home_manager_enabled {
+                sync_home_manager(paths, &config, json)?;
+            }
+
             // Prune packages from disabled modules if auto_prune is enabled
             if should_prune {
                 let pkg_manager = PackageManager::new(paths.clone());
@@ -1150,6 +1156,9 @@ pub fn run(
             }
             PackageType::Deb => {
                 // Deb packages are handled separately via their file paths
+            }
+            PackageType::Nix => {
+                // Nix packages are handled by home-manager during sync
             }
         }
     }
@@ -1427,6 +1436,11 @@ pub fn run(
     // Build source packages (only those not yet installed)
     if !dry_run {
         crate::commands::source::sync_sources(paths)?;
+    }
+
+    // Sync Home Manager (nix packages)
+    if !dry_run && config.nix.home_manager_enabled {
+        sync_home_manager(paths, &config, json)?;
     }
 
     // Run post-install hooks
@@ -2205,6 +2219,7 @@ fn update_state_file(paths: &ConfigPaths, declared: &[Package]) -> Result<()> {
             PackageType::Flatpak => "flatpak",
             PackageType::Native => "native",
             PackageType::Deb => "deb",
+            PackageType::Nix => "nix",
         };
         writeln!(file, "    type: {}", type_str)?;
     }
@@ -2652,6 +2667,59 @@ fn sync_services(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()>
             );
         }
     }
+
+    Ok(())
+}
+
+/// Sync Home Manager configuration (nix packages)
+fn sync_home_manager(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()> {
+    if !crate::nix::is_home_manager_installed() {
+        if !json {
+            println!();
+            println!("{}", "⚠ Home Manager is not installed. Skipping nix package sync.".yellow());
+            println!("  Run {} to set it up.", "dcli init --nix-init".cyan());
+        }
+        return Ok(());
+    }
+
+    // Collect nix packages from all modules
+    let nix_packages = crate::nix::collect_nix_packages(config, paths)?;
+
+    if !json {
+        println!();
+        if nix_packages.is_empty() {
+            println!("{}", "=== Home Manager (no nix packages) ===".blue().bold());
+        } else {
+            println!("{}", "=== Home Manager Sync ===".blue().bold());
+            println!("  {} {} nix package(s) to manage:", "→".blue(), nix_packages.len());
+            for pkg in &nix_packages {
+                println!("    {}", pkg);
+            }
+        }
+    }
+
+    // Determine where to write dcli-packages.nix
+    let dcli_packages_path = if crate::nix::use_per_host_structure(paths) {
+        // Per-host structure: hosts/{hostname}/dcli-packages.nix
+        crate::nix::home_manager_host_dir(paths, &config.host).join("dcli-packages.nix")
+    } else {
+        // Flat structure (backward compat): root dcli-packages.nix
+        paths.home_manager_dir().join("dcli-packages.nix")
+    };
+
+    if let Some(parent) = dcli_packages_path.parent() {
+        std::fs::create_dir_all(parent)
+            .context("Failed to create home-manager directory")?;
+    }
+
+    crate::nix::generate_dcli_packages_nix(&nix_packages, &dcli_packages_path)?;
+
+    if !json {
+        println!("  {} Generated {}", "✓".green(), dcli_packages_path.display());
+    }
+
+    // Run home-manager switch
+    crate::nix::home_manager_switch(paths, config)?;
 
     Ok(())
 }

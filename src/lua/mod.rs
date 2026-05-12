@@ -1429,6 +1429,7 @@ fn extract_config(table: &Table) -> Result<Config> {
         package_manager_str.and_then(|s| match s.as_str() {
             "pacman" => Some(crate::config::PackageManagerType::Pacman),
             "apt" => Some(crate::config::PackageManagerType::Apt),
+            "dnf" => Some(crate::config::PackageManagerType::Dnf),
             _ => None,
         });
 
@@ -1437,6 +1438,24 @@ fn extract_config(table: &Table) -> Result<Config> {
 
     // Auto commit
     let auto_commit: bool = table.get("auto_commit").unwrap_or(false);
+
+    // Nix configuration
+    let nix: crate::config::NixConfig = if let Ok(nix_table) = table.get::<mlua::Table>("nix") {
+        let enabled: bool = nix_table.get("enabled").unwrap_or(false);
+        let home_manager_enabled: bool = nix_table.get("home_manager_enabled").unwrap_or(false);
+        let flake_enabled: bool = nix_table.get("flake_enabled").unwrap_or(false);
+        let nixpkgs_channel: String = nix_table.get("nixpkgs_channel").unwrap_or_else(|_| "nixpkgs-unstable".to_string());
+        let home_manager_channel: String = nix_table.get("home_manager_channel").unwrap_or_else(|_| "release-25.05".to_string());
+        crate::config::NixConfig {
+            enabled,
+            home_manager_enabled,
+            flake_enabled,
+            nixpkgs_channel,
+            home_manager_channel,
+        }
+    } else {
+        crate::config::NixConfig::default()
+    };
 
     // Handle deprecated fields
     #[allow(deprecated)]
@@ -1473,6 +1492,7 @@ fn extract_config(table: &Table) -> Result<Config> {
         aur_helper,
         sync_sudo,
         auto_commit,
+        nix,
     })
 }
 

@@ -5,6 +5,7 @@ mod defaults;
 mod dotfiles;
 mod lua;
 mod module;
+mod nix;
 mod package;
 mod progress;
 mod service_profile;
@@ -42,6 +43,10 @@ enum Commands {
         /// Advanced setup with Lua configuration files
         #[arg(short = 'a', long = "adv")]
         adv: bool,
+
+        /// Install Nix and set up Home Manager integration
+        #[arg(long = "nix-init")]
+        nix_init: bool,
     },
 
     /// Install a package and add to dcli management
@@ -202,6 +207,12 @@ enum Commands {
 
     /// Update dcli from git repository
     SelfUpdate,
+
+    /// Nix package manager and Home Manager integration
+    Nix {
+        #[command(subcommand)]
+        action: NixAction,
+    },
 
     /// Search for packages with interactive TUI
     Search,
@@ -411,6 +422,27 @@ enum GenerateAction {
 }
 
 #[derive(Subcommand)]
+enum NixAction {
+    /// Install Nix and Home Manager
+    Install,
+
+    /// Run Home Manager switch
+    Switch,
+
+    /// Update Nix channels and run Home Manager switch
+    Update,
+
+    /// Search Nixpkgs for packages
+    Search {
+        /// Search query
+        query: String,
+    },
+
+    /// Show Nix and Home Manager status
+    Status,
+}
+
+#[derive(Subcommand)]
 enum SourceAction {
     /// List all declared sources and their install status
     List,
@@ -445,8 +477,8 @@ fn main() -> Result<()> {
     let paths = ConfigPaths::new()?;
 
     match cli.command {
-        Commands::Init { bd, adv } => {
-            commands::init::run(&paths, bd, adv)?;
+        Commands::Init { bd, adv, nix_init } => {
+            commands::init::run(&paths, bd, adv, nix_init)?;
         }
         Commands::Install { package } => {
             commands::simple::install(&package, &paths)?;
@@ -647,6 +679,23 @@ fn main() -> Result<()> {
         Commands::SelfUpdate => {
             commands::selfupdate::run()?;
         }
+        Commands::Nix { action } => match action {
+            NixAction::Install => {
+                commands::nix::install(&paths)?;
+            }
+            NixAction::Switch => {
+                commands::nix::switch(&paths)?;
+            }
+            NixAction::Update => {
+                commands::nix::update(&paths)?;
+            }
+            NixAction::Search { query } => {
+                commands::nix::search(&query)?;
+            }
+            NixAction::Status => {
+                commands::nix::status(&paths, cli.json)?;
+            }
+        }
         Commands::Search => {
             commands::search::run(&paths)?;
         }
@@ -677,14 +726,14 @@ fn main() -> Result<()> {
             // Source builds require pacman (makepkg/PKGBUILD)
             if let Ok(config) = config::load_config(&paths) {
                 let pm = config::resolve_package_manager(&config).ok();
-                if pm == Some(config::PackageManagerType::Apt) {
+                if pm == Some(config::PackageManagerType::Apt) || pm == Some(config::PackageManagerType::Dnf) {
                     eprintln!(
                         "{}",
                         "Error: Source builds (makepkg/PKGBUILD) are only supported on Arch-based systems."
                     );
                     eprintln!(
                         "{}",
-                        "This feature is not available with the apt package manager."
+                        "This feature is not available with the current package manager."
                     );
                     std::process::exit(1);
                 }

@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-use crate::config::ConfigPaths;
+use crate::config::{load_config, ConfigPaths};
 
 /// User-facing documentation files to include in arch-config
 const USER_DOCS: &[&str] = &[
@@ -17,13 +17,17 @@ const USER_DOCS: &[&str] = &[
 ];
 
 /// Initialize dcli configuration directory structure
-pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, advanced_lua: bool) -> Result<()> {
+pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, advanced_lua: bool, nix_init: bool) -> Result<()> {
     if bootstrap_blackdon {
         return bootstrap_blackdon_config(paths);
     }
 
     if advanced_lua {
         return run_advanced_lua(paths);
+    }
+
+    if nix_init {
+        return run_nix_init(paths);
     }
 
     println!("{}", "=== Initializing dcli configuration ===".blue());
@@ -57,6 +61,7 @@ pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, advanced_lua: bool) ->
     let pkg_manager_str = match pkg_manager_type {
         crate::config::PackageManagerType::Pacman => "pacman",
         crate::config::PackageManagerType::Apt => "apt",
+        crate::config::PackageManagerType::Dnf => "dnf",
     };
 
     println!(
@@ -160,7 +165,7 @@ pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, advanced_lua: bool) ->
 # Active host
 host: {hostname}
 
-# Package manager: pacman (Arch) or apt (Debian/Ubuntu)
+# Package manager: pacman (Arch), apt (Debian/Ubuntu), or dnf (Fedora/RHEL)
 package_manager: {pkg_manager}
 "#,
             hostname = hostname,
@@ -234,6 +239,28 @@ packages:
   - timeshift    # System backup tool (required for dcli backup commands)
 "#
             .to_string(),
+            crate::config::PackageManagerType::Dnf => r#"# Base packages installed on all systems
+# These packages are included regardless of host or modules
+
+description: Base system packages
+
+packages:
+  # Essential build tools (uncomment if needed)
+  # - "@Development Tools"
+
+  # Basic tools (uncomment as needed)
+  # - git
+  # - vim
+  # - neovim
+  # - htop
+  # - curl
+  # - wget
+
+  # dcli dependencies
+  - fzf          # Fuzzy finder (required for dcli search/module/backup TUI)
+  - timeshift    # System backup tool (required for dcli backup commands)
+"#
+            .to_string(),
         };
 
         fs::write(&base_file, base_content).context("Failed to create base.yaml")?;
@@ -263,6 +290,13 @@ packages:
 #   devel: false                           # Set to true to always use --devel flag (updates -git packages)"#
             ),
             crate::config::PackageManagerType::Apt => format!(
+                r#"# Update hooks (optional - run scripts before/after system updates)
+# update_hooks:
+#   pre_update: "scripts/pre-update.sh"   # Run before system update
+#   post_update: "scripts/post-update.sh" # Run after update
+#   behavior: ask                          # Options: ask, always, once, skip"#
+            ),
+            crate::config::PackageManagerType::Dnf => format!(
                 r#"# Update hooks (optional - run scripts before/after system updates)
 # update_hooks:
 #   pre_update: "scripts/pre-update.sh"   # Run before system update
@@ -1737,6 +1771,246 @@ return dcli
         .context("Failed to create dcli type definitions")?;
 
     println!("  {} .lua/dcli.lua (editor type hints)", "✓".green());
+
+    Ok(())
+}
+
+/// Initialize Nix and Home Manager integration
+fn run_nix_init(paths: &ConfigPaths) -> Result<()> {
+    println!("{}", "=== Initializing Nix & Home Manager Integration ===".blue());
+    println!();
+
+    // Detect package manager type
+    let config = load_config(paths)?;
+    let pm_type = crate::config::resolve_package_manager(&config)?;
+
+    // Step 1: Install nix if not already installed
+    if crate::nix::is_nix_installed() {
+        println!("{} Nix is already installed", "✓".green());
+    } else {
+        println!("{} Installing Nix...", "→".blue());
+        crate::nix::install_nix(&pm_type)?;
+        println!("{} Nix installed successfully", "✓".green());
+        println!();
+        println!("{}", "Note: You may need to log out and log back in for PATH changes to take effect.".yellow());
+        println!("{}", "Then run 'dcli init --nix-init' again to continue.".yellow());
+        return Ok(());
+    }
+
+    // Step 2: Offer to migrate existing home-manager config
+    let migrated = crate::nix::migrate_existing_hm(paths)?;
+    if migrated {
+        println!("{} Existing home-manager config migrated", "✓".green());
+    } else {
+        // Step 3: Create home-manager directory
+        println!("{} Creating home-manager directory...", "→".blue());
+        std::fs::create_dir_all(paths.home_manager_dir())
+            .context("Failed to create home-manager directory")?;
+
+        // Get username and home directory
+        let username = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_else(|_| "user".to_string());
+        let home_dir = dirs::home_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("/home/{}", username));
+
+        // Generate home.nix template
+        let home_nix_path = paths.home_manager_dir().join("home.nix");
+        crate::nix::generate_home_nix_template(&username, &home_dir, &home_nix_path)?;
+        println!("  {} Created {}", "✓".green(), home_nix_path.display());
+
+        // Generate empty dcli-packages.nix
+        let dcli_packages_path = paths.home_manager_dir().join("dcli-packages.nix");
+        crate::nix::generate_dcli_packages_nix(&[], &dcli_packages_path)?;
+        println!("  {} Created {}", "✓".green(), dcli_packages_path.display());
+    }
+
+    // Step 4: Ask about flakes
+    println!();
+    print!("Enable flakes for Home Manager? (Nix flakes provide better reproducibility, recommended) [Y/n] ");
+    io::stdout().flush()?;
+    let mut flake_input = String::new();
+    io::stdin().read_line(&mut flake_input)?;
+    let use_flakes = !flake_input.trim().eq_ignore_ascii_case("n");
+    println!("  {} Using {} mode", "→".blue(), if use_flakes { "flake" } else { "channel" });
+
+    if use_flakes {
+        let hostname = config.host.clone();
+        let hm_dir = paths.home_manager_dir();
+
+        // Create hosts/ directory structure if migrating from flat
+        if !hm_dir.join("hosts").exists() {
+            // Migrate existing dcli-packages.nix from root if it exists
+            let old_dcli = hm_dir.join("dcli-packages.nix");
+            if old_dcli.exists() {
+                println!("  {} Migrating from flat to per-host structure...", "→".blue());
+            }
+        }
+
+        // Create this host's per-host directory
+        let host_dir = hm_dir.join("hosts").join(&hostname);
+        let is_new_host = !host_dir.exists();
+        std::fs::create_dir_all(&host_dir)
+            .context("Failed to create host home-manager directory")?;
+
+        // Generate dcli-packages.nix for this host
+        let dcli_packages_path = host_dir.join("dcli-packages.nix");
+        if !dcli_packages_path.exists() || is_new_host {
+            crate::nix::generate_dcli_packages_nix(&[], &dcli_packages_path)?;
+            println!("  {} Created hosts/{}/dcli-packages.nix", "✓".green(), hostname);
+        }
+
+        // Create packages.nix hint for this host (if not exists)
+        let packages_nix = host_dir.join("packages.nix");
+        if !packages_nix.exists() {
+            let hint = format!(
+                "{{ pkgs, ... }}:\n{{\n  # Per-host packages for {}\n  home.packages = with pkgs; [\n    # Add packages here\n  ];\n}}\n",
+                hostname
+            );
+            std::fs::write(&packages_nix, hint)?;
+            println!("  {} Created hosts/{}/packages.nix", "✓".green(), hostname);
+        }
+
+        // Generate shared home.nix (only if it doesn't exist)
+        let home_nix_path = hm_dir.join("home.nix");
+        if !home_nix_path.exists() {
+            crate::nix::generate_shared_home_nix(&home_nix_path)?;
+            println!("  {} Created shared home.nix", "✓".green());
+        }
+
+        // Generate per-host flake.nix (only if it doesn't exist)
+        let flake_nix_path = hm_dir.join("flake.nix");
+        if !flake_nix_path.exists() {
+            let system_arch = crate::nix::detect_system_arch();
+            crate::nix::generate_per_host_flake_nix(&system_arch, &flake_nix_path)?;
+            println!("  {} Created flake.nix", "✓".green());
+        }
+
+        // Generate flake.lock (only if it doesn't exist)
+        if !hm_dir.join("flake.lock").exists() {
+            crate::nix::generate_flake_lock(paths)?;
+        }
+    }
+
+    // Step 5: Set up channels (only if not using flakes)
+    if !use_flakes {
+        if crate::nix::is_home_manager_installed() {
+            println!("{} Home Manager is already installed", "✓".green());
+        } else {
+            println!("{} Setting up nix channels...", "→".blue());
+            crate::nix::setup_channels(
+                &config.nix.nixpkgs_channel,
+                &config.nix.home_manager_channel,
+            )?;
+            println!("{} Channels set up", "✓".green());
+
+            println!("{} Installing Home Manager...", "→".blue());
+            crate::nix::install_home_manager()?;
+            println!("{} Home Manager installed successfully", "✓".green());
+        }
+    } else {
+        if crate::nix::is_home_manager_installed() {
+            println!("{} Home Manager is already installed", "✓".green());
+        } else {
+            println!("{} Installing Home Manager via nix-shell...", "→".blue());
+            // For flakes, we still need home-manager binary installed
+            // Use the channel approach for the binary even if config uses flakes
+            crate::nix::setup_channels(
+                &config.nix.nixpkgs_channel,
+                &config.nix.home_manager_channel,
+            )?;
+            crate::nix::install_home_manager()?;
+            println!("{} Home Manager installed successfully", "✓".green());
+        }
+    }
+
+    // Step 6: Update host config to enable nix
+    println!("{} Enabling Nix in host config...", "→".blue());
+    update_host_config_nix(paths, use_flakes)?;
+
+    println!();
+    println!("{}", "✓ Nix & Home Manager integration initialized!".green());
+    println!();
+    println!("Home Manager config location: {}", paths.home_manager_dir().display());
+    if use_flakes {
+        println!("Mode: Flakes (flake.nix + flake.lock)");
+        println!();
+        println!("Next steps:");
+        println!("  1. Edit your config: {}", "nano ~/.config/dcli/home-manager/home.nix".cyan());
+        println!("  2. Add nix packages to modules with {}", "type: nix".cyan());
+        println!("  3. Run {} to apply changes", "dcli sync".cyan());
+        println!("  4. Run {} to update flake inputs and apply", "dcli nix update".cyan());
+    } else {
+        println!("Mode: Channels");
+        println!();
+        println!("Next steps:");
+        println!("  1. Edit your config: {}", "nano ~/.config/dcli/home-manager/home.nix".cyan());
+        println!("  2. Add nix packages to modules with {}", "type: nix".cyan());
+        println!("  3. Run {} to apply changes", "dcli sync".cyan());
+        println!("  4. Run {} to manually apply home-manager", "dcli nix switch".cyan());
+    }
+
+    Ok(())
+}
+
+/// Update host config to enable nix
+fn update_host_config_nix(paths: &ConfigPaths, use_flakes: bool) -> Result<()> {
+    let config_path = crate::config::resolve_config_path(paths)?;
+
+    if config_path.extension().and_then(|e| e.to_str()) == Some("lua") {
+        // For Lua configs, we just print instructions
+        println!("  {} Lua config detected. Add this to your config:", "→".yellow());
+        println!("    nix = {{");
+        println!("        enabled = true,");
+        println!("        home_manager_enabled = true,");
+        if use_flakes {
+            println!("        flake_enabled = true,");
+        }
+        println!("    }}");
+        return Ok(());
+    }
+
+    // For YAML configs, add nix section
+    let content = std::fs::read_to_string(&config_path)?;
+
+    // Check if nix section already exists
+    if content.contains("nix:") {
+        // Update flake_enabled if needed
+        if use_flakes && !content.contains("flake_enabled") {
+            let updated = content.replace(
+                "home_manager_enabled: true",
+                "home_manager_enabled: true\n  flake_enabled: true",
+            );
+            std::fs::write(&config_path, updated)?;
+            println!("  {} Added flake_enabled: true to nix config", "✓".green());
+        } else {
+            println!("  {} Nix section already exists in config", "→".yellow());
+        }
+        return Ok(());
+    }
+
+    // Add nix section at the end
+    let flake_line = if use_flakes {
+        "  flake_enabled: true\n"
+    } else {
+        ""
+    };
+    let nix_section = format!(
+        r#"
+# Nix integration
+nix:
+  enabled: true
+  home_manager_enabled: true
+  {flake_line}  nixpkgs_channel: nixpkgs-unstable
+  home_manager_channel: release-25.05
+"#,
+        flake_line = flake_line
+    );
+
+    let updated = format!("{}{}", content, nix_section);
+    std::fs::write(&config_path, updated)?;
+    println!("  {} Added nix section to {}", "✓".green(), config_path.display());
 
     Ok(())
 }

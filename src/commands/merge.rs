@@ -582,6 +582,7 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool, include_deps: bool) ->
                             crate::config::PackageType::Flatpak => "flatpak",
                             crate::config::PackageType::Native => "native",
                             crate::config::PackageType::Deb => "deb",
+                            crate::config::PackageType::Nix => "nix",
                         };
                         lua_content.push_str(&format!(
                             "    {{ name = \"{}\", type = \"{}\" }},\n",
@@ -1038,6 +1039,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> R
             aur_helper: None,
             sync_sudo: false,
             auto_commit: false,
+            nix: crate::config::NixConfig::default(),
         }
     };
 
@@ -1374,6 +1376,7 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             aur_helper: None,
             sync_sudo: false,
             auto_commit: false,
+            nix: crate::config::NixConfig::default(),
         }
     };
 

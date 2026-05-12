@@ -52,6 +52,22 @@ pub fn run(paths: &ConfigPaths) -> Result<()> {
                 --color=border:blue,label:cyan"
             )
         }
+        PackageManagerType::Dnf => {
+            format!(
+                "dnf list available 2>/dev/null | awk 'NR>1 {{print $1}}' | sort | fzf \
+                --multi \
+                --ansi \
+                --preview 'dnf info {{1}} 2>/dev/null' \
+                --preview-window=right:60%:wrap \
+                --header='→ Interactive package search\nℹ Use TAB to select multiple packages, ENTER to install' \
+                --prompt='Search packages > ' \
+                --height=100% \
+                --border=rounded \
+                --border-label=' dcli search ' \
+                --border-label-pos=2 \
+                --color=border:blue,label:cyan"
+            )
+        }
     };
 
     let output = Command::new("sh")

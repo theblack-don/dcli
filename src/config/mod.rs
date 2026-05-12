@@ -95,7 +95,7 @@ pub struct Config {
     #[serde(default)]
     pub editor: Option<String>,
 
-    /// Package manager type: pacman (Arch) or apt (Debian/Ubuntu)
+    /// Package manager type: pacman (Arch), apt (Debian/Ubuntu), or dnf (Fedora/RHEL)
     /// Auto-detected during `dcli init`, can be overridden
     #[serde(default)]
     pub package_manager: Option<PackageManagerType>,
@@ -112,6 +112,10 @@ pub struct Config {
     /// Automatically commit changes to git after successful sync (default: false)
     #[serde(default)]
     pub auto_commit: bool,
+
+    /// Nix package manager and home-manager integration
+    #[serde(default)]
+    pub nix: NixConfig,
 }
 
 fn default_snapper_config() -> String {
@@ -120,6 +124,50 @@ fn default_snapper_config() -> String {
 
 fn default_flatpak_scope() -> FlatpakScope {
     FlatpakScope::User
+}
+
+fn default_nixpkgs_channel() -> String {
+    "nixpkgs-unstable".to_string()
+}
+
+fn default_hm_channel() -> String {
+    "release-25.05".to_string()
+}
+
+/// Nix package manager and home-manager configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NixConfig {
+    /// Nix is installed on this system
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// Run home-manager switch during dcli sync
+    #[serde(default)]
+    pub home_manager_enabled: bool,
+
+    /// Use flakes instead of channels
+    #[serde(default)]
+    pub flake_enabled: bool,
+
+    /// Nixpkgs channel URL/name (default: nixpkgs-unstable)
+    #[serde(default = "default_nixpkgs_channel")]
+    pub nixpkgs_channel: String,
+
+    /// Home-manager channel URL/name (default: release-25.05)
+    #[serde(default = "default_hm_channel")]
+    pub home_manager_channel: String,
+}
+
+impl Default for NixConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            home_manager_enabled: false,
+            flake_enabled: false,
+            nixpkgs_channel: default_nixpkgs_channel(),
+            home_manager_channel: default_hm_channel(),
+        }
+    }
 }
 
 impl Config {
@@ -760,10 +808,10 @@ impl PackageEntry {
     }
 }
 
-/// The type of a package entry (native system package, flatpak, or deb)
+/// The type of a package entry (native system package, flatpak, deb, or nix)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PackageType {
-    /// Native system package (pacman on Arch, apt on Debian, etc.)
+    /// Native system package (pacman on Arch, apt on Debian, dnf on Fedora, etc.)
     #[serde(alias = "pacman", alias = "native", rename = "native")]
     Native,
     #[serde(rename = "flatpak")]
@@ -771,6 +819,9 @@ pub enum PackageType {
     /// Local .deb package file
     #[serde(rename = "deb")]
     Deb,
+    /// Nix package (managed via home-manager)
+    #[serde(rename = "nix")]
+    Nix,
 }
 
 /// The system package manager to use for native package operations
@@ -781,6 +832,8 @@ pub enum PackageManagerType {
     Pacman,
     /// Debian/Ubuntu apt
     Apt,
+    /// Fedora/RHEL dnf
+    Dnf,
 }
 
 /// Package list file (base.yaml, host files, legacy modules)
@@ -1337,6 +1390,11 @@ impl ConfigPaths {
     /// Get the sources directory (build-from-source configs)
     pub fn sources_dir(&self) -> PathBuf {
         self.config_dir.join("sources")
+    }
+
+    /// Get the home-manager directory
+    pub fn home_manager_dir(&self) -> PathBuf {
+        self.config_dir.join("home-manager")
     }
 
     /// Get the base packages file (supports both old and new structure)
@@ -2380,6 +2438,9 @@ pub fn detect_package_manager_type() -> Result<PackageManagerType> {
                 | "pika" | "neon" | "kali" | "raspbian" | "mx" => {
                     return Ok(PackageManagerType::Apt);
                 }
+                "fedora" | "rhel" | "centos" | "rocky" | "almalinux" | "amzn" => {
+                    return Ok(PackageManagerType::Dnf);
+                }
                 _ => {}
             }
         }
@@ -2392,6 +2453,9 @@ pub fn detect_package_manager_type() -> Result<PackageManagerType> {
             if id_like.contains("debian") || id_like.contains("ubuntu") {
                 return Ok(PackageManagerType::Apt);
             }
+            if id_like.contains("fedora") || id_like.contains("rhel") {
+                return Ok(PackageManagerType::Dnf);
+            }
         }
     }
 
@@ -2402,9 +2466,12 @@ pub fn detect_package_manager_type() -> Result<PackageManagerType> {
     if which::which("apt").is_ok() {
         return Ok(PackageManagerType::Apt);
     }
+    if which::which("dnf").is_ok() {
+        return Ok(PackageManagerType::Dnf);
+    }
 
     anyhow::bail!(
-        "Could not detect package manager. Please set 'package_manager: pacman' or 'package_manager: apt' in your config.yaml."
+        "Could not detect package manager. Please set 'package_manager: pacman', 'package_manager: apt', or 'package_manager: dnf' in your config.yaml."
     )
 }
 

@@ -16,7 +16,7 @@
 
 Built with Rust for performance and reliability.
 
-> **⚠️ BETA SOFTWARE** - Use at your own risk. Always maintain backups before major operations.
+> **⚠️ BETA SOFTWARE** - Use at your own risk. Always maintain backups before major operations. I am not a full stack developer so I have utilized opensource AI models for help with areas I lack. If you would like to contribute or help expand the software, PRs are welcome or you can message me on discord! 
 
 ---
 
@@ -108,7 +108,7 @@ The installer will:
 ### Debian/Ubuntu (Manual Install)
 
 **For Debian, Ubuntu, and derivatives, use the manual install script:**
-
+thebla
 > ⚠️ **Note:** The AUR package is Arch-specific. Debian/Ubuntu users **must** use the manual install method below.
 
 ```bash

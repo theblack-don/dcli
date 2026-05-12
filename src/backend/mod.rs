@@ -1,4 +1,5 @@
 pub mod apt;
+pub mod dnf;
 pub mod pacman;
 
 use anyhow::Result;
@@ -80,5 +81,6 @@ pub fn create_backend(config: &Config) -> Result<Box<dyn PkgBackend>> {
             Ok(Box::new(pacman::PacmanBackend::new(aur_helper)))
         }
         PackageManagerType::Apt => Ok(Box::new(apt::AptBackend::new())),
+        PackageManagerType::Dnf => Ok(Box::new(dnf::DnfBackend::new())),
     }
 }

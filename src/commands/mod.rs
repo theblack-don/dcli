@@ -9,6 +9,7 @@ pub mod init;
 pub mod merge;
 pub mod migrate;
 pub mod module;
+pub mod nix;
 pub mod repo;
 pub mod search;
 pub mod selfupdate;
