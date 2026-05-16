@@ -92,16 +92,28 @@ pub fn save_config(paths: &ConfigPaths, backup_type: &str, json: bool) -> Result
         fs::copy(&paths.config_file, staging_dir.join("config.yaml"))?;
     }
 
-    // Copy active host file only
+    // Copy active host file(s) — supports both flat files and directory structure
     let hosts_dir = paths.hosts_dir();
-    let active_host_file = hosts_dir.join(format!("{}.yaml", hostname));
-    if active_host_file.exists() {
+    let host_dir = hosts_dir.join(&hostname);
+    if host_dir.is_dir() {
         let hosts_staging = staging_dir.join("hosts");
-        fs::create_dir_all(&hosts_staging)?;
-        fs::copy(
-            &active_host_file,
-            hosts_staging.join(active_host_file.file_name().unwrap()),
-        )?;
+        copy_dir_recursive(&host_dir, &hosts_staging.join(&hostname))?;
+    } else {
+        let active_host_yaml = hosts_dir.join(format!("{}.yaml", hostname));
+        let active_host_lua = hosts_dir.join(format!("{}.lua", hostname));
+        let active_host_file = if active_host_lua.exists() {
+            active_host_lua
+        } else {
+            active_host_yaml
+        };
+        if active_host_file.exists() {
+            let hosts_staging = staging_dir.join("hosts");
+            fs::create_dir_all(&hosts_staging)?;
+            fs::copy(
+                &active_host_file,
+                hosts_staging.join(active_host_file.file_name().unwrap()),
+            )?;
+        }
     }
 
     // Copy entire modules directory
@@ -126,6 +138,9 @@ pub fn save_config(paths: &ConfigPaths, backup_type: &str, json: bool) -> Result
     if paths.state_dir.exists() {
         copy_dir_recursive(&paths.state_dir, &staging_dir.join("state"))?;
     }
+
+    // Determine the active host file path for metadata
+    let active_host_file = paths.host_packages_file(&hostname);
 
     // Step 7: Create metadata
     let package_count = if let Ok(state_content) = fs::read_to_string(&paths.state_file) {

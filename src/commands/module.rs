@@ -989,36 +989,36 @@ pub fn run_hook_interactive(paths: &ConfigPaths) -> Result<()> {
 }
 
 /// Create a new module with template content
-pub fn create(paths: &ConfigPaths, module_path: &str, force_lua: bool) -> Result<()> {
-    use crate::config::{is_lua_config, load_config, resolve_editor};
+pub fn create(paths: &ConfigPaths, module_path: &str, force_lua: bool, force_nix: bool) -> Result<()> {
+    use crate::config::{is_lua_config, is_nix_config, load_config, resolve_editor};
     use std::fs;
     use std::io::{self, Write};
 
-    // Validate module path has no spaces
     if module_path.contains(' ') {
         anyhow::bail!("Module path cannot contain spaces: '{}'", module_path);
     }
 
-    // Determine file extension based on config type or --lua flag
-    let is_lua = if force_lua {
-        true
+    let format = if force_nix {
+        "nix"
+    } else if force_lua {
+        "lua"
+    } else if is_nix_config(paths).unwrap_or(false) {
+        "nix"
+    } else if is_lua_config(paths).unwrap_or(false) {
+        "lua"
     } else {
-        is_lua_config(paths).unwrap_or(false)
+        "yaml"
     };
 
-    let extension = if is_lua { "lua" } else { "yaml" };
+    let extension = format;
 
-    // Build the full module file path
     let modules_dir = paths.modules_dir();
-    let module_file_path = if module_path.ends_with(".lua") || module_path.ends_with(".yaml") {
-        // User provided full filename
+    let module_file_path = if module_path.ends_with(".lua") || module_path.ends_with(".yaml") || module_path.ends_with(".nix") {
         modules_dir.join(module_path)
     } else {
-        // Default to module.yaml or module.lua based on extension
         modules_dir.join(format!("{}.{}", module_path, extension))
     };
 
-    // Check if module already exists
     if module_file_path.exists() {
         anyhow::bail!(
             "Module already exists: {}\nUse a different name or remove the existing module first.",
@@ -1026,11 +1026,15 @@ pub fn create(paths: &ConfigPaths, module_path: &str, force_lua: bool) -> Result
         );
     }
 
-    // Show confirmation prompt
     println!("{}", "=== Create New Module ===".blue().bold());
     println!();
     println!("Module path: {}", module_file_path.display());
-    println!("Format: {}", if is_lua { "Lua" } else { "YAML" });
+    let format_name = match format {
+        "nix" => "Nix",
+        "lua" => "Lua",
+        _ => "YAML",
+    };
+    println!("Format: {}", format_name);
     println!();
     print!("Create this module? [y/N] ");
     io::stdout().flush()?;
@@ -1043,19 +1047,16 @@ pub fn create(paths: &ConfigPaths, module_path: &str, force_lua: bool) -> Result
         return Ok(());
     }
 
-    // Create parent directories if needed
     if let Some(parent) = module_file_path.parent() {
         fs::create_dir_all(parent).context("Failed to create module directories")?;
     }
 
-    // Generate template content
-    let template = if is_lua {
-        generate_lua_template()
-    } else {
-        generate_yaml_template()
+    let template = match format {
+        "nix" => generate_nix_template(),
+        "lua" => generate_lua_template(),
+        _ => generate_yaml_template(),
     };
 
-    // Write the module file
     fs::write(&module_file_path, template).context(format!(
         "Failed to write module file: {:?}",
         module_file_path
@@ -1068,7 +1069,6 @@ pub fn create(paths: &ConfigPaths, module_path: &str, force_lua: bool) -> Result
         module_file_path.display()
     );
 
-    // Ask if user wants to edit the file now
     println!();
     print!("Would you like to edit this module now? [Y/n] ");
     io::stdout().flush()?;
@@ -1078,11 +1078,8 @@ pub fn create(paths: &ConfigPaths, module_path: &str, force_lua: bool) -> Result
     let input = input.trim().to_lowercase();
 
     if input.is_empty() || input == "y" || input == "yes" {
-        // Load config to get editor
         let config = load_config(paths)?;
         let editor = resolve_editor(&config)?;
-
-        // Open in editor
         open_file_in_editor(&module_file_path, &editor)?;
     }
 
@@ -1122,6 +1119,49 @@ packages:
 }
 
 /// Generate Lua module template
+fn generate_nix_template() -> String {
+    r#"{ system, pkgs }:
+
+{
+  description = "Brief description of what this module provides";
+
+  packages = [
+    "package1"
+    "package2"
+  ];
+
+  # Optional: Flatpak packages
+  # flatpak_packages = [
+  #   "com.spotify.Client"
+  # ];
+
+  # Optional: Nix packages (requires home-manager)
+  # nix_packages = with pkgs; [
+  #   ripgrep
+  #   fd
+  # ];
+
+  # Optional: System services to enable/disable
+  # services = {
+  #   enabled = [ "example.service" ];
+  #   disabled = [];
+  #   scope = "system";
+  # };
+
+  # Optional: Conflicting modules
+  # conflicts = [ "other-module" ];
+
+  # Optional: Hook scripts
+  # pre_install_hook = "scripts/pre-install.sh";
+  # post_install_hook = "scripts/post-install.sh";
+
+  # Optional: Hook behavior (ask, always, once, skip)
+  # hook_behavior = "ask";
+}
+"#
+    .to_string()
+}
+
 fn generate_lua_template() -> String {
     r#"-- Module configuration
 -- See dcli documentation for full API reference

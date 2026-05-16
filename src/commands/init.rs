@@ -17,13 +17,17 @@ const USER_DOCS: &[&str] = &[
 ];
 
 /// Initialize dcli configuration directory structure
-pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, advanced_lua: bool, nix_init: bool) -> Result<()> {
+pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, lua: bool, nix: bool, nix_init: bool) -> Result<()> {
     if bootstrap_blackdon {
         return bootstrap_blackdon_config(paths);
     }
 
-    if advanced_lua {
+    if lua {
         return run_advanced_lua(paths);
+    }
+
+    if nix {
+        return run_nix_config_init(paths);
     }
 
     if nix_init {
@@ -1771,6 +1775,185 @@ return dcli
         .context("Failed to create dcli type definitions")?;
 
     println!("  {} .lua/dcli.lua (editor type hints)", "✓".green());
+
+    Ok(())
+}
+
+/// Initialize dcli configuration with Nix configuration files
+fn run_nix_config_init(paths: &ConfigPaths) -> Result<()> {
+    println!(
+        "{}",
+        "=== Initializing dcli (Nix Mode) ===".blue()
+    );
+    println!();
+    println!(
+        "{}",
+        "This will set up your configuration using Nix files instead of YAML.".cyan()
+    );
+    println!(
+        "{}",
+        "Nix files allow dynamic, conditional configuration based on system facts.".cyan()
+    );
+    println!();
+
+    if !crate::nix_eval::is_nix_installed() {
+        println!(
+            "{}",
+            "Nix is not installed. Nix config files require the Nix package manager.".yellow()
+        );
+        println!(
+            "{}",
+            "  Install Nix first: curl -L https://nixos.org/nix/install | sh".yellow()
+        );
+        println!(
+            "{}",
+            "  Or run: dcli init --nix-init".yellow()
+        );
+        println!();
+        print!("Continue anyway? [y/N] ");
+        io::stdout().flush()?;
+        let mut input = String::new();
+        io::stdin().read_line(&mut input)?;
+        if !input.trim().eq_ignore_ascii_case("y") {
+            println!("{}", "Cancelled".yellow());
+            return Ok(());
+        }
+        println!();
+    }
+
+    if paths.config_dir.exists() {
+        println!("{}", "dcli config directory already exists".yellow());
+        println!("Location: {}", paths.config_dir.display());
+        print!("Reinitialize with Nix config? [y/N] ");
+        io::stdout().flush()?;
+
+        let mut input = String::new();
+        io::stdin().read_line(&mut input)?;
+
+        if !input.trim().eq_ignore_ascii_case("y") {
+            println!("{}", "Cancelled".yellow());
+            return Ok(());
+        }
+    }
+
+    let pkg_manager_type = crate::config::detect_package_manager_type().unwrap_or_else(|_| {
+        println!(
+            "{} Could not auto-detect package manager, defaulting to pacman",
+            "⚠".yellow()
+        );
+        crate::config::PackageManagerType::Pacman
+    });
+
+    let pkg_manager_str = match pkg_manager_type {
+        crate::config::PackageManagerType::Pacman => "pacman",
+        crate::config::PackageManagerType::Apt => "apt",
+        crate::config::PackageManagerType::Dnf => "dnf",
+    };
+
+    println!(
+        "{} Detected package manager: {}",
+        "→".blue(),
+        pkg_manager_str.green()
+    );
+    println!();
+
+    println!("{} Creating directory structure...", "→".blue());
+
+    fs::create_dir_all(&paths.config_dir)?;
+    fs::create_dir_all(paths.config_dir.join("hosts"))?;
+    fs::create_dir_all(paths.config_dir.join("modules"))?;
+    fs::create_dir_all(paths.config_dir.join("scripts"))?;
+    fs::create_dir_all(&paths.state_dir)?;
+
+    println!("  {} {}", "✓".green(), paths.config_dir.display());
+    println!("  {} {}/hosts", "✓".green(), paths.config_dir.display());
+    println!("  {} {}/modules", "✓".green(), paths.config_dir.display());
+    println!("  {} {}/scripts", "✓".green(), paths.config_dir.display());
+    println!("  {} {}/state", "✓".green(), paths.config_dir.display());
+
+    copy_user_docs(&paths.config_dir)?;
+
+    let state_gitignore = paths.state_dir.join(".gitignore");
+    if !state_gitignore.exists() {
+        fs::write(&state_gitignore, "# Ignore all state files\n*\n")?;
+        println!("  {} state/.gitignore", "✓".green());
+    }
+
+    let root_gitignore = paths.config_dir.join(".gitignore");
+    let gitignore_content = "# System packages merged from host (auto-generated, host-specific)\nsystem-packages-*.yaml\n";
+    if !root_gitignore.exists() {
+        fs::write(&root_gitignore, gitignore_content)?;
+        println!("  {} .gitignore", "✓".green());
+    }
+
+    let hostname = hostname::get()
+        .ok()
+        .and_then(|h| h.into_string().ok())
+        .unwrap_or_else(|| "localhost".to_string());
+
+    // Create config.nix as pointer
+    let config_nix = paths.config_dir.join("config.nix");
+    if !config_nix.exists() {
+        println!("{} Creating config.nix (pointer)...", "→".blue());
+        let config_content = crate::nix_eval::generate_pointer_config_nix(&hostname);
+        fs::write(&config_nix, config_content)?;
+        println!("  {} config.nix", "✓".green());
+    } else {
+        println!("  {} config.nix already exists", "→".yellow());
+    }
+
+    // Create host config
+    let host_nix = paths.config_dir.join(format!("hosts/{}.nix", hostname));
+    if !host_nix.exists() {
+        println!("{} Creating hosts/{}.nix...", "→".blue(), hostname);
+        let host_content = crate::nix_eval::generate_config_nix(&hostname, pkg_manager_str);
+        fs::write(&host_nix, host_content)?;
+        println!("  {} hosts/{}.nix", "✓".green(), hostname);
+    } else {
+        println!("  {} hosts/{}.nix already exists", "→".yellow(), hostname);
+    }
+
+    // Create base module
+    let base_nix = paths.config_dir.join("modules/base.nix");
+    if !base_nix.exists() {
+        println!("{} Creating modules/base.nix...", "→".blue());
+        let base_content = crate::nix_eval::generate_module_nix("Base system packages");
+        fs::write(&base_nix, base_content)?;
+        println!("  {} modules/base.nix", "✓".green());
+    } else {
+        println!("  {} modules/base.nix already exists", "→".yellow());
+    }
+
+    // Create example module
+    let example_nix = paths.config_dir.join("modules/example.nix");
+    if !example_nix.exists() {
+        println!("{} Creating modules/example.nix...", "→".blue());
+        let example_content = crate::nix_eval::generate_module_nix("Example module");
+        fs::write(&example_nix, example_content)?;
+        println!("  {} modules/example.nix", "✓".green());
+    }
+
+    println!();
+    println!("{}", "✓ dcli initialized with Nix configuration!".green());
+    println!();
+    println!("{}", "Structure:".bold());
+    println!("  config.nix          → Points to hosts/{}.nix", hostname);
+    println!("  hosts/{}.nix   → Your full configuration", hostname);
+    println!("  modules/base.nix    → Base packages");
+    println!("  modules/             → Optional package modules");
+    println!("  scripts/             → Post-install hook scripts");
+    println!();
+    println!("{}", "Nix config advantages:".bold());
+    println!("  • Conditional packages based on system facts");
+    println!("  • Access to Nixpkgs via 'with pkgs;'");
+    println!("  • Separate: packages, flatpak_packages, nix_packages");
+    println!();
+    println!("Next steps:");
+    println!("  1. Edit host config: hosts/{}.nix", hostname);
+    println!("  2. Edit base packages: modules/base.nix");
+    println!("  3. Run: dcli validate");
+    println!("  4. Run: dcli module list");
+    println!("  5. Run: dcli sync --dry-run");
 
     Ok(())
 }

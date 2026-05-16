@@ -38,7 +38,7 @@ impl PackageManager {
         // 1. Load base packages
         let base_file = self.paths.base_packages_file();
         if base_file.exists() {
-            let base_list = crate::config::load_package_list(&base_file)?;
+            let base_list = crate::config::load_package_list_any(&base_file)?;
             for entry in &base_list.packages {
                 packages.push(Package::from(entry));
             }
@@ -49,8 +49,10 @@ impl PackageManager {
             crate::config::declared_packages_paths(&self.paths)?;
         let declared_packages_file = if preferred_declared.exists() {
             preferred_declared
-        } else {
+        } else if fallback_declared.exists() {
             fallback_declared
+        } else {
+            preferred_declared
         };
         if declared_packages_file.exists() {
             let declared_list = crate::config::load_package_list_any(&declared_packages_file)?;
@@ -85,15 +87,20 @@ impl PackageManager {
             let module_lua = modules_dir.join(format!("{}.lua", module_name));
             let module_dir = modules_dir.join(module_name);
 
+            let module_nix = modules_dir.join(format!("{}.nix", module_name));
+
             let module_path = if module_dir.exists()
                 && (module_dir.join("module.yaml").exists()
-                    || module_dir.join("module.lua").exists())
+                    || module_dir.join("module.lua").exists()
+                    || module_dir.join("module.nix").exists())
             {
                 module_dir
             } else if module_yaml.exists() {
                 module_yaml
             } else if module_lua.exists() {
                 module_lua
+            } else if module_nix.exists() {
+                module_nix
             } else {
                 log::warn!("Module '{}' not found", module_name);
                 continue;

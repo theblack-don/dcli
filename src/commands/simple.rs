@@ -96,7 +96,7 @@ fn add_package_to_host_config(package: &str, paths: &ConfigPaths) -> Result<()> 
             declared_packages_file.display()
         );
         fs::create_dir_all(declared_packages_file.parent().unwrap())
-            .context("Failed to create modules directory")?;
+            .context("Failed to create parent directory")?;
     }
 
     write_package_list_any(&declared_packages_file, &pkg_list).with_context(|| {
@@ -186,7 +186,7 @@ fn remove_package_from_host_config(package: &str, paths: &ConfigPaths) -> Result
 
     if !declared_packages_file.exists() {
         fs::create_dir_all(declared_packages_file.parent().unwrap())
-            .context("Failed to create modules directory")?;
+            .context("Failed to create parent directory")?;
     }
 
     write_package_list_any(&declared_packages_file, &pkg_list).with_context(|| {

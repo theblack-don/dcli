@@ -121,27 +121,20 @@ impl PkgBackend for DnfBackend {
 
     fn get_explicit_packages(&self) -> Result<Vec<String>> {
         let output = Command::new("dnf")
-            .args(["history", "userinstalled"])
+            .args(["repoquery", "--userinstalled", "--qf", "%{name}\n"])
             .output()
-            .context("Failed to run dnf history userinstalled")?;
+            .context("Failed to run dnf repoquery --userinstalled")?;
 
         if !output.status.success() {
-            anyhow::bail!("dnf history userinstalled failed");
+            anyhow::bail!("dnf repoquery --userinstalled failed");
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut packages = Vec::new();
-
-        for line in stdout.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with("Transaction ID") || trimmed.starts_with('=') {
-                continue;
-            }
-            let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() >= 2 {
-                packages.push(parts[0].to_string());
-            }
-        }
+        let packages = stdout
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
 
         Ok(packages)
     }

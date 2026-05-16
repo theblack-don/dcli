@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::Path;
 
-use crate::config::{load_config, Config, ConfigPaths, ModuleManifest, RunHooksAsUser};
+use crate::config::{load_config, Config, ConfigPaths, RunHooksAsUser};
 use crate::defaults::DefaultsManager;
 use crate::package::PackageManager;
 use crate::services::ServiceManager;
@@ -223,27 +223,15 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool, include_deps: bool) ->
 
     let config = load_config(paths)?;
 
-    // Check if we're using Lua configs
-    let is_lua = crate::config::is_lua_config(paths)?;
-
-    // Use host-specific system-packages file in modules directory
-    let module_name = format!("system-packages-{}", config.host);
-    let module_dir = paths.config_dir.join("modules").join(&module_name);
-    let (system_packages_file, manifest_file) = if is_lua {
-        (
-            module_dir.join("packages.lua"),
-            module_dir.join("module.lua"),
-        )
+    // Use declared-packages file (modules/declared-packages.lua or .yaml)
+    let (preferred_declared, fallback_declared) =
+        crate::config::declared_packages_paths(paths)?;
+    let packages_file = if preferred_declared.exists() {
+        preferred_declared
+    } else if fallback_declared.exists() {
+        fallback_declared
     } else {
-        (
-            module_dir.join("packages.yaml"),
-            module_dir.join("module.yaml"),
-        )
-    };
-    let package_files_entry = if is_lua {
-        "packages.lua"
-    } else {
-        "packages.yaml"
+        preferred_declared
     };
 
     // Initialize package manager
@@ -405,7 +393,7 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool, include_deps: bool) ->
             println!(
                 "  {} Explicit packages → {}",
                 unmanaged_packages.len(),
-                system_packages_file.display().to_string().cyan()
+                packages_file.display().to_string().cyan()
             );
             println!(
                 "  {} Dependency packages → modules/{}/packages.yaml",
@@ -415,7 +403,7 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool, include_deps: bool) ->
         } else {
             let total_count = unmanaged_packages.len() + unmanaged_flatpaks.len();
             println!("These {} items would be added to:", total_count);
-            println!("  {}", system_packages_file.display().to_string().cyan());
+            println!("  {}", packages_file.display().to_string().cyan());
         }
         println!();
         println!("{}", "What is this module?".bold());
@@ -456,7 +444,7 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool, include_deps: bool) ->
     println!("{}", "What will happen:".bold());
     println!(
         "  • Create/update: {}",
-        system_packages_file.display().to_string().cyan()
+        packages_file.display().to_string().cyan()
     );
     if !unmanaged_packages.is_empty() && !unmanaged_flatpaks.is_empty() {
         println!(
@@ -501,8 +489,8 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool, include_deps: bool) ->
     }
 
     // Load or create system-packages.yaml
-    let mut system_list = if system_packages_file.exists() {
-        crate::config::load_package_list(&system_packages_file)?
+    let mut system_list = if packages_file.exists() {
+        crate::config::load_package_list(&packages_file)?
     } else {
         crate::config::PackageList {
             description: "Packages installed manually on the system (auto-synced by dcli)"
@@ -556,112 +544,17 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool, include_deps: bool) ->
     // Sort packages alphabetically for easier reading
     system_list.packages.sort_by(|a, b| a.name().cmp(b.name()));
 
-    // Create module directory if it doesn't exist
-    std::fs::create_dir_all(&module_dir).context(format!(
-        "Failed to create module directory: {:?}",
-        module_dir
-    ))?;
-
-    // Save updated packages file in the module directory
-    if is_lua {
-        // Convert PackageList to Lua format
-        let mut lua_content = String::new();
-        lua_content.push_str("-- System packages module\n");
-        lua_content.push_str("-- Auto-synced by dcli merge\n\n");
-        lua_content.push_str("local packages = {\n");
-
-        for entry in &system_list.packages {
-            let name = entry.name();
-            match entry {
-                crate::config::PackageEntry::Simple(_) => {
-                    lua_content.push_str(&format!("    \"{}\",\n", name));
-                }
-                crate::config::PackageEntry::WithType { r#type, .. } => {
-                    if let Some(pkg_type) = r#type {
-                        let type_str = match pkg_type {
-                            crate::config::PackageType::Flatpak => "flatpak",
-                            crate::config::PackageType::Native => "native",
-                            crate::config::PackageType::Deb => "deb",
-                            crate::config::PackageType::Nix => "nix",
-                        };
-                        lua_content.push_str(&format!(
-                            "    {{ name = \"{}\", type = \"{}\" }},\n",
-                            name, type_str
-                        ));
-                    }
-                }
-            }
-        }
-
-        lua_content.push_str("}\n\n");
-        lua_content.push_str("return {\n");
-        lua_content.push_str(&format!(
-            "    description = \"{}\",\n",
-            system_list.description
-        ));
-        lua_content.push_str("    packages = packages,\n");
-        lua_content.push_str("}\n");
-
-        std::fs::write(&system_packages_file, lua_content).context(format!(
-            "Failed to write packages.lua: {:?}",
-            system_packages_file
-        ))?;
-
-        // Create module.lua manifest
-        let manifest_lua = format!(
-            r#"-- Module manifest for {}
-return {{
-    description = "System packages for {} (auto-synced by dcli merge)",
-    package_files = {{ "{}" }},
-    hook_behavior = "ask",
-    run_hooks_as_user = false,
-}}
-"#,
-            module_name, config.host, package_files_entry
-        );
-
-        std::fs::write(&manifest_file, manifest_lua)
-            .context(format!("Failed to write module.lua: {:?}", manifest_file))?;
-    } else {
-        // Save as YAML (original behavior)
-        let yaml =
-            serde_yaml::to_string(&system_list).context("Failed to serialize packages.yaml")?;
-        std::fs::write(&system_packages_file, yaml).context("Failed to write packages.yaml")?;
-
-        // Create module.yaml manifest
-        let manifest = ModuleManifest {
-            description: format!(
-                "System packages for {} (auto-synced by dcli merge)",
-                config.host
-            ),
-            conflicts: Vec::new(),
-            pre_install_hook: None,
-            post_install_hook: None,
-            hook_behavior: "ask".to_string(),
-            pre_hook_behavior: None,
-            post_hook_behavior: None,
-            run_hooks_as_user: RunHooksAsUser::Bool(false),
-            post_disable_hook: None,
-            post_disable_behavior: None,
-            package_files: vec!["packages.yaml".to_string()],
-            dotfiles_sync: None,
-            dotfiles: Vec::new(),
-            author: None,
-            version: None,
-            category: None,
-            tags: Vec::new(),
-            license: None,
-            upstream_url: None,
-        };
-        let manifest_yaml =
-            serde_yaml::to_string(&manifest).context("Failed to serialize module.yaml")?;
-        std::fs::write(&manifest_file, manifest_yaml).context("Failed to write module.yaml")?;
-    }
+    // Save updated packages to declared-packages file
+    crate::config::write_package_list_any(&packages_file, &system_list)?;
 
     // Create dependencies module if --include-deps flag was used
     if include_deps && !dependency_packages.is_empty() {
-        create_dependencies_module(paths, &config, &dependency_packages, is_lua)?;
-    }
+        let deps_module_name = format!("dependencies-{}", config.host);
+        create_dependencies_module(paths, &config, &dependency_packages, true)?;
+        deps_module_name
+    } else {
+        String::new()
+    };
 
     println!();
     if !unmanaged_packages.is_empty() && !unmanaged_flatpaks.is_empty() {
@@ -680,31 +573,15 @@ return {{
     }
 
     println!();
-    println!("{}", "What's next:".bold());
-    println!("  • Module created/updated: {}", module_name.cyan());
-    println!("  • File: {}", system_packages_file.display());
-
-    // Show dependencies module instructions if --include-deps was used
-    if include_deps && !dependency_packages.is_empty() {
-        let deps_module_name = format!("dependencies-{}", config.host);
-        println!();
-        println!("  {} this module in your host config:", "Enable".bold());
-        println!("    {}", "enabled_modules:".dimmed());
-        println!("    {}", format!("  - {}", module_name).cyan());
-        println!();
-        println!("  {} dependencies tracking (optional):", "Enable".bold());
-        println!("    {}", "enabled_modules:".dimmed());
-        println!("    {}", format!("  - {}", deps_module_name).cyan());
-    } else {
-        println!();
-        println!("  {} this module in your host config:", "Enable".bold());
-        println!("    {}", "enabled_modules:".dimmed());
-        println!("    {}", format!("  - {}", module_name).cyan());
-    }
-
+    println!("{}", "What happened:".bold());
+    println!("  • {} packages written to {}",
+        added_count,
+        packages_file.display().to_string().cyan());
     println!();
-    println!("  • Then run 'dcli sync' to maintain these packages");
-    println!("  • Gradually move packages to other modules for better organization");
+    println!("  • These packages are automatically loaded by dcli");
+    println!("  • No need to enable a module — they're part of declared-packages");
+    println!("  • Run 'dcli sync' to install any missing packages");
+    println!("  • Gradually move packages to named modules for better organization");
 
     Ok(())
 }
@@ -853,15 +730,8 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> R
 
     let config = load_config(paths)?;
 
-    // Check if we're using Lua configs
-    let is_lua = crate::config::is_lua_config(paths)?;
-
     // Get the host configuration file path
-    let host_file = if is_lua {
-        paths.host_packages_file(&config.host)
-    } else {
-        paths.hosts_dir().join(format!("{}.yaml", config.host))
-    };
+    let host_file = paths.host_packages_file(&config.host);
 
     println!("{} Scanning enabled services...", "→".blue());
 
@@ -1183,14 +1053,7 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
 
     let config = load_config(paths)?;
 
-    // Check if we're using Lua configs
-    let is_lua = crate::config::is_lua_config(paths)?;
-
-    let host_file = if is_lua {
-        paths.host_packages_file(&config.host)
-    } else {
-        paths.hosts_dir().join(format!("{}.yaml", config.host))
-    };
+    let host_file = paths.host_packages_file(&config.host);
 
     println!("{} Scanning current default applications...", "→".blue());
 

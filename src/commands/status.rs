@@ -45,6 +45,7 @@ struct ConfigInfo {
 struct PackageStats {
     pacman: usize,
     flatpak: usize,
+    nix: usize,
     total: usize,
 }
 
@@ -52,6 +53,7 @@ struct PackageStats {
 struct InstalledStats {
     native: usize,
     flatpak: usize,
+    nix: usize,
 }
 
 pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
@@ -75,16 +77,35 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
         .iter()
         .filter(|p| matches!(p.package_type, crate::config::PackageType::Flatpak))
         .count();
+    let nix_declared_count = declared
+        .iter()
+        .filter(|p| matches!(p.package_type, crate::config::PackageType::Nix))
+        .count();
 
     // Check installed packages
     let installed = pkg_manager.get_installed_native_packages(&config)?;
 
-    // Check installed flatpaks
-    let flatpak_scope_str = match config.flatpak_scope {
-        crate::config::FlatpakScope::User => "--user",
-        crate::config::FlatpakScope::System => "--system",
+    // Check installed flatpaks (both scopes)
+    let mut installed_flatpaks: Vec<String> = pkg_manager.get_installed_flatpaks("--user").unwrap_or_default();
+    let system_flatpaks = pkg_manager.get_installed_flatpaks("--system").unwrap_or_default();
+    for pkg in system_flatpaks {
+        if !installed_flatpaks.contains(&pkg) {
+            installed_flatpaks.push(pkg);
+        }
+    }
+
+    // Count installed nix packages from dcli-packages.nix and packages.nix
+    let nix_installed_count = if config.nix.enabled {
+        let host_dir = if crate::nix::use_per_host_structure(paths) {
+            crate::nix::home_manager_host_dir(paths, &config.host)
+        } else {
+            paths.home_manager_dir().to_path_buf()
+        };
+        count_nix_packages_in_file(&host_dir.join("dcli-packages.nix"))
+            + count_nix_packages_in_file(&host_dir.join("packages.nix"))
+    } else {
+        0
     };
-    let installed_flatpaks = pkg_manager.get_installed_flatpaks(flatpak_scope_str)?;
 
     // Detect package manager type for display
     let pm_type = crate::config::resolve_package_manager(&config)?;
@@ -127,11 +148,13 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
             declared_packages: PackageStats {
                 pacman: pacman_count,
                 flatpak: flatpak_count,
+                nix: nix_declared_count,
                 total: declared.len(),
             },
             installed_packages: InstalledStats {
                 native: installed.len(),
                 flatpak: installed_flatpaks.len(),
+                nix: nix_installed_count,
             },
         };
         println!("{}", serde_json::to_string_pretty(&output)?);
@@ -223,6 +246,9 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
         println!("{}", "Declared packages:".cyan().bold());
         println!("  {}: {}", pm_label, pacman_count.to_string().green());
         println!("  Flatpak packages: {}", flatpak_count.to_string().green());
+        if nix_declared_count > 0 {
+            println!("  Nix packages: {}", nix_declared_count.to_string().green());
+        }
         println!("  Total: {}", declared.len().to_string().green().bold());
         println!();
 
@@ -232,6 +258,9 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
             "  Flatpak packages: {}",
             installed_flatpaks.len().to_string().green()
         );
+        if nix_installed_count > 0 {
+            println!("  Nix packages: {}", nix_installed_count.to_string().green());
+        }
 
         // Nix status
         if config.nix.enabled || config.nix.home_manager_enabled {
@@ -265,3 +294,54 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
 
     Ok(())
 }
+
+/// Count nix package entries in a dcli-packages.nix or packages.nix file
+fn count_nix_packages_in_file(path: &std::path::Path) -> usize {
+    if !path.exists() {
+        return 0;
+    }
+    if let Ok(content) = std::fs::read_to_string(path) {
+        let mut inside = false;
+        let mut count = 0;
+        for line in content.lines() {
+            let trimmed = line.trim();
+
+            if !inside && trimmed.contains('[') {
+                inside = true;
+                // Check for inline packages or bundled ]; on the same line
+                if let Some(pos) = trimmed.find('[') {
+                    let after_bracket = trimmed[pos + 1..].trim();
+                    let after_bracket = after_bracket.trim_end_matches(';');
+                    if !after_bracket.is_empty() {
+                        for word in after_bracket.split_whitespace() {
+                            if !word.starts_with("//") && !word.starts_with('#') && word != "]" {
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+                if trimmed.contains("];") {
+                    break;
+                }
+                continue;
+            }
+
+            if inside && trimmed == "];" {
+                break;
+            }
+
+            if inside && !trimmed.is_empty()
+                && !trimmed.starts_with("//")
+                && !trimmed.starts_with('#')
+            {
+                if trimmed.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-') {
+                    count += 1;
+                }
+            }
+        }
+        count
+    } else {
+        0
+    }
+}
+

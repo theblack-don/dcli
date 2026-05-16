@@ -1372,14 +1372,12 @@ pub fn run(
 
             // System backup (independent of config backup)
             if config.system_backups.enabled && config.system_backups.backup_on_sync {
-                println!("{}", "Creating system backup...".blue());
-
                 match crate::commands::backup::create_backup_if_enabled(
                     paths,
                     "sync",
                     "dcli sync autobackup",
                 ) {
-                    Ok(true) => println!("{}", "✓ System backup created".green()),
+                    Ok(true) => {}
                     Ok(false) => {
                         // Disabled in config, already checked but belt-and-suspenders
                     }
@@ -2438,12 +2436,15 @@ fn run_preflight_validation(paths: &ConfigPaths, json: bool) -> Result<usize> {
             // Full path like "window-managers/hyprland"
             let yaml_path = modules_dir.join(format!("{}.yaml", module_name));
             let lua_path = modules_dir.join(format!("{}.lua", module_name));
+            let nix_path = modules_dir.join(format!("{}.nix", module_name));
             let dir_path = modules_dir.join(module_name);
 
             if yaml_path.exists() {
                 yaml_path
             } else if lua_path.exists() {
                 lua_path
+            } else if nix_path.exists() {
+                nix_path
             } else if dir_path.exists() {
                 dir_path
             } else {
@@ -2457,13 +2458,16 @@ fn run_preflight_validation(paths: &ConfigPaths, json: bool) -> Result<usize> {
             // Short name - search for it
             let mut found = None;
 
-            // First try direct yaml file
+            // First try direct yaml/lua/nix file
             let direct_yaml = modules_dir.join(format!("{}.yaml", module_name));
             let direct_lua = modules_dir.join(format!("{}.lua", module_name));
+            let direct_nix = modules_dir.join(format!("{}.nix", module_name));
             if direct_yaml.exists() {
                 found = Some(direct_yaml);
             } else if direct_lua.exists() {
                 found = Some(direct_lua);
+            } else if direct_nix.exists() {
+                found = Some(direct_nix);
             } else {
                 // Try direct directory
                 let direct_dir = modules_dir.join(module_name);
@@ -2478,7 +2482,7 @@ fn run_preflight_validation(paths: &ConfigPaths, json: bool) -> Result<usize> {
                     {
                         let path = entry.path();
                         let ext = path.extension().and_then(|s| s.to_str());
-                        let is_module_file = ext == Some("yaml") || ext == Some("lua");
+                        let is_module_file = ext == Some("yaml") || ext == Some("lua") || ext == Some("nix");
 
                         if path.is_file()
                             && path.file_stem().and_then(|s| s.to_str()) == Some(module_name)
@@ -2519,6 +2523,8 @@ fn run_preflight_validation(paths: &ConfigPaths, json: bool) -> Result<usize> {
                             "directory"
                         } else if module.is_lua() {
                             "lua"
+                        } else if module.is_nix() {
+                            "nix"
                         } else {
                             "yaml"
                         };

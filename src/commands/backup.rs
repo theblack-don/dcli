@@ -121,6 +121,18 @@ pub fn create_backup_if_enabled(
     // Create the backup
     let backup_tool = get_backup_tool(paths)?;
 
+    // Prompt for sudo password first (if not cached) so the spinner only
+    // shows during the actual backup, not during the sudo password prompt
+    let sudo_status = Command::new("sudo").arg("-v").status()?;
+    if !sudo_status.success() {
+        anyhow::bail!("sudo authentication failed");
+    }
+
+    let spinner = crate::progress::create_spinner(&format!(
+        "Creating {} snapshot...",
+        backup_tool
+    ));
+
     match backup_tool.as_str() {
         "timeshift" => {
             let status = Command::new("sudo")
@@ -132,8 +144,10 @@ pub fn create_backup_if_enabled(
             if status.success() {
                 // Rotate old backups if max_backups is set
                 rotate_system_backups(paths, &backup_tool, config.system_backups.max_backups)?;
+                spinner.finish_with_message("✓ Timeshift snapshot created");
                 Ok(true)
             } else {
+                spinner.finish_with_message("✗ Failed to create timeshift snapshot");
                 anyhow::bail!("Failed to create timeshift snapshot");
             }
         }
@@ -148,12 +162,17 @@ pub fn create_backup_if_enabled(
             if status.success() {
                 // Rotate old backups if max_backups is set
                 rotate_system_backups(paths, &backup_tool, config.system_backups.max_backups)?;
+                spinner.finish_with_message("✓ Snapper snapshot created");
                 Ok(true)
             } else {
+                spinner.finish_with_message("✗ Failed to create snapper snapshot");
                 anyhow::bail!("Failed to create snapper snapshot");
             }
         }
-        _ => anyhow::bail!("Unknown backup tool: {}", backup_tool),
+        _ => {
+            spinner.finish_with_message(format!("✗ Unknown backup tool: {}", backup_tool));
+            anyhow::bail!("Unknown backup tool: {}", backup_tool)
+        }
     }
 }
 

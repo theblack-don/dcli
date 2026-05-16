@@ -25,7 +25,6 @@ pub fn run(paths: &ConfigPaths, no_backup: bool, no_hooks: bool, devel: bool) ->
             "dcli update autobackup",
         ) {
             Ok(true) => {
-                println!("{}", "✓ System backup created successfully".green());
                 println!();
             }
             Ok(false) => {

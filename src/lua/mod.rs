@@ -783,7 +783,31 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
         .unwrap_or_default();
 
     // Extract packages (required)
-    let packages = extract_packages(table)?;
+    let mut packages = extract_packages(table)?;
+
+    // Extract flatpak_packages (optional, new separate field)
+    let flatpak_packages: Vec<String> = table
+        .get("flatpak_packages")
+        .map_err(|e| anyhow!("Lua error: {}", e))
+        .unwrap_or_default();
+    for fp in &flatpak_packages {
+        packages.push(PackageEntry::WithType {
+            name: fp.clone(),
+            r#type: Some(PackageType::Flatpak),
+        });
+    }
+
+    // Extract nix_packages (optional, new separate field)
+    let nix_packages: Vec<String> = table
+        .get("nix_packages")
+        .map_err(|e| anyhow!("Lua error: {}", e))
+        .unwrap_or_default();
+    for np in &nix_packages {
+        packages.push(PackageEntry::WithType {
+            name: np.clone(),
+            r#type: Some(PackageType::Nix),
+        });
+    }
 
     // Extract deb packages (optional)
     let deb_packages: Vec<String> = table
@@ -913,11 +937,16 @@ fn extract_packages(table: &Table) -> Result<Vec<PackageEntry>> {
                     .to_str()
                     .map_err(|e| anyhow!("Lua error: {}", e))?
                     .to_string();
-                // Check for flatpak: prefix
+                // Check for flatpak: or nix: prefix
                 if let Some(name) = pkg_str.strip_prefix("flatpak:") {
                     packages.push(PackageEntry::WithType {
                         name: name.to_string(),
                         r#type: Some(PackageType::Flatpak),
+                    });
+                } else if let Some(name) = pkg_str.strip_prefix("nix:") {
+                    packages.push(PackageEntry::WithType {
+                        name: name.to_string(),
+                        r#type: Some(PackageType::Nix),
                     });
                 } else {
                     packages.push(PackageEntry::Simple(pkg_str));
@@ -934,6 +963,7 @@ fn extract_packages(table: &Table) -> Result<Vec<PackageEntry>> {
                         name,
                         r#type: Some(match pt.as_str() {
                             "flatpak" => PackageType::Flatpak,
+                            "nix" => PackageType::Nix,
                             _ => PackageType::Native,
                         }),
                     });
@@ -1524,6 +1554,11 @@ fn extract_packages_optional(table: &Table) -> Result<Vec<PackageEntry>> {
                         name: name.to_string(),
                         r#type: Some(PackageType::Flatpak),
                     });
+                } else if let Some(name) = pkg_str.strip_prefix("nix:") {
+                    packages.push(PackageEntry::WithType {
+                        name: name.to_string(),
+                        r#type: Some(PackageType::Nix),
+                    });
                 } else {
                     packages.push(PackageEntry::Simple(pkg_str));
                 }
@@ -1537,6 +1572,7 @@ fn extract_packages_optional(table: &Table) -> Result<Vec<PackageEntry>> {
                         name,
                         r#type: Some(match pt.as_str() {
                             "flatpak" => PackageType::Flatpak,
+                            "nix" => PackageType::Nix,
                             _ => PackageType::Native,
                         }),
                     });

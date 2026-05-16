@@ -93,19 +93,7 @@ pub fn run(paths: &ConfigPaths, package_name: &str) -> Result<()> {
 
     // 4. Check host config packages (read-only warning)
     if config.packages.iter().any(|p| p.name() == package_name) {
-        let host_file = paths
-            .config_dir
-            .join("hosts")
-            .join(format!("{}.yaml", config.host));
-        let host_lua = paths
-            .config_dir
-            .join("hosts")
-            .join(format!("{}.lua", config.host));
-        let config_file = if host_lua.exists() {
-            host_lua
-        } else {
-            host_file
-        };
+        let config_file = paths.host_packages_file(&config.host);
         found_in_readonly.push((format!("host ({})", config.host), config_file));
     }
 
@@ -149,19 +137,7 @@ pub fn run(paths: &ConfigPaths, package_name: &str) -> Result<()> {
         .iter()
         .any(|p| p.name() == package_name)
     {
-        let host_file = paths
-            .config_dir
-            .join("hosts")
-            .join(format!("{}.yaml", config.host));
-        let host_lua = paths
-            .config_dir
-            .join("hosts")
-            .join(format!("{}.lua", config.host));
-        let config_file = if host_lua.exists() {
-            host_lua
-        } else {
-            host_file
-        };
+        let config_file = paths.host_packages_file(&config.host);
         found_in_readonly.push(("additional_packages".to_string(), config_file));
     }
 

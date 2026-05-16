@@ -6,6 +6,7 @@ mod dotfiles;
 mod lua;
 mod module;
 mod nix;
+mod nix_eval;
 mod package;
 mod progress;
 mod service_profile;
@@ -41,8 +42,12 @@ enum Commands {
         bd: bool,
 
         /// Advanced setup with Lua configuration files
-        #[arg(short = 'a', long = "adv")]
+        #[arg(short = 'a', long = "adv", visible_alias = "lua")]
         adv: bool,
+
+        /// Initialize with Nix configuration files
+        #[arg(long = "nix")]
+        nix: bool,
 
         /// Install Nix and set up Home Manager integration
         #[arg(long = "nix-init")]
@@ -366,6 +371,10 @@ enum ModuleAction {
         /// Force Lua format even if using YAML config
         #[arg(long)]
         lua: bool,
+
+        /// Force Nix format even if using YAML config
+        #[arg(long)]
+        nix: bool,
     },
 }
 
@@ -477,8 +486,8 @@ fn main() -> Result<()> {
     let paths = ConfigPaths::new()?;
 
     match cli.command {
-        Commands::Init { bd, adv, nix_init } => {
-            commands::init::run(&paths, bd, adv, nix_init)?;
+        Commands::Init { bd, adv, nix, nix_init } => {
+            commands::init::run(&paths, bd, adv, nix, nix_init)?;
         }
         Commands::Install { package } => {
             commands::simple::install(&package, &paths)?;
@@ -535,8 +544,8 @@ fn main() -> Result<()> {
                     tui::run_download(paths)?;
                 }
             }
-            ModuleAction::Create { path, lua } => {
-                commands::module::create(&paths, &path, lua)?;
+            ModuleAction::Create { path, lua, nix } => {
+                commands::module::create(&paths, &path, lua, nix)?;
             }
         },
         Commands::Service { action } => match action {

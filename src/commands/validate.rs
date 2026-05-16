@@ -21,7 +21,7 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
     if !json && !quiet {
         println!(
             "{}",
-            "=== Validating arch-config Structure ===".blue().bold()
+            "=== Validating dcli Config ===".blue().bold()
         );
         println!();
     }
@@ -30,26 +30,26 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
     let mut warnings = 0;
     let mut checks = Vec::new();
 
-    // 1. Check if arch-config directory exists
+    // 1. Check if dcli config directory exists
     if !json && !quiet {
-        println!("{} Checking arch-config directory...", "→".blue());
+        println!("{} Checking dcli config directory...", "→".blue());
     }
     if !paths.config_dir.exists() {
         if json {
             checks.push(json!({
                 "check": "config_dir",
                 "status": "error",
-                "message": format!("arch-config directory not found: {}", paths.config_dir.display())
+                "message": format!("dcli config directory not found: {}", paths.config_dir.display())
             }));
         } else {
             println!(
-                "  {} arch-config directory not found: {}",
+                "  {} dcli config directory not found: {}",
                 "✗".red(),
                 paths.config_dir.display()
             );
             println!("    Run 'dcli init' to create it");
         }
-        anyhow::bail!("arch-config directory not found");
+        anyhow::bail!("dcli config directory not found");
     }
     if !json && !quiet {
         println!("  {} Directory exists", "✓".green());
@@ -59,27 +59,30 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
         "status": "ok"
     }));
 
-    // 2. Check config (config.yaml or config.lua)
+    // 2. Check config (config.yaml, config.lua, or config.nix)
     let lua_config_file = paths.config_dir.join("config.lua");
+    let nix_config_file = paths.config_dir.join("config.nix");
     let config_path = if lua_config_file.exists() {
         lua_config_file
+    } else if nix_config_file.exists() {
+        nix_config_file
     } else {
         paths.config_file.clone()
     };
     let has_config = config_path.exists();
     if !json && !quiet {
-        println!("{} Checking config.yaml/config.lua...", "→".blue());
+        println!("{} Checking config file...", "→".blue());
     }
     if !has_config {
         errors += 1;
         if json {
             checks.push(json!({
-                "check": "config_yaml",
+                "check": "config",
                 "status": "error",
-                "message": "config.yaml or config.lua not found"
+                "message": "config.yaml, config.lua, or config.nix not found"
             }));
         } else {
-            println!("  {} config.yaml or config.lua not found", "✗".red());
+            println!("  {} config file not found (config.yaml, config.lua, or config.nix)", "✗".red());
         }
     } else {
         match load_config(paths) {
@@ -269,8 +272,9 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
             let ext = path.extension().and_then(|s| s.to_str());
             let is_yaml = ext == Some("yaml");
             let is_lua = ext == Some("lua");
+            let is_nix = ext == Some("nix");
 
-            if !is_yaml && !is_lua {
+            if !is_yaml && !is_lua && !is_nix {
                 continue;
             }
 
@@ -299,7 +303,6 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
                 }
             }
 
-            // Check syntax based on file type
             if is_yaml {
                 match std::fs::read_to_string(path) {
                     Ok(content) => {
@@ -318,14 +321,12 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
                     }
                 }
             } else if is_lua {
-                // Validate Lua module with detailed error reporting
                 let lua_result = crate::lua::validate_lua_module_detailed(path);
 
                 if lua_result.valid {
                     if !json && !quiet {
                         println!("  {} Valid Lua module: {}", "✓".green(), module_name);
                     }
-                    // Show warnings even for valid modules
                     for warning in &lua_result.warnings {
                         warnings += 1;
                         if !json && !quiet {
@@ -347,6 +348,32 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
                             }
                         }
                         for warning in &lua_result.warnings {
+                            println!("    {} {}", "⚠".yellow(), warning);
+                        }
+                    }
+                }
+            } else if is_nix {
+                let nix_result = crate::nix_eval::validate_nix_module_detailed(path);
+
+                if nix_result.valid {
+                    if !json && !quiet {
+                        println!("  {} Valid Nix module: {}", "✓".green(), module_name);
+                    }
+                    for warning in &nix_result.warnings {
+                        warnings += 1;
+                        if !json && !quiet {
+                            println!("    {} {}", "⚠".yellow(), warning);
+                        }
+                    }
+                } else {
+                    errors += nix_result.errors.len();
+                    warnings += nix_result.warnings.len();
+                    if !json && !quiet {
+                        println!("  {} Invalid Nix module: {}", "✗".red(), module_name);
+                        for error in &nix_result.errors {
+                            println!("    {} {}", "✗".red(), error);
+                        }
+                        for warning in &nix_result.warnings {
                             println!("    {} {}", "⚠".yellow(), warning);
                         }
                     }
@@ -452,14 +479,16 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
                 for module in &config.enabled_modules {
                     let module_yaml = modules_dir.join(format!("{}.yaml", module));
                     let module_lua = modules_dir.join(format!("{}.lua", module));
+                    let module_nix = modules_dir.join(format!("{}.nix", module));
                     let module_dir = modules_dir.join(module);
 
-                    // Check for legacy file, Lua file, or directory module
                     let exists = module_yaml.exists()
                         || module_lua.exists()
+                        || module_nix.exists()
                         || (module_dir.exists()
                             && (module_dir.join("module.yaml").exists()
-                                || module_dir.join("module.lua").exists()));
+                                || module_dir.join("module.lua").exists()
+                                || module_dir.join("module.nix").exists()));
 
                     if !exists {
                         errors += 1;
@@ -467,9 +496,11 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
                         if !json && !quiet {
                             println!("  {} Enabled module not found: {}", "✗".red(), module);
                             println!(
-                                "      Expected: {}, {}, {}/module.yaml, or {}/module.lua",
+                                "      Expected: {}, {}, {}, {}/module.yaml, {}/module.lua, or {}/module.nix",
                                 module_yaml.display(),
                                 module_lua.display(),
+                                module_nix.display(),
+                                module_dir.display(),
                                 module_dir.display(),
                                 module_dir.display()
                             );

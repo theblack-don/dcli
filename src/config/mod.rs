@@ -783,8 +783,10 @@ impl PackageEntry {
     pub fn name(&self) -> &str {
         match self {
             PackageEntry::Simple(name) => {
-                // Handle flatpak: prefix format
+                // Handle flatpak: and nix: prefix formats
                 if let Some(stripped) = name.strip_prefix("flatpak:") {
+                    stripped
+                } else if let Some(stripped) = name.strip_prefix("nix:") {
                     stripped
                 } else {
                     name
@@ -799,6 +801,8 @@ impl PackageEntry {
             PackageEntry::Simple(name) => {
                 if name.starts_with("flatpak:") {
                     PackageType::Flatpak
+                } else if name.starts_with("nix:") {
+                    PackageType::Nix
                 } else {
                     PackageType::Native
                 }
@@ -895,7 +899,7 @@ pub struct PackageList {
     pub post_disable_behavior: Option<String>,
 }
 
-/// Module structure - can be legacy (single file), directory-based, or Lua
+/// Module structure - can be legacy (single file), directory-based, Lua, or Nix
 #[derive(Debug, Clone)]
 pub enum ModuleStructure {
     /// Legacy format: single .yaml file with all content
@@ -904,6 +908,35 @@ pub enum ModuleStructure {
     Directory(DirectoryModule),
     /// Lua format: single .lua file with dynamic configuration
     Lua(crate::lua::LuaModule),
+    /// Nix format: single .nix file with dynamic configuration
+    Nix(DynamicModule),
+}
+
+/// Dynamic module structure for Nix-based modules
+#[derive(Debug, Clone)]
+pub struct DynamicModule {
+    /// Path to the .nix file
+    pub path: PathBuf,
+    pub description: String,
+    pub packages: Vec<PackageEntry>,
+    pub deb_packages: Vec<String>,
+    pub services: ServicesConfig,
+    pub conflicts: Vec<String>,
+    pub pre_install_hook: Option<String>,
+    pub post_install_hook: Option<String>,
+    pub hook_behavior: String,
+    pub pre_hook_behavior: Option<String>,
+    pub post_hook_behavior: Option<String>,
+    pub post_disable_hook: Option<String>,
+    pub post_disable_behavior: Option<String>,
+    pub run_hooks_as_user: RunHooksAsUser,
+    pub metadata: Option<serde_json::Value>,
+    pub author: Option<String>,
+    pub version: Option<String>,
+    pub category: Option<String>,
+    pub tags: Vec<String>,
+    pub license: Option<String>,
+    pub upstream_url: Option<String>,
 }
 
 impl ModuleStructure {
@@ -913,6 +946,7 @@ impl ModuleStructure {
             ModuleStructure::Legacy { content, .. } => &content.description,
             ModuleStructure::Directory(dir) => &dir.manifest.description,
             ModuleStructure::Lua(lua) => &lua.description,
+            ModuleStructure::Nix(dyn_mod) => &dyn_mod.description,
         }
     }
 
@@ -922,6 +956,7 @@ impl ModuleStructure {
             ModuleStructure::Legacy { content, .. } => &content.conflicts,
             ModuleStructure::Directory(dir) => &dir.manifest.conflicts,
             ModuleStructure::Lua(lua) => &lua.conflicts,
+            ModuleStructure::Nix(dyn_mod) => &dyn_mod.conflicts,
         }
     }
 
@@ -931,6 +966,7 @@ impl ModuleStructure {
             ModuleStructure::Legacy { content, .. } => content.pre_install_hook.as_deref(),
             ModuleStructure::Directory(dir) => dir.manifest.pre_install_hook.as_deref(),
             ModuleStructure::Lua(lua) => lua.pre_install_hook.as_deref(),
+            ModuleStructure::Nix(dyn_mod) => dyn_mod.pre_install_hook.as_deref(),
         }
     }
 
@@ -940,6 +976,7 @@ impl ModuleStructure {
             ModuleStructure::Legacy { content, .. } => content.post_install_hook.as_deref(),
             ModuleStructure::Directory(dir) => dir.manifest.post_install_hook.as_deref(),
             ModuleStructure::Lua(lua) => lua.post_install_hook.as_deref(),
+            ModuleStructure::Nix(dyn_mod) => dyn_mod.post_install_hook.as_deref(),
         }
     }
 
@@ -949,6 +986,7 @@ impl ModuleStructure {
             ModuleStructure::Legacy { content, .. } => content.post_disable_hook.as_deref(),
             ModuleStructure::Directory(dir) => dir.manifest.post_disable_hook.as_deref(),
             ModuleStructure::Lua(lua) => lua.post_disable_hook.as_deref(),
+            ModuleStructure::Nix(dyn_mod) => dyn_mod.post_disable_hook.as_deref(),
         }
     }
 
@@ -969,6 +1007,10 @@ impl ModuleStructure {
                 .post_disable_behavior
                 .as_deref()
                 .unwrap_or(&lua.hook_behavior),
+            ModuleStructure::Nix(dyn_mod) => dyn_mod
+                .post_disable_behavior
+                .as_deref()
+                .unwrap_or(&dyn_mod.hook_behavior),
         }
     }
 
@@ -979,6 +1021,7 @@ impl ModuleStructure {
             ModuleStructure::Legacy { content, .. } => &content.hook_behavior,
             ModuleStructure::Directory(dir) => &dir.manifest.hook_behavior,
             ModuleStructure::Lua(lua) => &lua.hook_behavior,
+            ModuleStructure::Nix(dyn_mod) => &dyn_mod.hook_behavior,
         }
     }
 
@@ -998,6 +1041,10 @@ impl ModuleStructure {
                 .pre_hook_behavior
                 .as_deref()
                 .unwrap_or(&lua.hook_behavior),
+            ModuleStructure::Nix(dyn_mod) => dyn_mod
+                .pre_hook_behavior
+                .as_deref()
+                .unwrap_or(&dyn_mod.hook_behavior),
         }
     }
 
@@ -1017,6 +1064,10 @@ impl ModuleStructure {
                 .post_hook_behavior
                 .as_deref()
                 .unwrap_or(&lua.hook_behavior),
+            ModuleStructure::Nix(dyn_mod) => dyn_mod
+                .post_hook_behavior
+                .as_deref()
+                .unwrap_or(&dyn_mod.hook_behavior),
         }
     }
 
@@ -1025,7 +1076,6 @@ impl ModuleStructure {
         match self {
             ModuleStructure::Legacy { content, .. } => content.packages.clone(),
             ModuleStructure::Directory(dir) => {
-                // Merge packages from all package files
                 let mut all_packages = Vec::new();
                 for pkg_list in &dir.package_lists {
                     all_packages.extend(pkg_list.packages.clone());
@@ -1033,6 +1083,7 @@ impl ModuleStructure {
                 all_packages
             }
             ModuleStructure::Lua(lua) => lua.packages.clone(),
+            ModuleStructure::Nix(dyn_mod) => dyn_mod.packages.clone(),
         }
     }
 
@@ -1041,7 +1092,6 @@ impl ModuleStructure {
         match self {
             ModuleStructure::Legacy { content, .. } => content.deb_packages.clone(),
             ModuleStructure::Directory(dir) => {
-                // Merge deb packages from all package files
                 let mut all_debs = Vec::new();
                 for pkg_list in &dir.package_lists {
                     all_debs.extend(pkg_list.deb_packages.clone());
@@ -1049,6 +1099,7 @@ impl ModuleStructure {
                 all_debs
             }
             ModuleStructure::Lua(lua) => lua.deb_packages.clone(),
+            ModuleStructure::Nix(dyn_mod) => dyn_mod.deb_packages.clone(),
         }
     }
 
@@ -1056,15 +1107,19 @@ impl ModuleStructure {
     pub fn root_dir(&self) -> PathBuf {
         match self {
             ModuleStructure::Legacy { path, .. } => {
-                // For legacy modules, use the parent directory
                 path.parent()
                     .map(|p| p.to_path_buf())
                     .unwrap_or_else(|| PathBuf::from("."))
             }
             ModuleStructure::Directory(dir) => dir.root.clone(),
             ModuleStructure::Lua(lua) => {
-                // For Lua modules, use the parent directory
                 lua.path
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("."))
+            }
+            ModuleStructure::Nix(dyn_mod) => {
+                dyn_mod.path
                     .parent()
                     .map(|p| p.to_path_buf())
                     .unwrap_or_else(|| PathBuf::from("."))
@@ -1082,13 +1137,19 @@ impl ModuleStructure {
         matches!(self, ModuleStructure::Lua(_))
     }
 
-    /// Get services configuration (only available for Lua modules currently)
+    /// Check if this is a Nix/dynamic module
+    pub fn is_nix(&self) -> bool {
+        matches!(self, ModuleStructure::Nix(_))
+    }
+
+    /// Get services configuration
     #[allow(dead_code)]
     pub fn services(&self) -> Option<&ServicesConfig> {
         match self {
             ModuleStructure::Legacy { .. } => None,
             ModuleStructure::Directory(_) => None,
             ModuleStructure::Lua(lua) => Some(&lua.services),
+            ModuleStructure::Nix(dyn_mod) => Some(&dyn_mod.services),
         }
     }
 
@@ -1098,6 +1159,7 @@ impl ModuleStructure {
             ModuleStructure::Legacy { content, .. } => content.run_hooks_as_user.username(),
             ModuleStructure::Directory(dir) => dir.manifest.run_hooks_as_user.username(),
             ModuleStructure::Lua(lua) => lua.run_hooks_as_user.username(),
+            ModuleStructure::Nix(dyn_mod) => dyn_mod.run_hooks_as_user.username(),
         }
     }
 
@@ -1130,6 +1192,19 @@ impl ModuleStructure {
                     tags: lua.tags.clone(),
                     license: lua.license.clone(),
                     upstream_url: lua.upstream_url.clone(),
+                })
+            }
+            ModuleStructure::Nix(dyn_mod) => {
+                let author = dyn_mod.author.clone()?;
+                let version = dyn_mod.version.clone()?;
+                Some(crate::sharing::SharingMetadata {
+                    author,
+                    version,
+                    description: dyn_mod.description.clone(),
+                    category: dyn_mod.category.clone(),
+                    tags: dyn_mod.tags.clone(),
+                    license: dyn_mod.license.clone(),
+                    upstream_url: dyn_mod.upstream_url.clone(),
                 })
             }
         }
@@ -1399,46 +1474,74 @@ impl ConfigPaths {
 
     /// Get the base packages file (supports both old and new structure)
     pub fn base_packages_file(&self) -> PathBuf {
-        // Check new location first (modules/base.yaml)
-        let new_path = self.config_dir.join("modules").join("base.yaml");
-        if new_path.exists() {
-            new_path
+        let new_nix = self.config_dir.join("modules").join("base.nix");
+        let new_lua = self.config_dir.join("modules").join("base.lua");
+        let new_yaml = self.config_dir.join("modules").join("base.yaml");
+
+        if new_nix.exists() {
+            new_nix
+        } else if new_lua.exists() {
+            new_lua
+        } else if new_yaml.exists() {
+            new_yaml
         } else {
-            // Fallback to old location (packages/base.yaml)
             self.packages_dir.join("base.yaml")
         }
     }
 
     /// Get a host-specific configuration file (supports both old and new structure)
-    /// Now supports both .yaml and .lua files, preferring .lua if both exist
+    /// Now supports .yaml, .lua, and .nix files, preferring lua > nix > yaml.
+    /// Also supports directory-based structure: hosts/{hostname}/host.lua or host.nix
     pub fn host_packages_file(&self, hostname: &str) -> PathBuf {
+        let host_dir = self.config_dir.join("hosts").join(hostname);
+
+        // Check for directory structure
+        if host_dir.is_dir() {
+            let nix_config = self.config_dir.join("config.nix");
+            let lua_config = self.config_dir.join("config.lua");
+
+            // In Nix mode, prefer host.nix; in Lua mode, prefer host.lua
+            if nix_config.exists() && !lua_config.exists() {
+                let host_nix = host_dir.join("host.nix");
+                if host_nix.exists() {
+                    return host_nix;
+                }
+            }
+            return host_dir.join("host.lua");
+        }
+
         let lua_filename = format!("{}.lua", hostname);
+        let nix_filename = format!("{}.nix", hostname);
         let yaml_filename = format!("{}.yaml", hostname);
 
-        // Check new location first (hosts/{hostname}.lua or .yaml)
         let new_lua_path = self.config_dir.join("hosts").join(&lua_filename);
+        let new_nix_path = self.config_dir.join("hosts").join(&nix_filename);
         let new_yaml_path = self.config_dir.join("hosts").join(&yaml_filename);
 
-        // Prefer Lua over YAML
         if new_lua_path.exists() {
             return new_lua_path;
+        }
+        if new_nix_path.exists() {
+            return new_nix_path;
         }
         if new_yaml_path.exists() {
             return new_yaml_path;
         }
 
-        // Fallback to old location (packages/hosts/{hostname}.lua or .yaml)
         let old_lua_path = self.packages_dir.join("hosts").join(&lua_filename);
+        let old_nix_path = self.packages_dir.join("hosts").join(&nix_filename);
         let old_yaml_path = self.packages_dir.join("hosts").join(&yaml_filename);
 
         if old_lua_path.exists() {
             return old_lua_path;
         }
+        if old_nix_path.exists() {
+            return old_nix_path;
+        }
         if old_yaml_path.exists() {
             return old_yaml_path;
         }
 
-        // Default to new yaml path if nothing exists (for error messages)
         new_yaml_path
     }
 
@@ -1454,11 +1557,57 @@ impl Default for ConfigPaths {
     }
 }
 
-/// Resolve the effective config file path (config.lua, host file, or config.yaml).
+/// Config mode: which advanced config format is active
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigMode {
+    Yaml,
+    Lua,
+    Nix,
+}
+
+/// Detect the active config mode by checking which config files exist.
+/// Errors if both config.lua and config.nix exist.
+pub fn detect_config_mode(paths: &ConfigPaths) -> Result<ConfigMode> {
+    let lua_config = paths.config_dir.join("config.lua");
+    let nix_config = paths.config_dir.join("config.nix");
+    let yaml_config = &paths.config_file;
+
+    let has_lua = lua_config.exists();
+    let has_nix = nix_config.exists();
+    let has_yaml = yaml_config.exists();
+
+    if has_lua && has_nix {
+        anyhow::bail!(
+            "Cannot have both config.lua and config.nix. Please remove one.\n\
+             Run 'dcli init --lua' for Lua or 'dcli init --nix' for Nix."
+        );
+    }
+
+    if has_lua {
+        Ok(ConfigMode::Lua)
+    } else if has_nix {
+        Ok(ConfigMode::Nix)
+    } else if has_yaml {
+        Ok(ConfigMode::Yaml)
+    } else {
+        Ok(ConfigMode::Yaml)
+    }
+}
+
+/// Resolve the effective config file path (config.lua, config.nix, host file, or config.yaml).
 pub fn resolve_config_path(paths: &ConfigPaths) -> Result<PathBuf> {
-    // Prefer config.lua if it exists
+    // Check for config.lua first
     let lua_config_file = paths.config_dir.join("config.lua");
     if lua_config_file.exists() {
+        // Check that config.nix doesn't also exist
+        let nix_config_file = paths.config_dir.join("config.nix");
+        if nix_config_file.exists() {
+            anyhow::bail!(
+                "Cannot have both config.lua and config.nix. Please remove one.\n\
+                 Run 'dcli init --lua' for Lua or 'dcli init --nix' for Nix."
+            );
+        }
+
         if let Some(hostname) = crate::lua::detect_pointer_lua_config(&lua_config_file)? {
             let host_file = paths.host_packages_file(&hostname);
             if !host_file.exists() {
@@ -1472,18 +1621,36 @@ pub fn resolve_config_path(paths: &ConfigPaths) -> Result<PathBuf> {
         return Ok(lua_config_file);
     }
 
+    // Check for config.nix next
+    let nix_config_file = paths.config_dir.join("config.nix");
+    if nix_config_file.exists() {
+        if crate::nix_eval::is_nix_installed() {
+            if let Some(hostname) = crate::nix_eval::detect_pointer_nix_config_file(&nix_config_file)? {
+                let host_file = paths.host_packages_file(&hostname);
+                if !host_file.exists() {
+                    anyhow::bail!(
+                        "Host file not found: {:?}\nconfig.nix is a pointer but host file doesn't exist",
+                        host_file
+                    );
+                }
+                return Ok(host_file);
+            }
+            return Ok(nix_config_file);
+        } else {
+            eprintln!("config.nix found but nix is not installed. Falling back to config.yaml.");
+        }
+    }
+
+    // Fall back to config.yaml
     let content = std::fs::read_to_string(&paths.config_file).context(format!(
         "Failed to read config file: {:?}",
         paths.config_file
     ))?;
 
-    // Check if this is a "pointer" config by examining the raw YAML
     if is_pointer_config_raw(&content) {
-        // Parse just to get the host name
         let config: Config =
             serde_yaml::from_str(&content).context("Failed to parse config.yaml")?;
 
-        // Load the actual config from the host file (could be .lua or .yaml)
         let host_file = paths.host_packages_file(&config.host);
         if !host_file.exists() {
             anyhow::bail!(
@@ -1503,22 +1670,48 @@ pub fn is_lua_config(paths: &ConfigPaths) -> Result<bool> {
     Ok(config_path.extension().and_then(|e| e.to_str()) == Some("lua"))
 }
 
-/// Get preferred and fallback declared-packages paths based on config format.
-pub fn declared_packages_paths(paths: &ConfigPaths) -> Result<(PathBuf, PathBuf)> {
-    let modules_dir = paths.modules_dir();
-    let prefer_lua = is_lua_config(paths)?;
+/// Check if the active config file is Nix-based.
+pub fn is_nix_config(paths: &ConfigPaths) -> Result<bool> {
+    let config_path = resolve_config_path(paths)?;
+    Ok(config_path.extension().and_then(|e| e.to_str()) == Some("nix"))
+}
 
-    if prefer_lua {
-        Ok((
-            modules_dir.join("declared-packages.lua"),
-            modules_dir.join("declared-packages.yaml"),
-        ))
+/// Get preferred and fallback declared-packages paths based on config format.
+/// Prefers host directory structure (hosts/{hostname}/) when the config uses
+/// directory-based hosts. Falls back to modules/ for file-based hosts or legacy configs.
+pub fn declared_packages_paths(paths: &ConfigPaths) -> Result<(PathBuf, PathBuf)> {
+    let prefer_lua = is_lua_config(paths).unwrap_or(false);
+    let prefer_nix = is_nix_config(paths).unwrap_or(false);
+
+    let (preferred_ext, fallback_ext) = if prefer_nix {
+        ("nix", "yaml")
+    } else if prefer_lua {
+        ("lua", "yaml")
     } else {
-        Ok((
-            modules_dir.join("declared-packages.yaml"),
-            modules_dir.join("declared-packages.lua"),
-        ))
-    }
+        ("yaml", "lua")
+    };
+
+    let config_path = resolve_config_path(paths)?;
+    let host_filename = config_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let dir_based_host = config_path
+        .parent()
+        .map(|p| {
+            p.is_dir()
+                && (host_filename == "host.lua" || host_filename == "host.nix")
+                && config_path.starts_with(paths.hosts_dir())
+        })
+        .unwrap_or(false);
+
+    let base_dir = if dir_based_host {
+        config_path.parent().unwrap().to_path_buf()
+    } else {
+        paths.modules_dir()
+    };
+
+    Ok((
+        base_dir.join(format!("declared-packages.{}", preferred_ext)),
+        base_dir.join(format!("declared-packages.{}", fallback_ext)),
+    ))
 }
 
 /// Load main configuration file
@@ -1536,6 +1729,26 @@ pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
     // (the pointer config is the authoritative source for this field)
     if let Some(pm) = pointer_pkg_manager {
         config.package_manager = Some(pm);
+    }
+
+    // If the loaded config is from a host directory, check for companion packages file
+    if let Some(parent) = config_path.parent() {
+        let packages_nix = parent.join("packages.nix");
+        let packages_lua = parent.join("packages.lua");
+        let packages_yaml = parent.join("packages.yaml");
+        if packages_nix.exists() {
+            if let Ok(pkg_list) = load_package_list_any(&packages_nix) {
+                config.packages.extend(pkg_list.packages);
+            }
+        } else if packages_lua.exists() {
+            if let Ok(pkg_list) = load_package_list_any(&packages_lua) {
+                config.packages.extend(pkg_list.packages);
+            }
+        } else if packages_yaml.exists() {
+            if let Ok(pkg_list) = load_package_list_any(&packages_yaml) {
+                config.packages.extend(pkg_list.packages);
+            }
+        }
     }
 
     Ok(config)
@@ -1576,18 +1789,18 @@ fn is_pointer_config_raw(yaml_content: &str) -> bool {
 }
 
 /// Load a config file from a specific path (used for host files)
-/// Supports both YAML and Lua config files based on extension
+/// Supports YAML, Lua, and Nix config files based on extension
 fn load_config_from_file(paths: &ConfigPaths, file_path: &Path) -> Result<Config> {
     let extension = file_path.extension().and_then(|e| e.to_str());
 
     let config = match extension {
+        Some("nix") => {
+            crate::nix_eval::load_nix_config(file_path)?
+        }
         Some("lua") => {
-            // Load Lua config file
-            // First, check if the file actually contains YAML (common mistake after save_config overwrote it)
             let content = std::fs::read_to_string(file_path)
                 .context(format!("Failed to read Lua config: {:?}", file_path))?;
 
-            // If the file starts with YAML-like content, provide a helpful error
             if content.trim_start().starts_with("host:") || content.trim_start().starts_with("---")
             {
                 anyhow::bail!(
@@ -1605,7 +1818,6 @@ fn load_config_from_file(paths: &ConfigPaths, file_path: &Path) -> Result<Config
             crate::lua::load_lua_config(file_path)?
         }
         Some("yaml") | Some("yml") | None => {
-            // Load YAML config file
             let content = std::fs::read_to_string(file_path)
                 .context(format!("Failed to read config file: {:?}", file_path))?;
 
@@ -1617,7 +1829,6 @@ fn load_config_from_file(paths: &ConfigPaths, file_path: &Path) -> Result<Config
         }
     };
 
-    // Process imports if any (for both YAML and Lua configs)
     if !config.import.is_empty() {
         return load_config_with_imports(paths, file_path, &mut std::collections::HashSet::new());
     }
@@ -1647,6 +1858,7 @@ fn load_config_with_imports(
     // Load the main config based on file extension
     let extension = config_path.extension().and_then(|e| e.to_str());
     let mut config: Config = match extension {
+        Some("nix") => crate::nix_eval::load_nix_config(config_path)?,
         Some("lua") => crate::lua::load_lua_config(config_path)?,
         Some("yaml") | Some("yml") | None => {
             let content = std::fs::read_to_string(config_path)
@@ -1713,24 +1925,50 @@ pub fn load_package_list<P: AsRef<Path>>(path: P) -> Result<PackageList> {
     serde_yaml::from_str(&content).context("Failed to parse package list YAML")
 }
 
-/// Load a package list from YAML or Lua based on file extension.
+/// Load a package list from YAML, Lua, or Nix based on file extension.
 pub fn load_package_list_any<P: AsRef<Path>>(path: P) -> Result<PackageList> {
     let path = path.as_ref();
     let extension = path.extension().and_then(|e| e.to_str());
 
     match extension {
         Some("lua") => load_package_list_lua(path),
+        Some("nix") => load_package_list_nix(path),
         Some("yaml") | Some("yml") | None => load_package_list(path),
         _ => anyhow::bail!("Unsupported package list type: {:?}", path),
     }
 }
 
-/// Write a package list to YAML or Lua based on file extension.
+fn load_package_list_nix(path: &Path) -> Result<PackageList> {
+    let nix_module = crate::nix_eval::load_nix_module(path)?;
+
+    Ok(PackageList {
+        description: nix_module.description,
+        packages: nix_module.packages,
+        deb_packages: nix_module.deb_packages,
+        exclude: Vec::new(),
+        conflicts: nix_module.conflicts,
+        pre_install_hook: nix_module.pre_install_hook,
+        post_install_hook: nix_module.post_install_hook,
+        hook_behavior: nix_module.hook_behavior,
+        pre_hook_behavior: nix_module.pre_hook_behavior,
+        post_hook_behavior: nix_module.post_hook_behavior,
+        run_hooks_as_user: nix_module.run_hooks_as_user,
+        post_disable_hook: nix_module.post_disable_hook,
+        post_disable_behavior: nix_module.post_disable_behavior,
+    })
+}
+
+/// Write a package list to YAML, Lua, or Nix based on file extension.
 pub fn write_package_list_any<P: AsRef<Path>>(path: P, list: &PackageList) -> Result<()> {
     let path = path.as_ref();
     let extension = path.extension().and_then(|e| e.to_str());
 
     match extension {
+        Some("nix") => {
+            let content = package_list_to_nix(list);
+            std::fs::write(path, content)
+                .context(format!("Failed to write package list: {:?}", path))?;
+        }
         Some("lua") => {
             let content = package_list_to_lua(list);
             std::fs::write(path, content)
@@ -1867,17 +2105,18 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
     let path = path.as_ref();
 
     if path.is_file() {
-        // Check file extension
         let extension = path.extension().and_then(|e| e.to_str());
 
         match extension {
+            Some("nix") => {
+                let nix_module = crate::nix_eval::load_nix_module_as_module_structure(path)?;
+                Ok(nix_module)
+            }
             Some("lua") => {
-                // Lua format: execute and extract configuration
                 let lua_module = crate::lua::load_lua_module(path)?;
                 Ok(ModuleStructure::Lua(lua_module))
             }
             Some("yaml") | Some("yml") | None => {
-                // Legacy format: single YAML file
                 let content = load_package_list(path)?;
                 Ok(ModuleStructure::Legacy {
                     path: path.to_path_buf(),
@@ -1889,38 +2128,39 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
             }
         }
     } else if path.is_dir() {
-        // Directory format: load module.lua or module.yaml manifest
+        let nix_manifest_path = path.join("module.nix");
         let lua_manifest_path = path.join("module.lua");
         let yaml_manifest_path = path.join("module.yaml");
         let mut inline_packages: Vec<PackageEntry> = Vec::new();
 
-        // Determine which manifest to use (prefer Lua over YAML)
-        // If no manifest exists, create a default one for simple package-only modules
         let mut inline_deb_packages: Vec<String> = Vec::new();
-        let manifest: ModuleManifest = if lua_manifest_path.exists() {
-            // Load Lua manifest (and optional inline packages)
+        let manifest: ModuleManifest = if nix_manifest_path.exists() {
+            log::debug!("Loading Nix manifest: {:?}", nix_manifest_path);
+            let (manifest, pkgs, debs) =
+                crate::nix_eval::load_nix_directory_module(&nix_manifest_path)?;
+            inline_packages = pkgs;
+            inline_deb_packages = debs;
+            manifest
+        } else if lua_manifest_path.exists() {
             log::debug!("Loading Lua manifest: {:?}", lua_manifest_path);
             let lua_dir = crate::lua::load_lua_directory_module(&lua_manifest_path)?;
             inline_packages = lua_dir.packages;
             inline_deb_packages = lua_dir.deb_packages;
             lua_dir.manifest
         } else if yaml_manifest_path.exists() {
-            // Load YAML manifest
             let manifest_content = std::fs::read_to_string(&yaml_manifest_path).context(
                 format!("Failed to read module.yaml: {:?}", yaml_manifest_path),
             )?;
             serde_yaml::from_str(&manifest_content).context("Failed to parse module.yaml")?
         } else {
-            // No manifest file - check if there are package files
             let discovered_files = discover_package_files(path)?;
             if discovered_files.is_empty() {
                 anyhow::bail!(
-                    "Directory module must contain 'module.lua', 'module.yaml', or package YAML files: {:?}",
+                    "Directory module must contain 'module.nix', 'module.lua', 'module.yaml', or package files: {:?}",
                     path
                 );
             }
 
-            // Create a default manifest for package-only directory modules
             let module_name = path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1932,7 +2172,7 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
             );
             ModuleManifest {
                 description: format!("Module: {}", module_name),
-                package_files: Vec::new(), // Empty means auto-discover
+                package_files: Vec::new(),
                 dotfiles: Vec::new(),
                 dotfiles_sync: None,
                 conflicts: Vec::new(),
@@ -1955,10 +2195,8 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
 
         // Discover or load package files
         let mut package_file_paths = if manifest.package_files.is_empty() {
-            // Auto-discover: find all *.yaml files except module.yaml
             discover_package_files(path)?
         } else {
-            // Use explicit list from manifest
             manifest
                 .package_files
                 .iter()
@@ -2023,19 +2261,25 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
     }
 }
 
-/// Discover package YAML files in a module directory (excludes module.yaml)
+/// Discover package files in a module directory (excludes module.yaml/module.nix/module.lua)
 fn discover_package_files(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
+    let excluded = [
+        std::ffi::OsStr::new("module.yaml"),
+        std::ffi::OsStr::new("module.nix"),
+        std::ffi::OsStr::new("module.lua"),
+    ];
 
     for entry in std::fs::read_dir(dir).context(format!("Failed to read directory: {:?}", dir))? {
         let entry = entry?;
         let path = entry.path();
 
-        if path.is_file()
-            && path.extension().map(|s| s == "yaml").unwrap_or(false)
-            && path.file_name() != Some(std::ffi::OsStr::new("module.yaml"))
-        {
-            files.push(path);
+        if path.is_file() && !excluded.contains(&path.file_name().unwrap_or_default()) {
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                if ext == "yaml" || ext == "nix" || ext == "lua" {
+                    files.push(path);
+                }
+            }
         }
     }
 
@@ -2340,6 +2584,51 @@ pub fn validate_module(module: &ModuleStructure, module_name: &str) -> ModuleVal
                 }
             }
         }
+        ModuleStructure::Nix(dyn_mod) => {
+            if dyn_mod.description.is_empty() {
+                result
+                    .warnings
+                    .push("Module has no description".to_string());
+            }
+
+            let mut seen = std::collections::HashSet::new();
+            for pkg in &dyn_mod.packages {
+                let name = pkg.name();
+                if !seen.insert(name) {
+                    result.errors.push(format!("Duplicate package: {}", name));
+                }
+            }
+
+            if let Some(hook) = &dyn_mod.pre_install_hook {
+                if !hook.is_empty() {
+                    let hook_path = dyn_mod
+                        .path
+                        .parent()
+                        .map(|p| p.join(hook))
+                        .unwrap_or_else(|| std::path::PathBuf::from(hook));
+                    if !hook_path.exists() {
+                        result
+                            .errors
+                            .push(format!("pre_install_hook script not found: {}", hook));
+                    }
+                }
+            }
+
+            if let Some(hook) = &dyn_mod.post_install_hook {
+                if !hook.is_empty() {
+                    let hook_path = dyn_mod
+                        .path
+                        .parent()
+                        .map(|p| p.join(hook))
+                        .unwrap_or_else(|| std::path::PathBuf::from(hook));
+                    if !hook_path.exists() {
+                        result
+                            .errors
+                            .push(format!("post_install_hook script not found: {}", hook));
+                    }
+                }
+            }
+        }
     }
 
     result
@@ -2503,6 +2792,55 @@ pub fn resolve_aur_helper(config: &Config) -> Result<String> {
     anyhow::bail!(
         "No AUR helper found. Please install paru or yay, or set 'aur_helper' in your config.yaml."
     )
+}
+
+/// Serialize a PackageList to Nix format
+pub fn package_list_to_nix(list: &PackageList) -> String {
+    let mut out = String::new();
+    out.push_str("{ system, pkgs }:\n\n{\n");
+
+    if !list.description.is_empty() {
+        out.push_str(&format!("  description = \"{}\";\n", list.description));
+    }
+
+    out.push_str("  packages = [\n");
+    for entry in &list.packages {
+        out.push_str(&format!("    \"{}\"\n", entry.name()));
+    }
+    out.push_str("  ];\n");
+
+    if !list.exclude.is_empty() {
+        out.push_str("  exclude = [\n");
+        for e in &list.exclude {
+            out.push_str(&format!("    \"{}\"\n", e));
+        }
+        out.push_str("  ];\n");
+    }
+
+    if !list.conflicts.is_empty() {
+        out.push_str("  conflicts = [\n");
+        for c in &list.conflicts {
+            out.push_str(&format!("    \"{}\"\n", c));
+        }
+        out.push_str("  ];\n");
+    }
+
+    if let Some(ref hook) = list.pre_install_hook {
+        out.push_str(&format!("  pre_install_hook = \"{}\";\n", hook));
+    }
+    if let Some(ref hook) = list.post_install_hook {
+        out.push_str(&format!("  post_install_hook = \"{}\";\n", hook));
+    }
+
+    if !list.hook_behavior.is_empty() && list.hook_behavior != "ask" {
+        out.push_str(&format!(
+            "  hook_behavior = \"{}\";\n",
+            list.hook_behavior
+        ));
+    }
+
+    out.push_str("}\n");
+    out
 }
 
 #[cfg(test)]

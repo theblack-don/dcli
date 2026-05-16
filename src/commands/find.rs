@@ -67,8 +67,10 @@ pub fn run(paths: &ConfigPaths, package_name: &str, json: bool) -> Result<()> {
     let (preferred_declared, fallback_declared) = declared_packages_paths(paths)?;
     let declared_packages_file = if preferred_declared.exists() {
         preferred_declared
-    } else {
+    } else if fallback_declared.exists() {
         fallback_declared
+    } else {
+        preferred_declared
     };
     if declared_packages_file.exists() {
         if package_in_file(&declared_packages_file, package_name)? {
