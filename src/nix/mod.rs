@@ -9,12 +9,53 @@ use crate::config::{Config, ConfigPaths, PackageManagerType, PackageType};
 
 /// Check if nix is installed
 pub fn is_nix_installed() -> bool {
-    which::which("nix").is_ok()
+    which::which("nix").is_ok() || nix_binary_path().is_some()
 }
 
 /// Check if home-manager is installed
 pub fn is_home_manager_installed() -> bool {
-    which::which("home-manager").is_ok()
+    which::which("home-manager").is_ok() || home_manager_binary_path().is_some()
+}
+
+fn home_dir() -> Option<std::path::PathBuf> {
+    std::env::var("HOME").ok().map(std::path::PathBuf::from)
+}
+
+/// Resolve the path to the nix binary, checking common installation paths
+fn nix_binary_path() -> Option<std::path::PathBuf> {
+    let home = home_dir()?;
+    let candidates = [
+        home.join(".nix-profile/bin/nix"),
+        std::path::PathBuf::from("/nix/var/nix/profiles/default/bin/nix"),
+    ];
+    candidates.into_iter().find(|p| p.exists())
+}
+
+/// Resolve the path to the home-manager binary, checking common installation paths
+fn home_manager_binary_path() -> Option<std::path::PathBuf> {
+    let home = home_dir()?;
+    let candidates = [
+        home.join(".nix-profile/bin/home-manager"),
+    ];
+    candidates.into_iter().find(|p| p.exists())
+}
+
+/// Get the home-manager command (PATH or fallback path)
+fn home_manager_command() -> String {
+    which::which("home-manager")
+        .ok()
+        .map(|p| p.to_string_lossy().to_string())
+        .or_else(|| home_manager_binary_path().map(|p| p.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "home-manager".to_string())
+}
+
+/// Get the nix command (PATH or fallback path)
+pub fn nix_command() -> String {
+    which::which("nix")
+        .ok()
+        .map(|p| p.to_string_lossy().to_string())
+        .or_else(|| nix_binary_path().map(|p| p.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "nix".to_string())
 }
 
 /// Check if nix-daemon systemd service is active
@@ -26,6 +67,23 @@ pub fn is_nix_daemon_running() -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+/// Start the nix-daemon via systemctl
+pub fn start_nix_daemon() -> Result<()> {
+    let status = Command::new("sudo")
+        .args(["systemctl", "start", "nix-daemon"])
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .status()
+        .context("Failed to start nix-daemon")?;
+
+    if !status.success() {
+        anyhow::bail!("Failed to start nix-daemon");
+    }
+
+    Ok(())
 }
 
 /// Install nix based on the package manager type
@@ -466,7 +524,7 @@ pub fn generate_flake_lock(paths: &ConfigPaths) -> Result<()> {
 
     println!("  {} Running nix flake lock...", "→".blue());
 
-    let status = Command::new("nix")
+    let status = Command::new(nix_command())
         .args(["flake", "lock"])
         .current_dir(&hm_dir)
         .stdin(std::process::Stdio::inherit())
@@ -512,7 +570,7 @@ pub fn home_manager_switch(paths: &ConfigPaths, config: &Config) -> Result<()> {
                 .unwrap_or_else(|_| "user".to_string())
         };
 
-        Command::new("home-manager")
+        Command::new(home_manager_command())
             .args([
                 "switch",
                 "--flake",
@@ -524,7 +582,7 @@ pub fn home_manager_switch(paths: &ConfigPaths, config: &Config) -> Result<()> {
             .status()
             .context("Failed to run home-manager switch")?
     } else {
-        Command::new("home-manager")
+        Command::new(home_manager_command())
             .args(["switch", "-f", home_nix.to_str().unwrap()])
             .stdin(std::process::Stdio::inherit())
             .stdout(std::process::Stdio::inherit())
@@ -550,7 +608,7 @@ pub fn home_manager_update(paths: &ConfigPaths, config: &Config) -> Result<()> {
         println!();
 
         let hm_dir = paths.home_manager_dir();
-        let status = Command::new("nix")
+        let status = Command::new(nix_command())
             .args(["flake", "update"])
             .current_dir(&hm_dir)
             .stdin(std::process::Stdio::inherit())
@@ -585,7 +643,7 @@ pub fn home_manager_update(paths: &ConfigPaths, config: &Config) -> Result<()> {
 
 /// Search nixpkgs for a package
 pub fn nix_search(query: &str) -> Result<()> {
-    let status = Command::new("nix")
+    let status = Command::new(nix_command())
         .args(["search", "nixpkgs", query])
         .stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::inherit())
@@ -604,7 +662,7 @@ pub fn nix_search(query: &str) -> Result<()> {
 pub fn nix_status(paths: &ConfigPaths, config: &Config) -> Result<NixStatus> {
     let nix_installed = is_nix_installed();
     let nix_version = if nix_installed {
-        Command::new("nix")
+        Command::new(nix_command())
             .arg("--version")
             .output()
             .ok()
@@ -617,7 +675,7 @@ pub fn nix_status(paths: &ConfigPaths, config: &Config) -> Result<NixStatus> {
     let daemon_running = is_nix_daemon_running();
     let hm_installed = is_home_manager_installed();
     let hm_version = if hm_installed {
-        Command::new("home-manager")
+        Command::new(home_manager_command())
             .arg("--version")
             .output()
             .ok()

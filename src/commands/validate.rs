@@ -293,11 +293,13 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
                 continue;
             }
 
-            // Skip any YAML/Lua files that are inside a directory module
-            // (i.e., if there's a module.yaml or module.lua in the same directory)
+            // Skip any YAML/Lua/Nix files that are inside a directory module
+            // (i.e., if there's a module.yaml, module.lua, or module.nix in the same directory)
             if let Some(parent) = path.parent() {
                 if parent != modules_dir
-                    && (parent.join("module.yaml").exists() || parent.join("module.lua").exists())
+                    && (parent.join("module.yaml").exists()
+                        || parent.join("module.lua").exists()
+                        || parent.join("module.nix").exists())
                 {
                     continue;
                 }

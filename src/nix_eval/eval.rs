@@ -6,7 +6,7 @@ use super::system_facts::SystemFacts;
 use super::types::{NixConfigRaw, NixError, NixErrorKind, NixModuleRaw, NixValidationResult};
 
 pub fn check_nix_installed() -> Result<()> {
-    if which::which("nix").is_err() {
+    if !crate::nix::is_nix_installed() {
         return Err(anyhow!(
             "nix is not installed. Install it with: dcli nix install\n\
              Or visit: https://nixos.org/download.html"
@@ -42,7 +42,7 @@ pub fn evaluate_nix_file_to_json(
         shell_quote(&file_path),
     );
 
-    let output = Command::new("nix")
+    let output = Command::new(crate::nix::nix_command())
         .args(["eval", "--impure", "--json", "--expr", &expr])
         .output()
         .context("Failed to execute nix eval")?;

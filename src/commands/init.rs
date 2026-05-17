@@ -1963,14 +1963,27 @@ fn run_nix_init(paths: &ConfigPaths) -> Result<()> {
     println!("{}", "=== Initializing Nix & Home Manager Integration ===".blue());
     println!();
 
-    // Detect package manager type
-    let config = load_config(paths)?;
-    let pm_type = crate::config::resolve_package_manager(&config)?;
-
-    // Step 1: Install nix if not already installed
+    // Step 1: Install nix if not already installed (do this FIRST,
+    // before load_config which may try to evaluate config.nix)
     if crate::nix::is_nix_installed() {
         println!("{} Nix is already installed", "✓".green());
+
+        // Ensure nix-daemon is running (needed before any nix eval)
+        if !crate::nix::is_nix_daemon_running() {
+            println!("{} nix-daemon is not running, starting it...", "→".blue());
+            if let Err(e) = crate::nix::start_nix_daemon() {
+                eprintln!(
+                    "{} Failed to start nix-daemon: {}\n  Please start it manually: sudo systemctl start nix-daemon",
+                    "✗".red(),
+                    e
+                );
+                std::process::exit(1);
+            }
+            println!("{} nix-daemon started successfully", "✓".green());
+        }
     } else {
+        // Autodetect package manager for nix installation (can't load config yet)
+        let pm_type = crate::config::detect_package_manager_type()?;
         println!("{} Installing Nix...", "→".blue());
         crate::nix::install_nix(&pm_type)?;
         println!("{} Nix installed successfully", "✓".green());
@@ -1979,6 +1992,9 @@ fn run_nix_init(paths: &ConfigPaths) -> Result<()> {
         println!("{}", "Then run 'dcli init --nix-init' again to continue.".yellow());
         return Ok(());
     }
+
+    // Now it's safe to load the config (nix and daemon are running)
+    let config = load_config(paths)?;
 
     // Step 2: Offer to migrate existing home-manager config
     let migrated = crate::nix::migrate_existing_hm(paths)?;
@@ -2112,6 +2128,9 @@ fn run_nix_init(paths: &ConfigPaths) -> Result<()> {
     println!("{} Enabling Nix in host config...", "→".blue());
     update_host_config_nix(paths, use_flakes)?;
 
+    // Step 7: Ensure nix is on PATH for the user's shell
+    ensure_nix_on_path();
+
     println!();
     println!("{}", "✓ Nix & Home Manager integration initialized!".green());
     println!();
@@ -2151,6 +2170,21 @@ fn update_host_config_nix(paths: &ConfigPaths, use_flakes: bool) -> Result<()> {
             println!("        flake_enabled = true,");
         }
         println!("    }}");
+        return Ok(());
+    }
+
+    // For Nix configs, print instructions (injecting into Nix attrsets is fragile)
+    if config_path.extension().and_then(|e| e.to_str()) == Some("nix") {
+        println!("  {} Nix config detected. Add this inside your host attribute set:", "→".yellow());
+        println!("    nix = {{");
+        println!("      enabled = true;");
+        println!("      home_manager_enabled = true;");
+        if use_flakes {
+            println!("      flake_enabled = true;");
+        }
+        println!("      nixpkgs_channel = \"nixpkgs-unstable\";");
+        println!("      home_manager_channel = \"release-25.05\";");
+        println!("    }};");
         return Ok(());
     }
 
@@ -2196,4 +2230,85 @@ nix:
     println!("  {} Added nix section to {}", "✓".green(), config_path.display());
 
     Ok(())
+}
+
+/// Detect the user's shell from $SHELL and ensure ~/.nix-profile/bin is on PATH
+fn ensure_nix_on_path() {
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    let shell_name = std::path::Path::new(&shell)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+
+    let nix_profile_bin = "$HOME/.nix-profile/bin";
+    let path_line: Option<String> = match shell_name {
+        "fish" => {
+            let fish_conf_d = dirs::home_dir()
+                .map(|h| h.join(".config/fish/conf.d"))
+                .unwrap_or_else(|| std::path::PathBuf::from("~/.config/fish/conf.d"));
+            let nix_file = fish_conf_d.join("nix.fish");
+
+            if !nix_file.exists() {
+                let _ = std::fs::create_dir_all(&fish_conf_d);
+                let content = format!(
+                    "{}\n{}\n",
+                    "# nix profile PATH set by dcli",
+                    "fish_add_path --move --prepend $HOME/.nix-profile/bin"
+                );
+                if std::fs::write(&nix_file, &content).is_ok() {
+                    println!(
+                        "{} Added {} to {}",
+                        "✓".green(),
+                        nix_profile_bin.cyan(),
+                        nix_file.display()
+                    );
+                }
+            }
+            None
+        }
+        "bash" => {
+            let bashrc = dirs::home_dir()
+                .map(|h| h.join(".bashrc"))
+                .unwrap_or_else(|| std::path::PathBuf::from("~/.bashrc"));
+            Some(format!(
+                "\n# nix profile PATH set by dcli\nexport PATH=\"{}\"$PATH\n",
+                format!("{}:", nix_profile_bin)
+            ))
+        }
+        "zsh" => {
+            let zshrc = dirs::home_dir()
+                .map(|h| h.join(".zshrc"))
+                .unwrap_or_else(|| std::path::PathBuf::from("~/.zshrc"));
+            Some(format!(
+                "\n# nix profile PATH set by dcli\nexport PATH=\"{}\"$PATH\n",
+                format!("{}:", nix_profile_bin)
+            ))
+        }
+        _ => None,
+    };
+
+    if let Some(line) = path_line {
+        let rc_file = match shell_name {
+            "bash" => dirs::home_dir()
+                .map(|h| h.join(".bashrc"))
+                .unwrap_or_else(|| std::path::PathBuf::from("~/.bashrc")),
+            "zsh" => dirs::home_dir()
+                .map(|h| h.join(".zshrc"))
+                .unwrap_or_else(|| std::path::PathBuf::from("~/.zshrc")),
+            _ => return,
+        };
+
+        if let Ok(existing) = std::fs::read_to_string(&rc_file) {
+            if !existing.contains("dcli") && !existing.contains(nix_profile_bin) {
+                if std::fs::write(&rc_file, format!("{}{}", existing, line)).is_ok() {
+                    println!(
+                        "{} Added {} to {}",
+                        "✓".green(),
+                        nix_profile_bin.cyan(),
+                        rc_file.display()
+                    );
+                }
+            }
+        }
+    }
 }
