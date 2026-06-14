@@ -9,6 +9,7 @@ use crate::config::{Config, PackageManagerType};
 
 /// Trait abstracting native package manager operations.
 /// Flatpak operations are handled separately (same on all distros).
+#[allow(dead_code)]
 pub trait PkgBackend {
     /// Install packages non-interactively (batch mode, used by sync)
     fn install_packages_batch(&self, packages: &[&str]) -> Result<bool>;

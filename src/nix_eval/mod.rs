@@ -90,6 +90,7 @@ pub fn load_nix_directory_module(
     Ok((manifest, packages, raw.deb_packages))
 }
 
+#[allow(dead_code)]
 pub fn validate_nix_module(path: &Path) -> Result<()> {
     let facts = SystemFacts::collect();
     let result = validate_nix_with_eval(path, &facts);

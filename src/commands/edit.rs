@@ -43,11 +43,11 @@ fn discover_config_files(paths: &ConfigPaths) -> Result<Vec<PathBuf>> {
         let entry = entry?;
         let path = entry.path();
 
-        // Only include YAML or Lua files
+        // Only include YAML, Lua, or Nix files
         if path.is_file()
             && path
                 .extension()
-                .map(|s| s == "yaml" || s == "yml" || s == "lua")
+                .map(|s| s == "yaml" || s == "yml" || s == "lua" || s == "nix")
                 .unwrap_or(false)
         {
             config_files.push(path.to_path_buf());
@@ -59,7 +59,7 @@ fn discover_config_files(paths: &ConfigPaths) -> Result<Vec<PathBuf>> {
 
     if config_files.is_empty() {
         anyhow::bail!(
-            "No config files (YAML or Lua) found in {}",
+            "No config files (YAML, Lua, or Nix) found in {}",
             paths.config_dir.display()
         );
     }

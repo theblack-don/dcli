@@ -87,16 +87,21 @@ pub fn run(paths: &ConfigPaths, package_name: &str, json: bool) -> Result<()> {
         let modules_dir = paths.modules_dir();
         let module_file = modules_dir.join(format!("{}.yaml", module_name));
         let module_lua = modules_dir.join(format!("{}.lua", module_name));
+        let module_nix = modules_dir.join(format!("{}.nix", module_name));
         let module_dir = modules_dir.join(module_name);
 
         let module_path = if module_dir.exists()
-            && (module_dir.join("module.yaml").exists() || module_dir.join("module.lua").exists())
+            && (module_dir.join("module.yaml").exists()
+                || module_dir.join("module.lua").exists()
+                || module_dir.join("module.nix").exists())
         {
             module_dir
         } else if module_file.exists() {
             module_file
         } else if module_lua.exists() {
             module_lua
+        } else if module_nix.exists() {
+            module_nix
         } else {
             continue;
         };

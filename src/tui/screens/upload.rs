@@ -276,7 +276,7 @@ impl UploadScreenState {
                         Line::from(""),
                         Line::from("Modules need the following to be uploadable:"),
                         Line::from(""),
-                        Line::from("  - Directory format (module.yaml/module.lua)"),
+                        Line::from("  - Directory format (module.yaml/module.lua/module.nix)"),
                         Line::from("  - author field (your username)"),
                         Line::from("  - version field (semver: X.Y.Z)"),
                         Line::from("  - description field"),

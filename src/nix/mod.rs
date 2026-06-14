@@ -115,6 +115,7 @@ pub fn detect_system_arch() -> String {
 }
 
 /// Detect the current hostname
+#[allow(dead_code)]
 pub fn detect_hostname() -> String {
     // Try dcli config hostname first, then system hostname
     if let Ok(h) = std::env::var("DCLI_HOST") {
@@ -483,6 +484,7 @@ pub fn generate_per_host_flake_nix(system_arch: &str, output_path: &Path) -> Res
 }
 
 /// Generate flake.nix for single host (legacy flat structure)
+#[allow(dead_code)]
 pub fn generate_flake_nix(username: &str, system_arch: &str, output_path: &Path) -> Result<()> {
     let content = format!(
         r#"{{ description = "Home Manager configuration managed by dcli"; inputs = {{
@@ -711,6 +713,7 @@ pub fn nix_status(paths: &ConfigPaths, config: &Config) -> Result<NixStatus> {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)]
 pub struct NixStatus {
     pub nix_installed: bool,
     pub nix_version: Option<String>,

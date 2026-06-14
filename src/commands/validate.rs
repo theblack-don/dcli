@@ -157,29 +157,35 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
             println!("  {} packages directory exists", "✓".green());
         }
 
-        // Check for base.yaml
-        let base_file = paths.packages_dir.join("base.yaml");
+        // Check for base packages file (base.yaml, base.lua, or base.nix)
+        let base_file = paths.base_packages_file();
         if base_file.exists() {
+            let base_name = base_file.file_name().unwrap().to_string_lossy();
             match std::fs::read_to_string(&base_file) {
                 Ok(content) => {
-                    if serde_yaml::from_str::<serde_yaml::Value>(&content).is_ok() {
+                    let is_valid = match base_file.extension().and_then(|e| e.to_str()) {
+                        Some("lua") => crate::lua::validate_lua_module_detailed(&base_file).valid,
+                        Some("nix") => crate::nix_eval::validate_nix_module_detailed(&base_file).valid,
+                        _ => serde_yaml::from_str::<serde_yaml::Value>(&content).is_ok(),
+                    };
+                    if is_valid {
                         if !json && !quiet {
-                            println!("  {} base.yaml is valid", "✓".green());
+                            println!("  {} {} is valid", "✓".green(), base_name);
                         }
                         checks.push(json!({
-                            "check": "base_yaml",
+                            "check": "base_packages",
                             "status": "ok"
                         }));
                     } else {
                         errors += 1;
                         if json {
                             checks.push(json!({
-                                "check": "base_yaml",
+                                "check": "base_packages",
                                 "status": "error",
-                                "message": "base.yaml has invalid YAML syntax"
+                                "message": format!("{} has invalid syntax", base_name)
                             }));
                         } else {
-                            println!("  {} base.yaml has invalid YAML syntax", "✗".red());
+                            println!("  {} {} has invalid syntax", "✗".red(), base_name);
                         }
                     }
                 }
@@ -187,12 +193,12 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
                     errors += 1;
                     if json {
                         checks.push(json!({
-                            "check": "base_yaml",
+                            "check": "base_packages",
                             "status": "error",
-                            "message": format!("Failed to read base.yaml: {}", e)
+                            "message": format!("Failed to read {}: {}", base_name, e)
                         }));
                     } else {
-                        println!("  {} Failed to read base.yaml: {}", "✗".red(), e);
+                        println!("  {} Failed to read {}: {}", "✗".red(), base_name, e);
                     }
                 }
             }
@@ -200,12 +206,12 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
             warnings += 1;
             if json {
                 checks.push(json!({
-                    "check": "base_yaml",
+                    "check": "base_packages",
                     "status": "warning",
-                    "message": "base.yaml not found (optional)"
+                    "message": "base packages file not found (optional)"
                 }));
             } else {
-                println!("  {} base.yaml not found (optional)", "⚠".yellow());
+                println!("  {} base packages file not found (optional)", "⚠".yellow());
             }
         }
 
@@ -294,15 +300,24 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
             }
 
             // Skip any YAML/Lua/Nix files that are inside a directory module
-            // (i.e., if there's a module.yaml, module.lua, or module.nix in the same directory)
-            if let Some(parent) = path.parent() {
-                if parent != modules_dir
-                    && (parent.join("module.yaml").exists()
-                        || parent.join("module.lua").exists()
-                        || parent.join("module.nix").exists())
-                {
-                    continue;
+            // (i.e., if any ancestor directory contains a module manifest)
+            let mut current = path.parent();
+            let mut is_inside_dir_module = false;
+            while let Some(dir) = current {
+                if dir == modules_dir {
+                    break;
                 }
+                if dir.join("module.yaml").exists()
+                    || dir.join("module.lua").exists()
+                    || dir.join("module.nix").exists()
+                {
+                    is_inside_dir_module = true;
+                    break;
+                }
+                current = dir.parent();
+            }
+            if is_inside_dir_module {
+                continue;
             }
 
             if is_yaml {

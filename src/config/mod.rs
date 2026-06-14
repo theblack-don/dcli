@@ -914,6 +914,7 @@ pub enum ModuleStructure {
 
 /// Dynamic module structure for Nix-based modules
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct DynamicModule {
     /// Path to the .nix file
     pub path: PathBuf,
@@ -1567,6 +1568,7 @@ pub enum ConfigMode {
 
 /// Detect the active config mode by checking which config files exist.
 /// Errors if both config.lua and config.nix exist.
+#[allow(dead_code)]
 pub fn detect_config_mode(paths: &ConfigPaths) -> Result<ConfigMode> {
     let lua_config = paths.config_dir.join("config.lua");
     let nix_config = paths.config_dir.join("config.nix");

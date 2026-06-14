@@ -43,7 +43,7 @@ If dcli saves you time or makes your Arch life easier, consider supporting devel
 ## Features
 
 ### Package Management
-- **Declarative Configuration** - Define packages in YAML or Lua, sync your system to match
+- **Declarative Configuration** - Define packages in YAML, Lua, or Nix, sync your system to match
 - **Lua Scripting** - Dynamic configs with hardware detection, conditional logic, and system queries
 - **Module System** - Organize packages into reusable modules (gaming, development, etc.)
 - **Host-Specific Configs** - Different package sets per machine with shared modules
@@ -163,7 +163,7 @@ sudo cp target/release/dcli /usr/local/bin/
 cargo build --release --locked --all-features
 ```
 
-This produces `target/release/dcli` with Lua scripting compiled in (vendored Lua 5.4).
+This produces `target/release/dcli` with Lua and Nix scripting compiled in (vendored Lua 5.4).
 
 ---
 
@@ -477,16 +477,16 @@ return {
 - 📖 [Lua Module Guide](docs/LUA-MODULES.md) - Dynamic module creation
 - 📖 [Complete Lua API Reference](docs/DCLI-LUA-API.md) - All available functions
 
-**Current limitations (Lua configs):**
-- `dcli module enable/disable` (including interactive) cannot edit `.lua` host/config files; update `enabled_modules` manually or use YAML if you want automatic edits.
-- `dcli service enable/disable` cannot write to `.lua` configs; update `enabled_service_profiles` manually or switch to YAML.
-- `dcli edit` does not list `.lua` configs; open and edit your Lua files directly.
-- Coming soon: safe write support for Lua configs so these commands can update them automatically.
+**Current limitations (Lua/Nix configs):**
+- `dcli module enable/disable` (including interactive) cannot edit `.lua` or `.nix` host/config files; update `enabled_modules` manually or use YAML if you want automatic edits.
+- `dcli service enable/disable` cannot write to `.lua` or `.nix` configs; update `enabled_service_profiles` manually or switch to YAML.
+- `dcli edit` does not list `.lua` or `.nix` configs; open and edit your advanced config files directly.
+- Coming soon: safe write support for Lua/Nix configs so these commands can update them automatically.
 
-**Both YAML and Lua work together:**
-- Modules can be YAML or Lua (mix and match)
-- Host files can import both formats
-- Use YAML for simple configs, Lua for complex logic
+**YAML, Lua, and Nix work together:**
+- Modules can be YAML, Lua, or Nix (mix and match)
+- Host files can import all formats
+- Use YAML for simple configs, Lua for complex logic, Nix for Nix ecosystem integration
 
 ---
 
@@ -623,9 +623,11 @@ modules/dotfiles/
     └── zsh/
 ```
 
-### Lua Modules
+### Lua and Nix Modules
 
-For dynamic, conditional configurations, use Lua instead of YAML:
+For dynamic, conditional configurations, use Lua or Nix instead of YAML:
+
+**Lua example:**
 
 ```lua
 -- modules/gpu-drivers.lua
@@ -665,7 +667,27 @@ return {
 | `dcli.util` | `contains(t, v)`, `merge(t1, t2)`, `extend(t, s)`, `version_compare(v1, v2)`, `split(s, d)`, `trim(s)` |
 | `dcli.log` | `info(msg)`, `warn(msg)`, `error(msg)`, `debug(msg)` |
 
-See [LUA-MODULES.md](LUA-MODULES.md) for complete documentation and examples.
+**Nix example:**
+
+```nix
+# modules/gpu-drivers.nix
+{ system, pkgs }:
+
+{
+  description = "GPU drivers (auto-detected)";
+
+  packages = if system.hardware.has_nvidia then
+    [ "nvidia" "nvidia-utils" ]
+  else if system.hardware.has_amd_gpu then
+    [ "mesa" "vulkan-radeon" ]
+  else
+    [];
+}
+```
+
+Nix modules have access to the same `system` facts API as Lua (`system.hardware.*`, `system.system.*`, etc.). Nix files are evaluated via `nix-instantiate` and support the same package types as YAML.
+
+See [LUA-MODULES.md](LUA-MODULES.md) for complete Lua documentation and examples.
 
 ### Hook Behaviors
 
@@ -1407,6 +1429,12 @@ dcli sync                          # Installs packages & syncs dotfiles
 - Progress tracking shows "Module 2/9" during sync
 - Fail-fast error handling (NixOS-style)
 
+**Nix Configuration Support** ❄️
+- Full Nix language support for configs and modules alongside YAML and Lua
+- Nix modules access the same `system` facts API for hardware detection
+- Evaluated via `nix-instantiate` for zero runtime dependencies
+- Mix and match Nix, Lua, and YAML modules in the same setup
+
 **Enhanced Commands** 📊
 - `dcli status` now shows services, default apps, and module processing mode
 - `dcli validate` checks services and default apps configuration
@@ -1421,6 +1449,7 @@ dcli sync                          # Installs packages & syncs dotfiles
 - **Service Management:** [SERVICES.md](SERVICES.md)
 - **Directory Modules:** [DIRECTORY-MODULES.md](DIRECTORY-MODULES.md)
 - **Lua Modules:** [LUA-MODULES.md](LUA-MODULES.md)
+- **Nix Modules:** [NIX-MODULES.md](NIX-MODULES.md)
 - **Dotfiles:** [DOTFILES-SYMLINK-GUIDE.md](DOTFILES-SYMLINK-GUIDE.md)
 
 ---

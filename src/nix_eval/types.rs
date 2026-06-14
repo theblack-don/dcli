@@ -65,6 +65,7 @@ impl Default for NixValidationResult {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct NixError {
     pub kind: NixErrorKind,
     pub message: String,
@@ -153,6 +154,7 @@ pub struct NixConfigRaw {
     #[serde(default)]
     pub system_backups: Option<NixSystemBackupsRaw>,
     #[serde(default)]
+    #[allow(dead_code)]
     pub run_hooks_as_user: Option<serde_json::Value>,
 }
 
@@ -449,6 +451,7 @@ fn parse_run_hooks_as_user(value: &Option<serde_json::Value>) -> RunHooksAsUser 
 }
 
 impl NixConfigRaw {
+    #[allow(deprecated)]
     pub fn to_config(self) -> Config {
         let mut packages: Vec<PackageEntry> = self
             .packages

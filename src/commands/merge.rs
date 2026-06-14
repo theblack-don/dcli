@@ -490,7 +490,7 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool, include_deps: bool) ->
 
     // Load or create system-packages.yaml
     let mut system_list = if packages_file.exists() {
-        crate::config::load_package_list(&packages_file)?
+        crate::config::load_package_list_any(&packages_file)?
     } else {
         crate::config::PackageList {
             description: "Packages installed manually on the system (auto-synced by dcli)"
@@ -872,13 +872,19 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> R
 
     // Load or create host configuration
     let mut host_config = if host_file.exists() {
-        if host_file.extension().and_then(|e| e.to_str()) == Some("lua") {
-            crate::lua::load_lua_config(&host_file).context("Failed to parse host configuration")?
-        } else {
-            let content = std::fs::read_to_string(&host_file)
-                .context(format!("Failed to read host file: {:?}", host_file))?;
-            serde_yaml::from_str::<Config>(&content)
-                .context("Failed to parse host configuration")?
+        match host_file.extension().and_then(|e| e.to_str()) {
+            Some("lua") => {
+                crate::lua::load_lua_config(&host_file).context("Failed to parse host configuration")?
+            }
+            Some("nix") => {
+                crate::nix_eval::load_nix_config(&host_file).context("Failed to parse host configuration")?
+            }
+            _ => {
+                let content = std::fs::read_to_string(&host_file)
+                    .context(format!("Failed to read host file: {:?}", host_file))?;
+                serde_yaml::from_str::<Config>(&content)
+                    .context("Failed to parse host configuration")?
+            }
         }
     } else {
         Config {
@@ -939,36 +945,48 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> R
     }
 
     // Save updated host configuration
-    if host_file.extension().and_then(|e| e.to_str()) == Some("lua") {
-        // Read existing Lua content and modify it
-        let lua_content = std::fs::read_to_string(&host_file)
-            .context(format!("Failed to read Lua host file: {:?}", host_file))?;
+    match host_file.extension().and_then(|e| e.to_str()) {
+        Some("lua") => {
+            // Read existing Lua content and modify it
+            let lua_content = std::fs::read_to_string(&host_file)
+                .context(format!("Failed to read Lua host file: {:?}", host_file))?;
 
-        let services_to_add: Vec<String> = unmanaged
-            .iter()
-            .filter(|svc| !existing_enabled.contains(*svc))
-            .cloned()
-            .collect();
+            let services_to_add: Vec<String> = unmanaged
+                .iter()
+                .filter(|svc| !existing_enabled.contains(*svc))
+                .cloned()
+                .collect();
 
-        if !services_to_add.is_empty() {
-            let modified_content =
-                insert_services_into_lua(&lua_content, &services_to_add, user_scope)?;
-            let backup_path = backup_and_write_lua(&host_file, &modified_content)?;
+            if !services_to_add.is_empty() {
+                let modified_content =
+                    insert_services_into_lua(&lua_content, &services_to_add, user_scope)?;
+                let backup_path = backup_and_write_lua(&host_file, &modified_content)?;
 
-            println!();
-            println!("{} Created backup: {}", "⚠".yellow(), backup_path.display());
-            println!(
-                "{} When ready, delete: {}",
-                "ℹ".blue(),
-                backup_path.display()
+                println!();
+                println!("{} Created backup: {}", "⚠".yellow(), backup_path.display());
+                println!(
+                    "{} When ready, delete: {}",
+                    "ℹ".blue(),
+                    backup_path.display()
+                );
+            }
+        }
+        Some("nix") => {
+            anyhow::bail!(
+                "Cannot automatically save service changes to Nix file: {}\n\n\
+                 Nix configs contain code and cannot be auto-modified.\n\
+                 Please edit the file manually to add these services:\n  - {}",
+                host_file.display(),
+                unmanaged.join("\n  - ")
             );
         }
-    } else {
-        // Save as YAML (original behavior)
-        let yaml = serde_yaml::to_string(&host_config)
-            .context("Failed to serialize host configuration")?;
-        std::fs::write(&host_file, yaml)
-            .context(format!("Failed to write host file: {:?}", host_file))?;
+        _ => {
+            // Save as YAML (original behavior)
+            let yaml = serde_yaml::to_string(&host_config)
+                .context("Failed to serialize host configuration")?;
+            std::fs::write(&host_file, yaml)
+                .context(format!("Failed to write host file: {:?}", host_file))?;
+        }
     }
 
     println!();
@@ -1202,13 +1220,19 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
 
     // Load or create host configuration
     let mut host_config = if host_file.exists() {
-        if host_file.extension().and_then(|e| e.to_str()) == Some("lua") {
-            crate::lua::load_lua_config(&host_file).context("Failed to parse host configuration")?
-        } else {
-            let content = std::fs::read_to_string(&host_file)
-                .context(format!("Failed to read host file: {:?}", host_file))?;
-            serde_yaml::from_str::<Config>(&content)
-                .context("Failed to parse host configuration")?
+        match host_file.extension().and_then(|e| e.to_str()) {
+            Some("lua") => {
+                crate::lua::load_lua_config(&host_file).context("Failed to parse host configuration")?
+            }
+            Some("nix") => {
+                crate::nix_eval::load_nix_config(&host_file).context("Failed to parse host configuration")?
+            }
+            _ => {
+                let content = std::fs::read_to_string(&host_file)
+                    .context(format!("Failed to read host file: {:?}", host_file))?;
+                serde_yaml::from_str::<Config>(&content)
+                    .context("Failed to parse host configuration")?
+            }
         }
     } else {
         Config {
@@ -1309,29 +1333,41 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
     }
 
     // Save updated host configuration
-    if host_file.extension().and_then(|e| e.to_str()) == Some("lua") {
-        // Read existing Lua content and modify it
-        let lua_content = std::fs::read_to_string(&host_file)
-            .context(format!("Failed to read Lua host file: {:?}", host_file))?;
+    match host_file.extension().and_then(|e| e.to_str()) {
+        Some("lua") => {
+            // Read existing Lua content and modify it
+            let lua_content = std::fs::read_to_string(&host_file)
+                .context(format!("Failed to read Lua host file: {:?}", host_file))?;
 
-        if !unmanaged.is_empty() {
-            let modified_content = insert_defaults_into_lua(&lua_content, &unmanaged)?;
-            let backup_path = backup_and_write_lua(&host_file, &modified_content)?;
+            if !unmanaged.is_empty() {
+                let modified_content = insert_defaults_into_lua(&lua_content, &unmanaged)?;
+                let backup_path = backup_and_write_lua(&host_file, &modified_content)?;
 
-            println!();
-            println!("{} Created backup: {}", "⚠".yellow(), backup_path.display());
-            println!(
-                "{} When ready, delete: {}",
-                "ℹ".blue(),
-                backup_path.display()
+                println!();
+                println!("{} Created backup: {}", "⚠".yellow(), backup_path.display());
+                println!(
+                    "{} When ready, delete: {}",
+                    "ℹ".blue(),
+                    backup_path.display()
+                );
+            }
+        }
+        Some("nix") => {
+            anyhow::bail!(
+                "Cannot automatically save default app changes to Nix file: {}\n\n\
+                 Nix configs contain code and cannot be auto-modified.\n\
+                 Please edit the file manually to add these defaults:\n  - {}",
+                host_file.display(),
+                unmanaged.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join("\n  - ")
             );
         }
-    } else {
-        // Save as YAML (original behavior)
-        let yaml = serde_yaml::to_string(&host_config)
-            .context("Failed to serialize host configuration")?;
-        std::fs::write(&host_file, yaml)
-            .context(format!("Failed to write host file: {:?}", host_file))?;
+        _ => {
+            // Save as YAML (original behavior)
+            let yaml = serde_yaml::to_string(&host_config)
+                .context("Failed to serialize host configuration")?;
+            std::fs::write(&host_file, yaml)
+                .context(format!("Failed to write host file: {:?}", host_file))?;
+        }
     }
 
     println!();

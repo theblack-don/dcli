@@ -432,16 +432,21 @@ pub fn disable(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<()>
         let modules_dir = paths.modules_dir();
         let module_file = modules_dir.join(format!("{}.yaml", resolved_name));
         let module_lua = modules_dir.join(format!("{}.lua", resolved_name));
+        let module_nix = modules_dir.join(format!("{}.nix", resolved_name));
         let module_dir = modules_dir.join(&resolved_name);
 
         let module_path = if module_dir.exists()
-            && (module_dir.join("module.yaml").exists() || module_dir.join("module.lua").exists())
+            && (module_dir.join("module.yaml").exists()
+                || module_dir.join("module.lua").exists()
+                || module_dir.join("module.nix").exists())
         {
             Some(module_dir)
         } else if module_file.exists() {
             Some(module_file)
         } else if module_lua.exists() {
             Some(module_lua)
+        } else if module_nix.exists() {
+            Some(module_nix)
         } else {
             // Module not found, skip hook execution
             None
@@ -723,14 +728,15 @@ echo 'Module file not found'"#,
 }
 
 /// Check if a file path is a Lua config file
+#[allow(dead_code)]
 fn is_lua_config(path: &std::path::Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("lua")
 }
 
 fn save_config(paths: &ConfigPaths, config: &crate::config::Config) -> Result<()> {
     // Determine the correct file to save to
-    // If config.yaml is a pointer (minimal), save to host file
-    // Otherwise, save to config.yaml (legacy mode)
+    // If config.yaml/config.lua/config.nix is a pointer (minimal), save to host file
+    // Otherwise, save to config file (legacy mode)
     let save_path = if let Ok(pointer_content) = std::fs::read_to_string(&paths.config_file) {
         if let Ok(pointer_config) = serde_yaml::from_str::<crate::config::Config>(&pointer_content)
         {
@@ -752,24 +758,33 @@ fn save_config(paths: &ConfigPaths, config: &crate::config::Config) -> Result<()
                 paths.config_file.clone()
             }
         } else {
-            // Can't parse, default to config.yaml
-            paths.config_file.clone()
+            // Can't parse as YAML - check if it's a Lua or Nix pointer config
+            let ext = paths.config_file.extension().and_then(|e| e.to_str());
+            if ext == Some("lua") || ext == Some("nix") {
+                paths.host_packages_file(&config.host)
+            } else {
+                paths.config_file.clone()
+            }
         }
     } else {
         // Can't read, default to config.yaml
         paths.config_file.clone()
     };
 
-    // Check if target is a Lua file - we cannot auto-modify Lua configs
-    if is_lua_config(&save_path) {
+    // Check if target is a Lua or Nix file - we cannot auto-modify these configs
+    let ext = save_path.extension().and_then(|e| e.to_str());
+    if ext == Some("lua") || ext == Some("nix") {
+        let config_type = if ext == Some("lua") { "Lua" } else { "Nix" };
         println!(
             "{}",
             format!(
-                "⚠️  Warning: Cannot automatically save changes to Lua file: {}\n\
-                 Lua configs contain code and cannot be auto-modified.\n\
+                "⚠️  Warning: Cannot automatically save changes to {} file: {}\n\
+                 {} configs contain code and cannot be auto-modified.\n\
                  The module has been enabled/disabled in memory only.\n\
                  Please edit the file manually to persist this change.",
-                save_path.display()
+                config_type,
+                save_path.display(),
+                config_type
             )
             .yellow()
         );
@@ -806,16 +821,21 @@ pub fn run_hook(paths: &ConfigPaths, module_name: &str) -> Result<()> {
     let modules_dir = paths.modules_dir();
     let module_file = modules_dir.join(format!("{}.yaml", resolved_name));
     let module_lua = modules_dir.join(format!("{}.lua", resolved_name));
+    let module_nix = modules_dir.join(format!("{}.nix", resolved_name));
     let module_dir = modules_dir.join(&resolved_name);
 
     let module_path = if module_dir.exists()
-        && (module_dir.join("module.yaml").exists() || module_dir.join("module.lua").exists())
+        && (module_dir.join("module.yaml").exists()
+            || module_dir.join("module.lua").exists()
+            || module_dir.join("module.nix").exists())
     {
         module_dir
     } else if module_file.exists() {
         module_file
     } else if module_lua.exists() {
         module_lua
+    } else if module_nix.exists() {
+        module_nix
     } else {
         anyhow::bail!("Module '{}' not found", resolved_name);
     };
@@ -892,16 +912,21 @@ pub fn run_hook_interactive(paths: &ConfigPaths) -> Result<()> {
     for module_name in &config.enabled_modules {
         let module_file = modules_dir.join(format!("{}.yaml", module_name));
         let module_lua = modules_dir.join(format!("{}.lua", module_name));
+        let module_nix = modules_dir.join(format!("{}.nix", module_name));
         let module_dir = modules_dir.join(module_name);
 
         let module_path = if module_dir.exists()
-            && (module_dir.join("module.yaml").exists() || module_dir.join("module.lua").exists())
+            && (module_dir.join("module.yaml").exists()
+                || module_dir.join("module.lua").exists()
+                || module_dir.join("module.nix").exists())
         {
             module_dir
         } else if module_file.exists() {
             module_file
         } else if module_lua.exists() {
             module_lua
+        } else if module_nix.exists() {
+            module_nix
         } else {
             continue;
         };

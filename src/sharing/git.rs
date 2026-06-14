@@ -322,7 +322,10 @@ pub fn list_remote_modules(repo_dir: &Path) -> Result<Vec<RemoteModuleInfo>> {
             }
 
             // Only consider directories that define a module
-            if !path.join("module.yaml").exists() && !path.join("module.lua").exists() {
+            if !path.join("module.yaml").exists()
+                && !path.join("module.lua").exists()
+                && !path.join("module.nix").exists()
+            {
                 continue;
             }
 

@@ -1,11 +1,10 @@
 use anyhow::{Context, Result};
 use colored::*;
-use std::fs;
 use std::path::PathBuf;
 
 use crate::config::{
-    declared_packages_paths, load_config, load_package_list, load_package_list_any,
-    write_package_list_any, ConfigPaths,
+    declared_packages_paths, load_config, load_package_list_any, write_package_list_any,
+    ConfigPaths,
 };
 
 /// Represents where a package was found and removed from
@@ -62,16 +61,14 @@ pub fn run(paths: &ConfigPaths, package_name: &str) -> Result<()> {
     let system_packages_file = module_dir.join("packages.yaml");
 
     if system_packages_file.exists() {
-        if let Ok(mut pkg_list) = load_package_list(&system_packages_file) {
+        if let Ok(mut pkg_list) = load_package_list_any(&system_packages_file) {
             if let Some(pos) = pkg_list
                 .packages
                 .iter()
                 .position(|p| p.name() == package_name)
             {
                 pkg_list.packages.remove(pos);
-                let yaml = serde_yaml::to_string(&pkg_list)
-                    .context("Failed to serialize system-packages")?;
-                fs::write(&system_packages_file, yaml)
+                write_package_list_any(&system_packages_file, &pkg_list)
                     .context("Failed to write system-packages file")?;
                 removed_from.push(RemovalLocation {
                     source: format!("system-packages-{}", config.host),
@@ -102,18 +99,25 @@ pub fn run(paths: &ConfigPaths, package_name: &str) -> Result<()> {
         let modules_dir = paths.modules_dir();
         let module_file = modules_dir.join(format!("{}.yaml", module_name));
         let module_lua = modules_dir.join(format!("{}.lua", module_name));
+        let module_nix = modules_dir.join(format!("{}.nix", module_name));
         let module_dir = modules_dir.join(module_name);
 
         let module_path = if module_dir.exists()
-            && (module_dir.join("module.yaml").exists() || module_dir.join("module.lua").exists())
+            && (module_dir.join("module.yaml").exists()
+                || module_dir.join("module.lua").exists()
+                || module_dir.join("module.nix").exists())
         {
             if module_dir.join("module.lua").exists() {
                 module_dir.join("module.lua")
+            } else if module_dir.join("module.nix").exists() {
+                module_dir.join("module.nix")
             } else {
                 module_dir.join("module.yaml")
             }
         } else if module_lua.exists() {
             module_lua
+        } else if module_nix.exists() {
+            module_nix
         } else if module_file.exists() {
             module_file
         } else {

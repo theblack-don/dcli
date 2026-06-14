@@ -2267,7 +2267,7 @@ fn ensure_nix_on_path() {
             None
         }
         "bash" => {
-            let bashrc = dirs::home_dir()
+            let _bashrc = dirs::home_dir()
                 .map(|h| h.join(".bashrc"))
                 .unwrap_or_else(|| std::path::PathBuf::from("~/.bashrc"));
             Some(format!(
@@ -2276,7 +2276,7 @@ fn ensure_nix_on_path() {
             ))
         }
         "zsh" => {
-            let zshrc = dirs::home_dir()
+            let _zshrc = dirs::home_dir()
                 .map(|h| h.join(".zshrc"))
                 .unwrap_or_else(|| std::path::PathBuf::from("~/.zshrc"));
             Some(format!(

@@ -23,11 +23,13 @@ pub fn upload(paths: &ConfigPaths, module_name: &str, json: bool) -> Result<()> 
 
     let modules_dir = paths.modules_dir();
 
-    // Determine actual module path (directory or Lua file)
+    // Determine actual module path (directory, Lua, or Nix file)
     let module_path = if modules_dir.join(&resolved).is_dir() {
         modules_dir.join(&resolved)
     } else if modules_dir.join(format!("{}.lua", &resolved)).exists() {
         modules_dir.join(format!("{}.lua", &resolved))
+    } else if modules_dir.join(format!("{}.nix", &resolved)).exists() {
+        modules_dir.join(format!("{}.nix", &resolved))
     } else if modules_dir.join(format!("{}.yaml", &resolved)).exists() {
         if json {
             println!(
