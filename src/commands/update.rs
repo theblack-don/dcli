@@ -3,6 +3,7 @@ use colored::*;
 use std::process::Command;
 
 use crate::config::{load_config, ConfigPaths};
+use crate::nix;
 
 pub fn run(paths: &ConfigPaths, no_backup: bool, no_hooks: bool, devel: bool) -> Result<()> {
     // Load config and create backend
@@ -83,6 +84,36 @@ pub fn run(paths: &ConfigPaths, no_backup: bool, no_hooks: bool, devel: bool) ->
             println!("{}", "✓ Flatpak update complete!".green());
         } else {
             println!("{}", "⚠ Flatpak update completed with errors".yellow());
+        }
+    }
+
+    // Update Nix/Home Manager if enabled
+    if config.nix.enabled && config.nix.home_manager_enabled {
+        if nix::is_nix_installed() && nix::is_home_manager_installed() {
+            println!();
+            println!("{}", "=== Nix / Home Manager Update ===".blue().bold());
+
+            match nix::home_manager_update(paths, &config) {
+                Ok(()) => {
+                    println!();
+                    println!("{}", "✓ Nix / Home Manager update complete!".green());
+                }
+                Err(e) => {
+                    println!();
+                    println!(
+                        "{}",
+                        format!("⚠ Nix / Home Manager update completed with errors: {}", e).yellow()
+                    );
+                    println!("{}", "  Continuing with system update...".yellow());
+                }
+            }
+        } else {
+            println!();
+            println!(
+                "{}",
+                "⚠ Nix/Home Manager is enabled in config but not installed. Run 'dcli nix install' first."
+                    .yellow()
+            );
         }
     }
 
