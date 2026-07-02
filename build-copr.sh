@@ -101,10 +101,21 @@ if ! $SUBMIT_ONLY; then
     rm -rf "${BUILD_DIR}"
     mkdir -p "${BUILD_DIR}/${NAME}-${NEW_VERSION}"
 
+    echo "==> Running cargo vendor to ensure dependencies are vendored..."
+    # Clean and re-vendor to ensure vendor dir is complete and consistent
+    rm -rf vendor
+    cargo vendor --versioned-dirs 2>/dev/null || cargo vendor
+
+    # Verify vendor directory was created and is non-empty
+    if [ ! -d vendor ] || [ -z "$(ls -A vendor 2>/dev/null)" ]; then
+        echo "Error: cargo vendor failed or produced an empty vendor directory"
+        exit 1
+    fi
+    echo "==> Vendor directory populated successfully"
+
     echo "==> Copying source files..."
     rsync -a --exclude='.git' \
-             --exclude='target' \
-             --exclude='vendor' \
+             --exclude='/target' \
              --exclude='*.rpm' \
              --exclude='*.tar.gz' \
              --exclude='dcli' \

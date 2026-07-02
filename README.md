@@ -30,6 +30,7 @@ If dcli saves you time or makes your Arch life easier, consider supporting devel
 
 - [Installation](#installation)
   - [Arch Linux (AUR)](#arch-linux-aur)
+  - [Fedora (COPR)](#fedora-copr)
   - [Debian/Ubuntu (Manual Install)](#debianubuntu-manual-install)
 - [Quick Start](#quick-start)
 - [Core Commands](#core-commands)
@@ -104,6 +105,31 @@ The installer will:
 - `fzf` - For interactive TUI features
 - `paru` or `yay` - AUR package support
 - `timeshift` or `snapper` - System backups
+
+### Fedora (COPR)
+
+**Recommended for Fedora and RHEL-based distributions:**
+
+```bash
+# Enable the COPR repository
+sudo dnf copr enable theblackdon/dcli
+
+# Install dcli
+sudo dnf install dcli
+```
+
+The COPR package provides:
+- Pre-built binary installed to `/usr/bin/dcli`
+- Zsh completion at `/usr/share/zsh/site-functions/_dcli`
+- Automatic updates via `dnf update`
+
+**Prerequisites:**
+- Fedora 40+ or RHEL/CentOS 9+
+
+**Optional:**
+- `fzf` - For interactive TUI features
+
+> 💡 **Tip:** COPR is the easiest way to install and keep dcli up to date on Fedora. The package is built against the latest Fedora releases.
 
 ### Debian/Ubuntu (Manual Install)
 

@@ -1,7 +1,7 @@
 %global crate dcli
 
 Name:           dcli
-Version:        0.2.0
+Version:        0.2.2
 Release:        1%{?dist}
 Summary:        A declarative package management CLI tool for Linux
 
@@ -24,9 +24,15 @@ and sync your system to match that configuration.
 %prep
 %autosetup
 
-# Set up linker flags
+# Set up cargo config for vendored dependencies and linker flags
 mkdir -p .cargo
 cat > .cargo/config.toml << 'EOF'
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+
 [target.x86_64-unknown-linux-gnu]
 rustflags = ["-C", "link-arg=-fuse-ld=bfd"]
 EOF
@@ -48,5 +54,9 @@ install -Dpm 0644 _dcli %{buildroot}%{_datadir}/zsh/site-functions/_dcli
 %{_datadir}/zsh/site-functions/_dcli
 
 %changelog
+* Wed Jul 01 2026 Don <theblackdonatello@gmail.com> - 0.2.2-1
+- Update to 0.2.2
+* Wed Jul 01 2026 Don <theblackdonatello@gmail.com> - 0.2.1-1
+- Update to 0.2.1
 * Tue Jul 01 2025 Don <theblackdonatello@gmail.com> - 0.2.0-1
 - Initial COPR package
