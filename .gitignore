@@ -26,3 +26,6 @@ DOTFILES-TESTING.md
 # Examples
 examples/
 AUR-UPDATE-GUIDE.md
+vendor/
+*.src.rpm
+*.tar.gz

@@ -62,6 +62,7 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
     let config_path = resolve_config_path(paths)?;
     let config_type = match config_path.extension().and_then(|e| e.to_str()) {
         Some("lua") => "lua",
+        Some("nix") => "nix",
         _ => "yaml",
     };
 
