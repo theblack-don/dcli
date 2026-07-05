@@ -135,11 +135,11 @@ pub fn generate_config_nix(hostname: &str, package_manager: &str) -> String {
     # "org.mozilla.firefox"
   ];
 
-  # nix packages (installed via home-manager)
-  nix_packages = with pkgs; [
-    # ripgrep
-    # fd
-    # bat
+  # nix packages (installed via nix profile — standalone, no home-manager)
+  nix_packages = [
+    # "ripgrep"
+    # "fd"
+    # "bat"
   ];
 
   enabled_modules = [
@@ -193,8 +193,10 @@ pub fn generate_module_nix(name: &str) -> String {
     # "com.example.App"
   ];
 
-  nix_packages = with pkgs; [
-    # Add nix packages here
+  nix_packages = [
+    # "ripgrep"
+    # "fd"
+    # "bat"
   ];
 
   # Conditional packages based on system facts

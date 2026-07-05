@@ -4,9 +4,9 @@ use serde_json::json;
 
 use crate::config::{load_config, ConfigPaths};
 
-/// Install nix and home-manager
+/// Install nix (and optionally home-manager)
 pub fn install(paths: &ConfigPaths) -> Result<()> {
-    println!("{}", "=== Installing Nix & Home Manager ===".blue().bold());
+    println!("{}", "=== Installing Nix ===".blue().bold());
     println!();
 
     let config = load_config(paths)?;
@@ -19,23 +19,36 @@ pub fn install(paths: &ConfigPaths) -> Result<()> {
         println!("{} Nix installed successfully", "✓".green());
     }
 
-    if crate::nix::is_home_manager_installed() {
-        println!("{} Home Manager is already installed", "✓".green());
+    // Only install home-manager if explicitly enabled in config
+    if config.nix.home_manager_enabled {
+        if crate::nix::is_home_manager_installed() {
+            println!("{} Home Manager is already installed", "✓".green());
+        } else {
+            crate::nix::setup_channels(
+                &config.nix.nixpkgs_channel,
+                &config.nix.home_manager_channel,
+            )?;
+            crate::nix::install_home_manager()?;
+            println!("{} Home Manager installed successfully", "✓".green());
+        }
     } else {
-        crate::nix::setup_channels(
-            &config.nix.nixpkgs_channel,
-            &config.nix.home_manager_channel,
-        )?;
-        crate::nix::install_home_manager()?;
-        println!("{} Home Manager installed successfully", "✓".green());
+        println!("{} Home Manager not enabled in config, skipping installation", "→".blue());
+        println!("  Set nix.home_manager_enabled = true to enable it.");
     }
 
     println!();
-    println!("{}", "✓ Nix & Home Manager setup complete!".green());
+    println!("{}", "✓ Nix setup complete!".green());
     println!();
-    println!("Next steps:");
-    println!("  1. Run {} to set up dcli home-manager config", "dcli init --nix-init".cyan());
-    println!("  2. Or manually create {}", "~/.config/dcli/home-manager/home.nix".cyan());
+
+    if config.nix.home_manager_enabled {
+        println!("Next steps:");
+        println!("  1. Run {} to set up dcli home-manager config", "dcli init --nix-init".cyan());
+        println!("  2. Or manually create {}", "~/.config/dcli/home-manager/home.nix".cyan());
+    } else if config.nix.nix_profile_enabled {
+        println!("Next steps:");
+        println!("  1. Add nix_packages to your host or module config (e.g., nix_packages = [\"ripgrep\"])");
+        println!("  2. Run {} to install packages via nix profile", "dcli sync".cyan());
+    }
 
     Ok(())
 }

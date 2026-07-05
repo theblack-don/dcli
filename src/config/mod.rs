@@ -145,6 +145,10 @@ pub struct NixConfig {
     #[serde(default)]
     pub home_manager_enabled: bool,
 
+    /// Use nix profile install for packages (standalone, no home-manager)
+    #[serde(default)]
+    pub nix_profile_enabled: bool,
+
     /// Use flakes instead of channels
     #[serde(default)]
     pub flake_enabled: bool,
@@ -163,6 +167,7 @@ impl Default for NixConfig {
         Self {
             enabled: false,
             home_manager_enabled: false,
+            nix_profile_enabled: false,
             flake_enabled: false,
             nixpkgs_channel: default_nixpkgs_channel(),
             home_manager_channel: default_hm_channel(),

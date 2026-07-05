@@ -117,10 +117,63 @@ pub fn run(paths: &ConfigPaths, no_backup: bool, no_hooks: bool, devel: bool) ->
         }
     }
 
+    // Update Nix Profile if enabled (standalone, no home-manager)
+    if config.nix.enabled && config.nix.nix_profile_enabled && !config.nix.home_manager_enabled {
+        if nix::is_nix_installed() {
+            println!();
+            println!("{}", "=== Nix Profile Update ===".blue().bold());
+
+            // If flakes are enabled, update flake inputs first
+            if config.nix.flake_enabled {
+                println!("{}", "  Updating nixpkgs flake input...".blue());
+                let flake_status = std::process::Command::new("nix")
+                    .args(["flake", "update", "nixpkgs"])
+                    .stdin(std::process::Stdio::inherit())
+                    .stdout(std::process::Stdio::inherit())
+                    .stderr(std::process::Stdio::inherit())
+                    .status()
+                    .context("Failed to update nixpkgs flake input")?;
+
+                if !flake_status.success() {
+                    println!("{}", "⚠ Failed to update nixpkgs flake input, continuing with upgrade...".yellow());
+                }
+                println!();
+            }
+
+            match nix::nix_profile_upgrade(false) {
+                Ok(true) => {
+                    println!();
+                    println!("{}", "✓ Nix Profile update complete!".green());
+                }
+                Ok(false) => {
+                    println!();
+                    println!(
+                        "{}",
+                        "⚠ Nix Profile update completed with errors".yellow()
+                    );
+                }
+                Err(e) => {
+                    println!();
+                    println!(
+                        "{}",
+                        format!("⚠ Nix Profile update failed: {}", e).yellow()
+                    );
+                }
+            }
+        } else {
+            println!();
+            println!(
+                "{}",
+                "⚠ Nix is enabled in config but not installed. Install Nix to use nix profile."
+                    .yellow()
+            );
+        }
+    }
     // Run post-update hook
     if !no_hooks {
         run_post_update_hook(paths, &config)?;
     }
+
 
     Ok(())
 }

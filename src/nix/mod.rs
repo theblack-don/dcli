@@ -660,6 +660,197 @@ pub fn nix_search(query: &str) -> Result<()> {
     Ok(())
 }
 
+/// Get the list of packages installed via nix profile
+pub fn get_nix_profile_packages() -> Result<Vec<String>> {
+    // Try JSON output first (nix 2.18+, format varies by version)
+    let json_output = Command::new("nix")
+        .args(["profile", "list", "--json"])
+        .output();
+
+    if let Ok(output) = json_output {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+
+            // Try parsing as a map first (nix 2.24+): {"elements": {"pkgname": {...}}, "version": 3}
+            if let Ok(map) = serde_json::from_str::<serde_json::Value>(&stdout) {
+                if let Some(elements) = map.get("elements").and_then(|e| e.as_object()) {
+                    // New format: elements object keys are the package names directly!
+                    let packages: Vec<String> = elements.keys().cloned().collect();
+                    return Ok(packages);
+                }
+            }
+
+            // Fall back to old array format (nix 2.18 - 2.23): [...]
+            if let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(&stdout) {
+                let mut packages = Vec::new();
+                for entry in entries {
+                    let name = entry
+                        // 1. Try "attrPath" first (e.g., "legacyPackages.x86_64-linux.fastfetch")
+                        .get("attrPath").and_then(|a| a.as_str())
+                            .and_then(|p| p.rsplit('.').next())
+                            .map(|s| s.to_string())
+                        // 2. Fall back to "url" (e.g., "flake:nixpkgs#fastfetch")
+                        .or_else(|| entry.get("url").and_then(|u| u.as_str())
+                            .and_then(|u| u.rsplit('#').next())
+                            .map(|s| s.to_string()))
+                        // 3. Fall back to "name" field, stripping any version suffix
+                        //    (e.g., "fastfetch-2.2.0" -> "fastfetch")
+                        .or_else(|| entry.get("name").and_then(|n| n.as_str())
+                            .map(|n| strip_nix_package_version(n)))
+                        // 4. Fall back to extracting store path basename
+                        .or_else(|| entry.get("storePaths")
+                            .and_then(|s| s.as_array())
+                            .and_then(|arr| arr.first())
+                            .and_then(|v| v.as_str())
+                            .and_then(|p| p.rsplit('/').next())
+                            .map(|s| s.to_string()));
+
+                    if let Some(name) = name {
+                        packages.push(name);
+                    }
+                }
+                return Ok(packages);
+            }
+        }
+    }
+
+    // Fallback: parse non-JSON output from older nix versions
+    let output = Command::new("nix")
+        .args(["profile", "list"])
+        .output()
+        .context("Failed to run nix profile list")?;
+
+    if !output.status.success() {
+        return Ok(Vec::new()); // nix profile not initialized or no packages
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut packages = Vec::new();
+
+    for line in stdout.lines() {
+        // Text format: "Name:               package-name"
+        // Note: nix only outputs ANSI codes on TTY; piped output has plain text
+        if line.starts_with("Name:") {
+            let name = line.split(':').nth(1).unwrap_or("").trim();
+            let cleaned = strip_nix_package_version(name);
+            if !cleaned.is_empty() {
+                packages.push(cleaned);
+            }
+        }
+    }
+
+    Ok(packages)
+}
+
+/// Strip version suffix from a nix package name
+/// e.g., "fastfetch-2.2.0" -> "fastfetch",  "hello-2.12.1" -> "hello"
+fn strip_nix_package_version(name: &str) -> String {
+    let name = name.trim();
+    if let Some(hyphen_pos) = name.rfind('-') {
+        let suffix = &name[hyphen_pos + 1..];
+        if suffix.starts_with(|c: char| c.is_ascii_digit()) {
+            return name[..hyphen_pos].to_string();
+        }
+    }
+    name.to_string()
+}
+
+#[allow(dead_code)]
+/// Check if a nix package (attr) is already installed via nix profile
+pub fn is_nix_profile_package_installed(pkg_attr: &str) -> bool {
+    match get_nix_profile_packages() {
+        Ok(packages) => packages.iter().any(|p| p == pkg_attr),
+        Err(_) => false,
+    }
+}
+
+/// Install nix packages via nix profile (standalone, no home-manager)
+pub fn nix_profile_install_packages(packages: &[&str], json: bool) -> Result<Vec<String>> {
+    let mut installed = Vec::new();
+    let mut failed = Vec::new();
+
+    for pkg in packages {
+        if !json {
+            println!("  {} Installing nix package: {}", "→".blue(), pkg);
+        }
+
+        let status = Command::new("nix")
+            .arg("profile")
+            .arg("add")
+            .arg(format!("nixpkgs#{}", pkg))
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit())
+            .status()
+            .context(format!("Failed to run nix profile add for {}", pkg))?;
+
+        if status.success() {
+            installed.push(pkg.to_string());
+            if !json {
+                println!("  {} Installed {}", "✓".green(), pkg);
+            }
+        } else {
+            failed.push(pkg.to_string());
+            if !json {
+                println!("  {} Failed to install {}", "!".yellow(), pkg);
+            }
+        }
+    }
+
+    if !failed.is_empty() {
+        eprintln!("⚠ Some nix packages failed to install: {}", failed.join(", "));
+    }
+
+    Ok(installed)
+}
+
+/// Remove nix packages from nix profile
+pub fn nix_profile_remove_packages(packages: &[&str], json: bool) -> Result<()> {
+    for pkg in packages {
+        if !json {
+            println!("  {} Removing nix package: {}", "→".blue(), pkg);
+        }
+
+        let status = Command::new("nix")
+            .args(["profile", "remove", pkg])
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit())
+            .status()
+            .context(format!("Failed to run nix profile remove for {}", pkg))?;
+
+        if status.success() {
+            if !json {
+                println!("  {} Removed {}", "✓".green(), pkg);
+            }
+        } else {
+            if !json {
+                println!("  {} Failed to remove {}", "!".yellow(), pkg);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Upgrade all nix profile packages
+pub fn nix_profile_upgrade(json: bool) -> Result<bool> {
+    if !json {
+        println!("  {} Upgrading nix profile packages...", "→".blue());
+    }
+
+    // Use --all to upgrade all packages in the profile (not just the default set)
+    let status = Command::new("nix")
+        .args(["profile", "upgrade", "--all"])
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .status()
+        .context("Failed to run nix profile upgrade")?;
+
+    Ok(status.success())
+}
+
 /// Show nix/home-manager status
 pub fn nix_status(paths: &ConfigPaths, config: &Config) -> Result<NixStatus> {
     let nix_installed = is_nix_installed();

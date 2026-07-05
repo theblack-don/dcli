@@ -958,6 +958,11 @@ pub fn run(
                 sync_home_manager(paths, &config, json)?;
             }
 
+            // Sync Nix Profile (standalone, no home-manager)
+            if !dry_run && config.nix.nix_profile_enabled && !config.nix.home_manager_enabled {
+                sync_nix_profile(paths, &config, dry_run, json)?;
+            }
+
             // Prune packages from disabled modules if auto_prune is enabled
             if should_prune {
                 let pkg_manager = PackageManager::new(paths.clone());
@@ -1062,6 +1067,28 @@ pub fn run(
 
                     if pacman_to_remove.is_empty() && flatpak_to_remove.is_empty() {
                         println!("  {} No packages to prune", "✓".green());
+                    }
+
+                    // Also handle nix package pruning (standalone mode)
+                    if config.nix.nix_profile_enabled && !config.nix.home_manager_enabled {
+                        let nix_installed = crate::nix::get_nix_profile_packages().unwrap_or_default();
+                        let nix_installed_set: HashSet<String> = nix_installed.into_iter().collect();
+                        let mut nix_to_remove: Vec<String> = Vec::new();
+                        for pkg_name in &nix_installed_set {
+                            if !declared_names.contains(pkg_name) {
+                                nix_to_remove.push(pkg_name.clone());
+                            }
+                        }
+                        if !nix_to_remove.is_empty() {
+                            println!(
+                                "  {} Removing {} nix package(s) no longer in config: {}",
+                                "→".blue(),
+                                nix_to_remove.len(),
+                                nix_to_remove.join(", ")
+                            );
+                            let pkg_refs: Vec<&str> = nix_to_remove.iter().map(|s| s.as_str()).collect();
+                            crate::nix::nix_profile_remove_packages(&pkg_refs, json)?;
+                        }
                     }
                 }
             }
@@ -2214,18 +2241,28 @@ fn update_state_file(paths: &ConfigPaths, declared: &[Package]) -> Result<()> {
     writeln!(file)?;
     writeln!(file, "packages:")?;
 
+    // Load config + backend once instead of once per package (avoids hanging on repeated loads)
+    let backend = load_config(paths).ok().and_then(|cfg| {
+        crate::backend::create_backend(&cfg).ok()
+    });
+
     for pkg in declared {
         writeln!(file, "  - name: {}", pkg.name)?;
 
         // Get current version (don't fail if we can't get it)
-        let version = if pkg.package_type == PackageType::Flatpak {
+        // Skip version query for nix packages — they're managed via nix profile, not the native PM
+        let version: Option<String> = if pkg.package_type == PackageType::Flatpak {
             get_flatpak_version(&pkg.name).unwrap_or(None)
+        } else if pkg.package_type == PackageType::Nix {
+            None
+        } else if let Some(ref backend) = backend {
+            backend.get_package_version(&pkg.name).unwrap_or(None)
         } else {
-            get_package_version(&pkg.name, paths).unwrap_or(None)
+            None
         };
 
         if let Some(ver) = version {
-            writeln!(file, "    version: \"{}\"", ver)?;
+            writeln!(file, "    version: {}", ver)?;
         }
 
         let type_str = match pkg.package_type {
@@ -2240,11 +2277,7 @@ fn update_state_file(paths: &ConfigPaths, declared: &[Package]) -> Result<()> {
     Ok(())
 }
 
-fn get_package_version(package: &str, paths: &ConfigPaths) -> Result<Option<String>> {
-    let config = load_config(paths)?;
-    let backend = crate::backend::create_backend(&config)?;
-    backend.get_package_version(package)
-}
+
 
 fn get_flatpak_version(package: &str) -> Result<Option<String>> {
     let output = std::process::Command::new("flatpak")
@@ -2744,3 +2777,62 @@ fn sync_home_manager(paths: &ConfigPaths, config: &Config, json: bool) -> Result
 
     Ok(())
 }
+
+/// Sync Nix packages via nix profile (standalone, no home-manager)
+fn sync_nix_profile(paths: &ConfigPaths, config: &Config, dry_run: bool, json: bool) -> Result<()> {
+    if !crate::nix::is_nix_installed() {
+        if !json {
+            println!();
+            println!("{}", "⚠ Nix is not installed. Skipping nix profile sync.".yellow());
+        }
+        return Ok(());
+    }
+
+    // Collect nix packages from all modules
+    let nix_packages = crate::nix::collect_nix_packages(config, paths)?;
+
+    if nix_packages.is_empty() {
+        if !json {
+            println!();
+            println!("{}", "=== Nix Profile (no nix packages) ===".blue().bold());
+        }
+        return Ok(());
+    }
+
+    if !json {
+        println!();
+        println!("{}", "=== Nix Profile Sync ===".blue().bold());
+        println!("  {} {} nix package(s) to manage:", "→".blue(), nix_packages.len());
+        for pkg in &nix_packages {
+            println!("    {}", pkg);
+        }
+    }
+
+    // Get currently installed nix profile packages
+    let installed = crate::nix::get_nix_profile_packages().unwrap_or_default();
+    let installed_set: std::collections::HashSet<String> = installed.into_iter().collect();
+
+    // Determine which to install
+    let to_install: Vec<&str> = nix_packages
+        .iter()
+        .filter(|pkg| !installed_set.contains(*pkg))
+        .map(|s| s.as_str())
+        .collect();
+
+    if dry_run {
+        if !to_install.is_empty() && !json {
+            println!("  {} Would install {} nix package(s): {}", "→".blue(), to_install.len(), to_install.join(", "));
+        }
+    } else {
+        if !to_install.is_empty() {
+            crate::nix::nix_profile_install_packages(&to_install, json)?;
+        }
+    }
+
+    if to_install.is_empty() && !json {
+        println!("  {} All nix packages already in sync", "✓".green());
+    }
+
+    Ok(())
+}
+

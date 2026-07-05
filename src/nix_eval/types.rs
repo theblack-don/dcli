@@ -294,6 +294,8 @@ pub struct NixNixConfigRaw {
     #[serde(default)]
     pub home_manager_enabled: bool,
     #[serde(default)]
+    pub nix_profile_enabled: bool,
+    #[serde(default)]
     pub flake_enabled: bool,
     #[serde(default)]
     pub nixpkgs_channel: Option<String>,
@@ -450,6 +452,32 @@ fn parse_run_hooks_as_user(value: &Option<serde_json::Value>) -> RunHooksAsUser 
     }
 }
 
+/// Extract the package name from a Nix store path like
+/// `/nix/store/<hash>-<name>-<version>` -> `<name>`
+/// If the input doesn't look like a store path, return it unchanged.
+fn extract_name_from_store_path(path: &str) -> String {
+    // Check if it looks like a nix store path
+    if path.starts_with("/nix/store/") {
+        // Get the basename: <hash>-<name>-<version> or <hash>-<name>
+        if let Some(basename) = path.rsplit('/').next() {
+            // Strip the 32-char base32 hash + '-'
+            if basename.len() > 33 {
+                let rest = &basename[33..]; // skip "<hash>-"
+                // Try to strip a version suffix (last `-<digit>...` segment)
+                if let Some(dash_pos) = rest.rfind('-') {
+                    let after_dash = &rest[dash_pos + 1..];
+                    // If the part after the last '-' starts with a digit, treat it as version
+                    if after_dash.starts_with(|c: char| c.is_ascii_digit()) {
+                        return rest[..dash_pos].to_string();
+                    }
+                }
+                return rest.to_string();
+            }
+        }
+    }
+    path.to_string()
+}
+
 impl NixConfigRaw {
     #[allow(deprecated)]
     pub fn to_config(self) -> Config {
@@ -467,8 +495,10 @@ impl NixConfigRaw {
         }
 
         for np in &self.nix_packages {
+            // Extract the attribute name from store paths if needed
+            let name = extract_name_from_store_path(np);
             packages.push(PackageEntry::WithType {
-                name: np.clone(),
+                name,
                 r#type: Some(PackageType::Nix),
             });
         }
@@ -591,6 +621,7 @@ impl NixConfigRaw {
             crate::config::NixConfig {
                 enabled: n.enabled,
                 home_manager_enabled: n.home_manager_enabled,
+                nix_profile_enabled: n.nix_profile_enabled,
                 flake_enabled: n.flake_enabled,
                 nixpkgs_channel: n
                     .nixpkgs_channel
