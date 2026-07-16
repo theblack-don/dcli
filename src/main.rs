@@ -41,6 +41,10 @@ enum Commands {
         #[arg(short = 'b', long = "bd")]
         bd: bool,
 
+        /// Initialize with YAML configuration files (default)
+        #[arg(long = "yaml")]
+        yaml: bool,
+
         /// Advanced setup with Lua configuration files
         #[arg(short = 'a', long = "adv", visible_alias = "lua")]
         adv: bool,
@@ -49,9 +53,13 @@ enum Commands {
         #[arg(long = "nix")]
         nix: bool,
 
+        /// Initialize with Nix configuration files and Home Manager support
+        #[arg(long = "nix-hm")]
+        nix_hm: bool,
+
         /// Install Nix and set up Home Manager integration
-        #[arg(long = "nix-init")]
-        nix_init: bool,
+        #[arg(long = "nix-hm-init")]
+        nix_hm_init: bool,
     },
 
     /// Install a package and add to dcli management
@@ -486,8 +494,8 @@ fn main() -> Result<()> {
     let paths = ConfigPaths::new()?;
 
     match cli.command {
-        Commands::Init { bd, adv, nix, nix_init } => {
-            commands::init::run(&paths, bd, adv, nix, nix_init)?;
+        Commands::Init { bd, yaml, adv, nix, nix_hm, nix_hm_init } => {
+            commands::init::run(&paths, bd, yaml, adv, nix, nix_hm, nix_hm_init)?;
         }
         Commands::Install { package } => {
             commands::simple::install(&package, &paths)?;

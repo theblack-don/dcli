@@ -504,11 +504,10 @@ return {
 - 📖 [Nix Module Guide](docs/NIX-MODULES.md) - Nix-based module creation
 - 📖 [Complete Lua API Reference](docs/DCLI-LUA-API.md) - All available functions
 
-**Current limitations (Lua/Nix configs):**
-- `dcli module enable/disable` (including interactive) cannot edit `.lua` or `.nix` host/config files; update `enabled_modules` manually or use YAML if you want automatic edits.
-- `dcli service enable/disable` cannot write to `.lua` or `.nix` configs; update `enabled_service_profiles` manually or switch to YAML.
+ **Current limitations (Lua/Nix configs):**
+- `dcli module enable/disable` now supports `.lua` and `.nix` host/config files — `enabled_modules` is updated automatically via targeted string manipulation.
+- `dcli service enable/disable` cannot write to `.lua` or `.nix` configs yet; update `enabled_service_profiles` manually or switch to YAML.
 - `dcli edit` does not list `.lua` or `.nix` configs; open and edit your advanced config files directly.
-- Coming soon: safe write support for Lua/Nix configs so these commands can update them automatically.
 
 **YAML, Lua, and Nix work together:**
 - Modules can be YAML, Lua, or Nix (mix and match)
