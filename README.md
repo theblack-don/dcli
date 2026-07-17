@@ -501,7 +501,6 @@ return {
 **Learn More:**
 - 📖 [Lua Host Configuration Guide](docs/LUA-HOSTS.md) - Full host.lua examples
 - 📖 [Lua Module Guide](docs/LUA-MODULES.md) - Dynamic module creation
-- 📖 [Nix Module Guide](docs/NIX-MODULES.md) - Nix-based module creation
 - 📖 [Complete Lua API Reference](docs/DCLI-LUA-API.md) - All available functions
 
  **Current limitations (Lua/Nix configs):**
