@@ -1221,9 +1221,11 @@ packages:
     .to_string()
 }
 
-/// Generate Nix module template
+/// Generate Lua module template
 fn generate_nix_template() -> String {
-    r#"{
+    r#"{ system, pkgs }:
+
+{
   description = "Brief description of what this module provides";
 
   packages = [
@@ -1236,10 +1238,10 @@ fn generate_nix_template() -> String {
   #   "com.spotify.Client"
   # ];
 
-  # Optional: Nix packages (requires nix profile)
-  # nix_packages = [
-  #   "ripgrep"
-  #   "fd"
+  # Optional: Nix packages (requires home-manager)
+  # nix_packages = with pkgs; [
+  #   ripgrep
+  #   fd
   # ];
 
   # Optional: System services to enable/disable

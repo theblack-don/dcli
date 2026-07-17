@@ -115,16 +115,11 @@ pub fn detect_pointer_nix_config_file(path: &Path) -> Result<Option<String>> {
     detect_pointer_nix_config(path, &facts)
 }
 
-/// Evaluate a Nix file and return the raw JSON value.
-/// Collects system facts internally — useful when you only need the raw JSON.
-pub fn eval_file_to_json(path: &Path) -> Result<serde_json::Value> {
-    let facts = SystemFacts::collect();
-    evaluate_nix_file_to_json(path, &facts)
-}
 pub fn generate_config_nix(hostname: &str, package_manager: &str) -> String {
     format!(
-        r#"{{
+        r#"{{ system, pkgs }}:
 
+{{
   host = "{hostname}";
 
   # packages managed by native package manager ({package_manager})
@@ -153,11 +148,7 @@ pub fn generate_config_nix(hostname: &str, package_manager: &str) -> String {
   ];
 
   # Conditional packages based on system facts
-  # Use function form if you need nixpkgs/system facts:
-  # {{ system, pkgs }}:
-  # {{
-  #   packages = if system.hardware.has_nvidia then [ "nvidia-driver" ] else [];
-  # }}
+  # packages = if system.hardware.has_nvidia then [ "nvidia-driver" ] else [];
 
   # Backup configuration
   config_backups = {{
@@ -189,7 +180,9 @@ pub fn generate_config_nix(hostname: &str, package_manager: &str) -> String {
 
 pub fn generate_module_nix(name: &str) -> String {
     format!(
-        r#"{{
+        r#"{{ system, pkgs }}:
+
+{{
   description = "{name} module";
 
   packages = [
@@ -207,11 +200,7 @@ pub fn generate_module_nix(name: &str) -> String {
   ];
 
   # Conditional packages based on system facts
-  # Use function form if you need nixpkgs:
-  # {{ system, pkgs }}:
-  # {{
-  #   packages = if system.hardware.is_laptop then [ "tlp" ] else [];
-  # }}
+  # packages = if system.hardware.is_laptop then [ "tlp" ] else [];
 
   conflicts = [];
 
@@ -227,7 +216,9 @@ pub fn generate_module_nix(name: &str) -> String {
 
 pub fn generate_pointer_config_nix(hostname: &str) -> String {
     format!(
-        r#"{{
+        r#"{{ system, pkgs }}:
+
+{{
   host = "{hostname}";
 }}"#,
         hostname = hostname,

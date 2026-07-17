@@ -1948,8 +1948,8 @@ fn run_nix_config_init(paths: &ConfigPaths) -> Result<()> {
     println!("  scripts/             → Post-install hook scripts");
     println!();
     println!("{}", "Nix config advantages:".bold());
-    println!("  • Plain Nix attrsets — no nixpkgs or home-manager required");
-    println!("  • Conditional packages via function form: {{ system, pkgs }}:");
+    println!("  • Conditional packages based on system facts");
+    println!("  • Access to Nixpkgs via 'with pkgs;'");
     println!("  • Separate: packages, flatpak_packages, nix_packages");
     println!();
     println!("Next steps:");

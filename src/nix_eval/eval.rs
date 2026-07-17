@@ -36,15 +36,8 @@ pub fn evaluate_nix_file_to_json(
     let facts_path_str = facts_path.to_string_lossy().to_string();
     let file_path = path.to_string_lossy().to_string();
 
-    // Support both:
-    //   - Plain attrset:  { host = "..."; packages = [...]; }
-    //   - Function form:  { system, pkgs }: { host = "..."; ... }
-    //
-    // We detect which one the user wrote using builtins.isFunction.
-    // If it's a function, we call it with { system, pkgs } (current behavior).
-    // If it's a plain attrset, we use it directly (no nixpkgs dependency).
     let expr = format!(
-        "let system = builtins.fromJSON (builtins.readFile {}); pkgs = import <nixpkgs> {{}}; result = import {}; in if builtins.isFunction result then result {{ inherit system pkgs; }} else result",
+        "let system = builtins.fromJSON (builtins.readFile {}); pkgs = import <nixpkgs> {{}}; in import {} {{ inherit system pkgs; }}",
         shell_quote(&facts_path_str),
         shell_quote(&file_path),
     );
@@ -330,11 +323,7 @@ pub fn detect_pointer_nix_config(
     match evaluate_nix_file_to_json(path, system_facts) {
         Ok(value) => {
             if let Some(obj) = value.as_object() {
-                let has_host = obj.contains_key("host");
-                let has_pkg_mgr = obj.contains_key("package_manager");
-                let is_pointer = has_host
-                    && (obj.len() == 1 || (obj.len() == 2 && has_pkg_mgr));
-                if is_pointer {
+                if obj.len() == 1 && obj.contains_key("host") {
                     return Ok(obj
                         .get("host")
                         .and_then(|v| v.as_str())

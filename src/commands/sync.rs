@@ -13,7 +13,6 @@ use crate::defaults::{
     create_updated_state as create_updated_defaults_state, load_defaults_state,
     save_defaults_state, DefaultsManager,
 };
-use crate::module::ModuleManager;
 use crate::package::{Package, PackageManager};
 use crate::service_profile::ServiceProfileManager;
 use crate::services::{
@@ -972,27 +971,27 @@ pub fn run(
                 println!();
                 println!("{}", "Checking for packages to prune...".bold());
 
-                let declared_names: HashSet<String> =
-                    declared.iter().map(|p| p.name.clone()).collect();
-
-                // Get currently installed packages
-                let installed_pacman = pkg_manager.get_installed_native_packages(&config)?;
-                let installed_pacman_map: HashMap<String, String> =
-                    installed_pacman.into_iter().collect();
-
-                let flatpak_scope_str = match config.flatpak_scope {
-                    FlatpakScope::User => "--user",
-                    FlatpakScope::System => "--system",
-                };
-                let installed_flatpaks =
-                    pkg_manager.get_installed_flatpaks(flatpak_scope_str)?;
-                let installed_flatpak_set: HashSet<String> =
-                    installed_flatpaks.into_iter().collect();
-
                 // Load state file to find packages from disabled modules
                 if let Ok(state) = load_state_file(paths) {
+                    let declared_names: HashSet<String> =
+                        declared.iter().map(|p| p.name.clone()).collect();
+
                     let mut pacman_to_remove: Vec<String> = Vec::new();
                     let mut flatpak_to_remove: Vec<String> = Vec::new();
+
+                    // Get currently installed packages
+                    let installed_pacman = pkg_manager.get_installed_native_packages(&config)?;
+                    let installed_pacman_map: HashMap<String, String> =
+                        installed_pacman.into_iter().collect();
+
+                    let flatpak_scope_str = match config.flatpak_scope {
+                        FlatpakScope::User => "--user",
+                        FlatpakScope::System => "--system",
+                    };
+                    let installed_flatpaks =
+                        pkg_manager.get_installed_flatpaks(flatpak_scope_str)?;
+                    let installed_flatpak_set: HashSet<String> =
+                        installed_flatpaks.into_iter().collect();
 
                     for state_pkg in state.packages {
                         if !declared_names.contains(&state_pkg.name) {
@@ -1092,46 +1091,11 @@ pub fn run(
                         }
                     }
                 }
-
-                // Also remove packages from disabled modules
-                let (disabled_native, disabled_flatpak) =
-                    get_disabled_module_packages(paths, &config);
-                for pkg in disabled_native {
-                    if !declared_names.contains(&pkg)
-                        && installed_pacman_map.contains_key(&pkg)
-                    {
-                        let backend = crate::backend::create_backend(&config)?;
-                        println!(
-                            "  {} Removing {} from disabled module",
-                            "→".blue(),
-                            pkg
-                        );
-                        backend.remove_packages_batch(&[pkg.as_str()])?;
-                    }
-                }
-                for pkg in disabled_flatpak {
-                    if !declared_names.contains(&pkg)
-                        && installed_flatpak_set.contains(&pkg)
-                    {
-                        println!(
-                            "  {} Removing {} from disabled module",
-                            "→".blue(),
-                            pkg
-                        );
-                        let scope_flag = match config.flatpak_scope {
-                            FlatpakScope::User => "--user",
-                            FlatpakScope::System => "--system",
-                        };
-                        let _ = std::process::Command::new("flatpak")
-                            .args(&["uninstall", "-y", scope_flag, &pkg])
-                            .status();
-                    }
-                }
             }
 
             // Update state file with all packages
-            let pkg_manager2 = PackageManager::new(paths.clone());
-            let declared2 = pkg_manager2.get_declared_packages(&config)?;
+            let pkg_manager = PackageManager::new(paths.clone());
+            let declared = pkg_manager.get_declared_packages(&config)?;
 
             let state_spinner = if !json {
                 let spinner = crate::progress::create_spinner("Updating package state...");
@@ -1141,7 +1105,7 @@ pub fn run(
                 None
             };
 
-            if let Err(e) = update_state_file(paths, &declared2) {
+            if let Err(e) = update_state_file(paths, &declared) {
                 if let Some(spinner) = state_spinner {
                     spinner.finish_and_clear();
                 }
@@ -1235,11 +1199,11 @@ pub fn run(
     let mut to_remove: Vec<String> = Vec::new();
     let mut flatpak_to_remove: Vec<String> = Vec::new();
 
-    let declared_names: HashSet<String> = declared.iter().map(|p| p.name.clone()).collect();
-
     if should_prune {
         // Load state file to find packages we manage
         if let Ok(state) = load_state_file(paths) {
+            let declared_names: HashSet<String> = declared.iter().map(|p| p.name.clone()).collect();
+
             for state_pkg in state.packages {
                 if !declared_names.contains(&state_pkg.name) {
                     match state_pkg.pkg_type.as_deref() {
@@ -1257,19 +1221,6 @@ pub fn run(
                     }
                 }
             }
-        }
-    }
-
-    // Always remove packages from disabled modules
-    let (disabled_native, disabled_flatpak) = get_disabled_module_packages(paths, &config);
-    for pkg in disabled_native {
-        if installed_pacman_map.contains_key(&pkg) && !declared_names.contains(&pkg) {
-            to_remove.push(pkg);
-        }
-    }
-    for pkg in disabled_flatpak {
-        if installed_flatpak_set.contains(&pkg) && !declared_names.contains(&pkg) {
-            flatpak_to_remove.push(pkg);
         }
     }
 
@@ -2883,75 +2834,5 @@ fn sync_nix_profile(paths: &ConfigPaths, config: &Config, dry_run: bool, json: b
     }
 
     Ok(())
-}
-
-/// Collect packages from disabled modules — modules that exist in the
-/// modules directory but are NOT listed in `config.enabled_modules`.
-/// Returns (native_packages, flatpak_packages) that should be removed.
-fn get_disabled_module_packages(
-    paths: &ConfigPaths,
-    config: &Config,
-) -> (Vec<String>, Vec<String>) {
-    let manager = ModuleManager::new(paths.clone());
-    let all_modules = match manager.list_modules() {
-        Ok(m) => m,
-        Err(e) => {
-            log::warn!("Failed to list modules: {}", e);
-            return (Vec::new(), Vec::new());
-        }
-    };
-
-    let enabled_set: HashSet<&str> = config.enabled_modules.iter().map(|s| s.as_str()).collect();
-    let modules_dir = paths.modules_dir();
-    let mut native = Vec::new();
-    let mut flatpak = Vec::new();
-
-    for info in &all_modules {
-        if enabled_set.contains(info.name.as_str()) {
-            continue;
-        }
-
-        // Build the module path the same way get_declared_packages does
-        let module_dir = modules_dir.join(&info.name);
-        let module_yaml = modules_dir.join(format!("{}.yaml", info.name));
-        let module_lua = modules_dir.join(format!("{}.lua", info.name));
-        let module_nix = modules_dir.join(format!("{}.nix", info.name));
-
-        let module_path = if module_dir.exists()
-            && (module_dir.join("module.yaml").exists()
-                || module_dir.join("module.lua").exists()
-                || module_dir.join("module.nix").exists())
-        {
-            module_dir
-        } else if module_yaml.exists() {
-            module_yaml
-        } else if module_lua.exists() {
-            module_lua
-        } else if module_nix.exists() {
-            module_nix
-        } else {
-            continue;
-        };
-
-        match crate::config::load_module(&module_path) {
-            Ok(module) => {
-                for entry in module.packages() {
-                    match entry.package_type() {
-                        crate::config::PackageType::Flatpak => {
-                            flatpak.push(entry.name().to_string());
-                        }
-                        _ => {
-                            native.push(entry.name().to_string());
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                log::warn!("Failed to load disabled module '{}': {}", info.name, e);
-            }
-        }
-    }
-
-    (native, flatpak)
 }
 
