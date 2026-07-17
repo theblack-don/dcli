@@ -767,113 +767,35 @@ fn save_config(paths: &ConfigPaths, config: &crate::config::Config) -> Result<()
             }
         }
     } else {
-        // config.yaml doesn't exist - check for config.nix or config.lua pointer
-        let nix_config = paths.config_dir.join("config.nix");
-        let lua_config = paths.config_dir.join("config.lua");
-        if nix_config.exists() || lua_config.exists() {
-            paths.host_packages_file(&config.host)
-        } else {
-            paths.config_file.clone()
-        }
+        // Can't read, default to config.yaml
+        paths.config_file.clone()
     };
 
-    // Handle Nix and Lua config files with targeted string manipulation
+    // Check if target is a Lua or Nix file - we cannot auto-modify these configs
     let ext = save_path.extension().and_then(|e| e.to_str());
-    match ext {
-        Some("nix") => {
-            let content = std::fs::read_to_string(&save_path)
-                .context(format!("Failed to read Nix config: {:?}", save_path))?;
-            let updated = update_nix_enabled_modules(&content, &config.enabled_modules)?;
-            std::fs::write(&save_path, updated)
-                .context(format!("Failed to write Nix config: {:?}", save_path))?;
-        }
-        Some("lua") => {
-            let content = std::fs::read_to_string(&save_path)
-                .context(format!("Failed to read Lua config: {:?}", save_path))?;
-            let updated = update_lua_enabled_modules(&content, &config.enabled_modules)?;
-            std::fs::write(&save_path, updated)
-                .context(format!("Failed to write Lua config: {:?}", save_path))?;
-        }
-        _ => {
-            let yaml = serde_yaml::to_string(config).context("Failed to serialize config")?;
-            std::fs::write(&save_path, yaml)
-                .context(format!("Failed to write config file: {:?}", save_path))?;
-        }
-    }
-    Ok(())
-}
-
-/// Update the `enabled_modules` list in a Nix config file.
-/// Matches the pattern: enabled_modules = [ ... ];
-fn update_nix_enabled_modules(content: &str, modules: &[String]) -> Result<String> {
-    use regex::Regex;
-
-    let re = Regex::new(r"(?s)(enabled_modules\s*=\s*\[).*?(\]\s*;)")
-        .map_err(|e| anyhow::anyhow!("Regex error: {}", e))?;
-
-    if !re.is_match(content) {
-        anyhow::bail!(
-            "Could not find 'enabled_modules = [...]' in Nix config.\n\
-             Please ensure the config file has an `enabled_modules` list."
+    if ext == Some("lua") || ext == Some("nix") {
+        let config_type = if ext == Some("lua") { "Lua" } else { "Nix" };
+        println!(
+            "{}",
+            format!(
+                "⚠️  Warning: Cannot automatically save changes to {} file: {}\n\
+                 {} configs contain code and cannot be auto-modified.\n\
+                 The module has been enabled/disabled in memory only.\n\
+                 Please edit the file manually to persist this change.",
+                config_type,
+                save_path.display(),
+                config_type
+            )
+            .yellow()
         );
+        // Return Ok to allow the operation to continue, even though we can't persist
+        return Ok(());
     }
 
-    let items: Vec<String> = modules.iter().map(|m| format!("    \"{}\"", m)).collect();
-    let body = if items.is_empty() {
-        "\n  ".to_string()
-    } else {
-        format!("\n{}\n  ", items.join("\n"))
-    };
-
-    Ok(re
-        .replace(content, |caps: &regex::Captures| {
-            format!("{}{}{}", &caps[1], body, &caps[2])
-        })
-        .to_string())
-}
-
-/// Update the `enabled_modules` list in a Lua config file.
-/// Matches both patterns:
-///   - local enabled_modules = { ... }
-///   - enabled_modules = { ... }  (inline in return table)
-fn update_lua_enabled_modules(content: &str, modules: &[String]) -> Result<String> {
-    use regex::Regex;
-
-    let items: Vec<String> = modules.iter().map(|m| format!("    \"{}\",", m)).collect();
-    let body = if items.is_empty() {
-        "\n".to_string()
-    } else {
-        format!("\n{}\n", items.join("\n"))
-    };
-
-    // Try local variable pattern: local enabled_modules = { ... }
-    let re_local = Regex::new(r"(?s)(local\s+enabled_modules\s*=\s*\{).*?(\})")
-        .map_err(|e| anyhow::anyhow!("Regex error: {}", e))?;
-
-    if re_local.is_match(content) {
-        return Ok(re_local
-            .replace(content, |caps: &regex::Captures| {
-                format!("{}{}{}", &caps[1], body, &caps[2])
-            })
-            .to_string());
-    }
-
-    // Fallback: inline in return table: enabled_modules = { ... }
-    let re_inline = Regex::new(r"(?s)(enabled_modules\s*=\s*\{).*?(\})")
-        .map_err(|e| anyhow::anyhow!("Regex error: {}", e))?;
-
-    if re_inline.is_match(content) {
-        return Ok(re_inline
-            .replace(content, |caps: &regex::Captures| {
-                format!("{}{}{}", &caps[1], body, &caps[2])
-            })
-            .to_string());
-    }
-
-    anyhow::bail!(
-        "Could not find 'enabled_modules' in Lua config.\n\
-         Please ensure the config file has an `enabled_modules` list."
-    );
+    let yaml = serde_yaml::to_string(config).context("Failed to serialize config")?;
+    std::fs::write(&save_path, yaml)
+        .context(format!("Failed to write config file: {:?}", save_path))?;
+    Ok(())
 }
 
 pub fn run_hook(paths: &ConfigPaths, module_name: &str) -> Result<()> {

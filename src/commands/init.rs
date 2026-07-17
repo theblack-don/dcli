@@ -17,7 +17,7 @@ const USER_DOCS: &[&str] = &[
 ];
 
 /// Initialize dcli configuration directory structure
-pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, _yaml: bool, lua: bool, nix: bool, nix_hm: bool, nix_hm_init: bool) -> Result<()> {
+pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, lua: bool, nix: bool, nix_init: bool) -> Result<()> {
     if bootstrap_blackdon {
         return bootstrap_blackdon_config(paths);
     }
@@ -30,11 +30,7 @@ pub fn run(paths: &ConfigPaths, bootstrap_blackdon: bool, _yaml: bool, lua: bool
         return run_nix_config_init(paths);
     }
 
-    if nix_hm {
-        return run_nix_config_init(paths);
-    }
-
-    if nix_hm_init {
+    if nix_init {
         return run_nix_init(paths);
     }
 
