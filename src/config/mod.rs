@@ -1761,14 +1761,40 @@ pub fn load_config(paths: &ConfigPaths) -> Result<Config> {
     Ok(config)
 }
 
-/// Read the package_manager field from the pointer config.yaml (if it's a pointer)
+/// Read the package_manager field from the pointer config.yaml or config.nix (if it's a pointer)
 fn read_pointer_package_manager(paths: &ConfigPaths) -> Option<PackageManagerType> {
-    let content = std::fs::read_to_string(&paths.config_file).ok()?;
-    if !is_pointer_config_raw(&content) {
-        return None;
+    // Try config.yaml first
+    if paths.config_file.exists() {
+        let content = std::fs::read_to_string(&paths.config_file).ok()?;
+        if is_pointer_config_raw(&content) {
+            let config: Config = serde_yaml::from_str(&content).ok()?;
+            if config.package_manager.is_some() {
+                return config.package_manager;
+            }
+        }
     }
-    let config: Config = serde_yaml::from_str(&content).ok()?;
-    config.package_manager
+
+    // Try config.nix if nix is installed
+    let nix_config = paths.config_dir.join("config.nix");
+    if nix_config.exists() && crate::nix_eval::is_nix_installed() {
+        if let Ok(Some(_)) = crate::nix_eval::detect_pointer_nix_config_file(&nix_config) {
+            // Evaluate and extract package_manager
+            if let Ok(value) = crate::nix_eval::eval_file_to_json(&nix_config) {
+                if let Some(obj) = value.as_object() {
+                    if let Some(pm) = obj.get("package_manager").and_then(|v| v.as_str()) {
+                        return match pm {
+                            "pacman" => Some(PackageManagerType::Pacman),
+                            "apt" => Some(PackageManagerType::Apt),
+                            "dnf" => Some(PackageManagerType::Dnf),
+                            _ => None,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    None
 }
 
 /// Check if a config file is a "pointer" config by examining raw YAML content
@@ -2804,7 +2830,7 @@ pub fn resolve_aur_helper(config: &Config) -> Result<String> {
 /// Serialize a PackageList to Nix format
 pub fn package_list_to_nix(list: &PackageList) -> String {
     let mut out = String::new();
-    out.push_str("{ system, pkgs }:\n\n{\n");
+    out.push_str("{\n");
 
     if !list.description.is_empty() {
         out.push_str(&format!("  description = \"{}\";\n", list.description));
