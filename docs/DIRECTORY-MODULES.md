@@ -123,7 +123,7 @@ return {
 - Dotfiles sync should be conditional
 - Hook behavior depends on environment
 
-See [LUA-MODULES.md](LUA-MODULES.md) for complete Lua API documentation, or [NIX-MODULES.md](NIX-MODULES.md) for Nix-based modules.
+See [LUA-MODULES.md](LUA-MODULES.md) for complete Lua API documentation.
 
 ### Nix Manifest (module.nix)
 
