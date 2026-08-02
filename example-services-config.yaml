@@ -13,6 +13,40 @@ packages:
   - firefox
   - kitty
 
+# Distro-specific extras (additive, only used on matching distro)
+packages_arch:    # alias: packages_pacman
+  - paru
+  - pacman-contrib
+
+packages_debian:  # alias: packages_apt
+  - build-essential
+  - apt-transport-https
+
+packages_fedora:  # alias: packages_dnf
+  - dnf-plugins-core
+  - rpm-build
+
+# Local .rpm file installs (like deb_packages for .deb files)
+packages_rpm:
+  # - ./my-app-1.0.rpm
+
+# Overlay manager packages (require the manager in enabled_managers)
+packages_flatpak:
+  # - com.spotify.Client
+  # - org.signal.Signal
+
+packages_nix:
+  # - nixpkgs#ripgrep
+  # - nixpkgs#fd
+
+# Which additional package managers are active alongside the native one.
+# If absent/empty -> auto-detect available managers.
+# If present -> only listed managers are active for their packages_* lists.
+# Recognized values: "arch"/"pacman", "debian"/"apt", "fedora"/"dnf", "flatpak", "nix", "rpm"
+enabled_managers:
+  - flatpak
+  # - nix
+
 # System services configuration
 services:
   # Services to enable and start on boot

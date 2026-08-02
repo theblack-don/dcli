@@ -116,6 +116,37 @@ pub struct Config {
     /// Nix package manager and home-manager integration
     #[serde(default)]
     pub nix: NixConfig,
+
+    /// Per-distro package lists (additive on top of `packages`)
+    /// Only used when the native package manager matches the distro
+    #[serde(default, alias = "packages_pacman")]
+    pub packages_arch: Vec<PackageEntry>,
+
+    #[serde(default, alias = "packages_apt")]
+    pub packages_debian: Vec<PackageEntry>,
+
+    #[serde(default, alias = "packages_dnf")]
+    pub packages_fedora: Vec<PackageEntry>,
+
+    /// Local .rpm files to install (analogous to deb_packages for .deb files)
+    #[serde(default)]
+    pub packages_rpm: Vec<String>,
+
+    /// Flatpak packages (top-level list, additive with flatpak: prefix syntax)
+    #[serde(default)]
+    pub packages_flatpak: Vec<String>,
+
+    /// Nix packages (top-level list, additive with nix: prefix syntax)
+    #[serde(default)]
+    pub packages_nix: Vec<String>,
+
+    /// Which additional package managers are active alongside the native one.
+    /// If absent/empty → auto-detect available managers.
+    /// If present → only listed managers are active for their packages_* lists.
+    /// Recognized values: "arch"/"pacman", "debian"/"apt", "fedora"/"dnf",
+    ///   "flatpak", "nix", "rpm"
+    #[serde(default)]
+    pub enabled_managers: Vec<String>,
 }
 
 fn default_snapper_config() -> String {
@@ -192,6 +223,21 @@ impl Config {
 
         // Merge additional_packages (backwards compat)
         self.additional_packages.extend(other.additional_packages);
+
+        // Merge per-distro packages (additive)
+        self.packages_arch.extend(other.packages_arch);
+        self.packages_debian.extend(other.packages_debian);
+        self.packages_fedora.extend(other.packages_fedora);
+        self.packages_rpm.extend(other.packages_rpm);
+        self.packages_flatpak.extend(other.packages_flatpak);
+        self.packages_nix.extend(other.packages_nix);
+
+        // Merge enabled_managers (deduplicate)
+        for mgr in other.enabled_managers {
+            if !self.enabled_managers.contains(&mgr) {
+                self.enabled_managers.push(mgr);
+            }
+        }
 
         // Merge excludes (deduplicate)
         for exclude in other.exclude {
@@ -843,6 +889,144 @@ pub enum PackageManagerType {
     Apt,
     /// Fedora/RHEL dnf
     Dnf,
+}
+
+/// Canonical manager name used for enabled_managers resolution.
+/// Handles aliases like "arch" ↔ "pacman", "debian" ↔ "apt", "fedora" ↔ "dnf".
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ManagerName {
+    /// Arch Linux / pacman
+    Arch,
+    /// Debian / Ubuntu / apt
+    Debian,
+    /// Fedora / RHEL / dnf
+    Fedora,
+    /// Flatpak (overlay)
+    Flatpak,
+    /// Nix (overlay)
+    Nix,
+    /// Local RPM files
+    Rpm,
+}
+
+impl ManagerName {
+    /// Parse a string from enabled_managers into a canonical ManagerName.
+    /// Returns None for unrecognized strings.
+    pub fn from_str_alias(s: &str) -> Option<Self> {
+        match s.to_lowercase().as_str() {
+            "arch" | "pacman" => Some(ManagerName::Arch),
+            "debian" | "apt" | "ubuntu" => Some(ManagerName::Debian),
+            "fedora" | "dnf" | "rhel" => Some(ManagerName::Fedora),
+            "flatpak" => Some(ManagerName::Flatpak),
+            "nix" => Some(ManagerName::Nix),
+            "rpm" => Some(ManagerName::Rpm),
+            _ => None,
+        }
+    }
+
+    /// Display name for this manager
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            ManagerName::Arch => "arch (pacman)",
+            ManagerName::Debian => "debian (apt)",
+            ManagerName::Fedora => "fedora (dnf)",
+            ManagerName::Flatpak => "flatpak",
+            ManagerName::Nix => "nix",
+            ManagerName::Rpm => "rpm (local)",
+        }
+    }
+
+    /// Check if this manager is a native system package manager
+    pub fn is_native(&self) -> bool {
+        matches!(self, ManagerName::Arch | ManagerName::Debian | ManagerName::Fedora)
+    }
+
+    /// Check if this manager is an overlay (secondary) manager
+    pub fn is_overlay(&self) -> bool {
+        matches!(self, ManagerName::Flatpak | ManagerName::Nix | ManagerName::Rpm)
+    }
+
+    /// Convert from PackageManagerType to the corresponding ManagerName
+    pub fn from_package_manager_type(pm: &PackageManagerType) -> Self {
+        match pm {
+            PackageManagerType::Pacman => ManagerName::Arch,
+            PackageManagerType::Apt => ManagerName::Debian,
+            PackageManagerType::Dnf => ManagerName::Fedora,
+        }
+    }
+
+    /// Check if the manager's binary is available on the system
+    pub fn binary_available(&self) -> bool {
+        match self {
+            ManagerName::Arch => which::which("pacman").is_ok(),
+            ManagerName::Debian => which::which("apt").is_ok(),
+            ManagerName::Fedora => which::which("dnf").is_ok(),
+            ManagerName::Flatpak => which::which("flatpak").is_ok(),
+            ManagerName::Nix => which::which("nix").is_ok() || which::which("nix-env").is_ok(),
+            ManagerName::Rpm => which::which("rpm").is_ok(),
+        }
+    }
+}
+
+impl std::fmt::Display for ManagerName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.display_name())
+    }
+}
+
+/// Resolve the effective set of enabled managers from config.
+/// If `enabled_managers` is empty → auto-detect (native is always active,
+/// overlay managers are active if their binary is found).
+/// If `enabled_managers` is set → only listed managers are active.
+/// The native system manager is always implicitly enabled.
+pub fn resolve_enabled_managers(config: &Config) -> Result<Vec<ManagerName>> {
+    let native_pm = resolve_package_manager(config)?;
+    let native_name = ManagerName::from_package_manager_type(&native_pm);
+
+    if config.enabled_managers.is_empty() {
+        // Auto-detect mode: native + any available overlay managers
+        let mut managers = vec![native_name];
+
+        // Auto-detect flatpak
+        if which::which("flatpak").is_ok() {
+            managers.push(ManagerName::Flatpak);
+        }
+
+        // Auto-detect nix
+        if which::which("nix").is_ok() || which::which("nix-env").is_ok() {
+            managers.push(ManagerName::Nix);
+        }
+
+        // RPM is only auto-detected on non-dnf systems (on dnf systems, use packages_fedora)
+        if native_pm != PackageManagerType::Dnf && which::which("rpm").is_ok() {
+            managers.push(ManagerName::Rpm);
+        }
+
+        Ok(managers)
+    } else {
+        // Explicit mode: parse listed managers, always include native
+        let mut managers = vec![native_name.clone()];
+
+        for name_str in &config.enabled_managers {
+            if let Some(mgr) = ManagerName::from_str_alias(name_str) {
+                if !managers.contains(&mgr) {
+                    managers.push(mgr);
+                }
+            } else {
+                log::warn!("Unknown manager '{}' in enabled_managers, ignoring", name_str);
+            }
+        }
+
+        Ok(managers)
+    }
+}
+
+/// Check if a specific manager is enabled in the resolved config
+pub fn is_manager_enabled(config: &Config, manager: &ManagerName) -> bool {
+    match resolve_enabled_managers(config) {
+        Ok(managers) => managers.contains(manager),
+        Err(_) => false,
+    }
 }
 
 /// Package list file (base.yaml, host files, legacy modules)

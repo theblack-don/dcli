@@ -6,6 +6,7 @@ pub mod forget;
 pub mod generate;
 pub mod hooks;
 pub mod init;
+pub mod managers;
 pub mod merge;
 pub mod migrate;
 pub mod module;

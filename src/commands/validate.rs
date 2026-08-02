@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use std::process::Command;
 use walkdir::WalkDir;
 
-use crate::config::{load_config, ConfigPaths};
+use crate::config::{
+    load_config, resolve_enabled_managers, resolve_package_manager, Config, ConfigPaths,
+    ManagerName, PackageManagerType,
+};
 use crate::lua::service_profile::load_service_profile;
 use crate::package::PackageManager;
 
@@ -124,6 +127,15 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
                     "check": "config_modules",
                     "status": "ok"
                 }));
+
+                validate_enabled_managers(
+                    &config,
+                    &mut errors,
+                    &mut warnings,
+                    &mut checks,
+                    json,
+                    quiet,
+                );
             }
             Err(e) => {
                 errors += 1;
@@ -970,4 +982,156 @@ fn check_packages_with_backend(
     }
 
     Ok(invalid)
+}
+
+/// Validate enabled_managers entries, per-manager package lists, and overlay manager binaries
+fn validate_enabled_managers(
+    config: &Config,
+    errors: &mut usize,
+    warnings: &mut usize,
+    checks: &mut Vec<serde_json::Value>,
+    json: bool,
+    quiet: bool,
+) {
+    if !json && !quiet {
+        println!("{} Checking package managers...", "→".blue());
+    }
+
+    let pm_type = match resolve_package_manager(config) {
+        Ok(pm) => pm,
+        Err(_) => {
+            if !json && !quiet {
+                println!("  {} Could not detect native package manager", "⚠".yellow());
+            }
+            return;
+        }
+    };
+    let enabled = resolve_enabled_managers(config).unwrap_or_default();
+
+    // 1. Validate enabled_managers entries are recognized
+    if !config.enabled_managers.is_empty() {
+        for entry in &config.enabled_managers {
+            if ManagerName::from_str_alias(entry).is_some() {
+                continue;
+            }
+            *errors += 1;
+            if json {
+                checks.push(json!({
+                    "check": "enabled_managers_entry",
+                    "status": "error",
+                    "manager": entry,
+                    "message": format!(
+                        "Unrecognized manager '{}' in enabled_managers",
+                        entry
+                    )
+                }));
+            } else if !quiet {
+                println!(
+                    "  {} Unrecognized manager '{}' in enabled_managers",
+                    "✗".red(),
+                    entry
+                );
+                println!(
+                    "      Recognized: arch/pacman, debian/apt, fedora/dnf, flatpak, nix, rpm"
+                );
+            }
+        }
+    }
+
+    // 2. Warn on packages_* lists whose manager is not active
+    let inactive_lists: Vec<(&str, usize, bool)> = vec![
+        (
+            "packages_arch",
+            config.packages_arch.len(),
+            pm_type == PackageManagerType::Pacman,
+        ),
+        (
+            "packages_debian",
+            config.packages_debian.len(),
+            pm_type == PackageManagerType::Apt,
+        ),
+        (
+            "packages_fedora",
+            config.packages_fedora.len(),
+            pm_type == PackageManagerType::Dnf,
+        ),
+        (
+            "packages_flatpak",
+            config.packages_flatpak.len(),
+            enabled.contains(&ManagerName::Flatpak),
+        ),
+        (
+            "packages_nix",
+            config.packages_nix.len(),
+            enabled.contains(&ManagerName::Nix),
+        ),
+        (
+            "packages_rpm",
+            config.packages_rpm.len(),
+            enabled.contains(&ManagerName::Rpm),
+        ),
+    ];
+
+    for (field, count, active) in inactive_lists {
+        if count == 0 || active {
+            continue;
+        }
+        *warnings += 1;
+        if json {
+            checks.push(json!({
+                "check": "inactive_package_list",
+                "status": "warning",
+                "field": field,
+                "count": count,
+                "message": format!(
+                    "'{}' has {} package(s) but its manager is not active — they won't be installed",
+                    field, count
+                )
+            }));
+        } else if !quiet {
+            println!(
+                "  {} '{}' has {} package(s) but its manager is not active — they won't be installed",
+                "⚠".yellow(),
+                field,
+                count
+            );
+        }
+    }
+
+    // 3. Check overlay manager binaries are installed
+    for mgr in &enabled {
+        if !mgr.is_overlay() || mgr.binary_available() {
+            continue;
+        }
+        *warnings += 1;
+        if json {
+            checks.push(json!({
+                "check": "manager_binary",
+                "status": "warning",
+                "manager": mgr.display_name(),
+                "message": format!(
+                    "Manager '{}' is enabled but its binary was not found — sync will fail",
+                    mgr.display_name()
+                )
+            }));
+        } else if !quiet {
+            println!(
+                "  {} Manager '{}' is enabled but its binary was not found — sync will fail",
+                "⚠".yellow(),
+                mgr.display_name()
+            );
+            println!(
+                "      Install the {} binary to use this manager",
+                mgr.display_name()
+            );
+        }
+    }
+
+    if !json && !quiet {
+        println!("  {} Package manager configuration checked", "✓".green());
+    }
+    checks.push(json!({
+        "check": "package_managers",
+        "status": "ok"
+    }));
 }

@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
-use crate::config::{Config, ConfigPaths, PackageEntry, PackageType};
+use crate::config::{Config, ConfigPaths, ManagerName, PackageEntry, PackageType, PackageManagerType};
 
 /// Represents a package with its metadata
 #[derive(Debug, Clone)]
@@ -30,7 +30,8 @@ impl PackageManager {
         Self { paths }
     }
 
-    /// Get all declared packages from base, system-packages, declared-packages, host, modules, and additional packages
+    /// Get all declared packages from base, system-packages, declared-packages, host, modules,
+    /// additional packages, and per-distro/overlay manager package lists.
     pub fn get_declared_packages(&self, config: &Config) -> Result<Vec<Package>> {
         let mut packages = Vec::new();
         let mut excluded = HashSet::new();
@@ -121,6 +122,55 @@ impl PackageManager {
         // 6. Load additional packages from config (backwards compatibility)
         for entry in &config.additional_packages {
             packages.push(Package::from(entry));
+        }
+
+        // 7. Load per-distro package lists (additive, only for matching native manager)
+        let native_pm = crate::config::resolve_package_manager(config).ok();
+
+        // packages_arch / packages_pacman — only when native PM is pacman
+        if native_pm == Some(PackageManagerType::Pacman) && !config.packages_arch.is_empty() {
+            for entry in &config.packages_arch {
+                packages.push(Package::from(entry));
+            }
+        }
+
+        // packages_debian / packages_apt — only when native PM is apt
+        if native_pm == Some(PackageManagerType::Apt) && !config.packages_debian.is_empty() {
+            for entry in &config.packages_debian {
+                packages.push(Package::from(entry));
+            }
+        }
+
+        // packages_fedora / packages_dnf — only when native PM is dnf
+        if native_pm == Some(PackageManagerType::Dnf) && !config.packages_fedora.is_empty() {
+            for entry in &config.packages_fedora {
+                packages.push(Package::from(entry));
+            }
+        }
+
+        // 8. Load overlay manager packages (only if the manager is enabled)
+        // packages_flatpak — add as Flatpak type
+        if crate::config::is_manager_enabled(config, &ManagerName::Flatpak)
+            && !config.packages_flatpak.is_empty()
+        {
+            for name in &config.packages_flatpak {
+                packages.push(Package {
+                    name: name.clone(),
+                    package_type: PackageType::Flatpak,
+                });
+            }
+        }
+
+        // packages_nix — add as Nix type
+        if crate::config::is_manager_enabled(config, &ManagerName::Nix)
+            && !config.packages_nix.is_empty()
+        {
+            for name in &config.packages_nix {
+                packages.push(Package {
+                    name: name.clone(),
+                    package_type: PackageType::Nix,
+                });
+            }
         }
 
         // Remove duplicates and excluded packages

@@ -69,6 +69,9 @@ enum Commands {
     /// Show current configuration and sync status
     Status,
 
+    /// Show detected and enabled package managers
+    Managers,
+
     /// Sync packages to match configuration
     Sync {
         /// Preview changes without applying
@@ -497,6 +500,9 @@ fn main() -> Result<()> {
         }
         Commands::Status => {
             commands::status::run(&paths, cli.json)?;
+        }
+        Commands::Managers => {
+            commands::managers::run(&paths, cli.json)?;
         }
         Commands::Module { action } => match action {
             ModuleAction::List => {

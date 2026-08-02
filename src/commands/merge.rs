@@ -895,6 +895,13 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> R
             packages: Vec::new(),
             exclude: Vec::new(),
             additional_packages: Vec::new(),
+            packages_arch: Vec::new(),
+            packages_debian: Vec::new(),
+            packages_fedora: Vec::new(),
+            packages_rpm: Vec::new(),
+            packages_flatpak: Vec::new(),
+            packages_nix: Vec::new(),
+            enabled_managers: Vec::new(),
             #[allow(deprecated)]
             backup_tool: None,
             #[allow(deprecated)]
@@ -1243,6 +1250,13 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             packages: Vec::new(),
             exclude: Vec::new(),
             additional_packages: Vec::new(),
+            packages_arch: Vec::new(),
+            packages_debian: Vec::new(),
+            packages_fedora: Vec::new(),
+            packages_rpm: Vec::new(),
+            packages_flatpak: Vec::new(),
+            packages_nix: Vec::new(),
+            enabled_managers: Vec::new(),
             #[allow(deprecated)]
             backup_tool: None,
             #[allow(deprecated)]

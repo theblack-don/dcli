@@ -2,7 +2,10 @@ use anyhow::Result;
 use colored::*;
 use serde::Serialize;
 
-use crate::config::{load_config, resolve_config_path, ConfigPaths, PackageManagerType};
+use crate::config::{
+    load_config, resolve_config_path, resolve_enabled_managers, ConfigPaths, ManagerName,
+    PackageManagerType,
+};
 use crate::package::PackageManager;
 
 /// Parse /etc/os-release and get the NAME field
@@ -23,6 +26,25 @@ struct StatusOutput {
     enabled_modules: Vec<String>,
     declared_packages: PackageStats,
     installed_packages: InstalledStats,
+    managers: ManagersInfo,
+}
+
+#[derive(Serialize)]
+struct ManagersInfo {
+    native: String,
+    enabled_managers: Vec<String>,
+    package_counts: ManagerPackageCounts,
+}
+
+#[derive(Serialize)]
+struct ManagerPackageCounts {
+    universal: usize,
+    arch: usize,
+    debian: usize,
+    fedora: usize,
+    flatpak: usize,
+    nix: usize,
+    rpm: usize,
 }
 
 #[derive(Serialize)]
@@ -116,6 +138,19 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
         PackageManagerType::Dnf => "rpm/dnf packages",
     };
 
+    // Resolve enabled managers for display
+    let enabled_managers = resolve_enabled_managers(&config)?;
+    let manager_package_counts = ManagerPackageCounts {
+        universal: config.packages.len() + config.additional_packages.len(),
+        arch: config.packages_arch.len(),
+        debian: config.packages_debian.len(),
+        fedora: config.packages_fedora.len(),
+        flatpak: config.packages_flatpak.len(),
+        nix: config.packages_nix.len(),
+        rpm: config.packages_rpm.len(),
+    };
+    let native_manager_name = ManagerName::from_package_manager_type(&pm_type);
+
     // Check if default apps are configured
     let default_apps_configured =
         !config.default_apps.to_apps_map().is_empty() || !config.default_apps.mime_types.is_empty();
@@ -157,6 +192,14 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
                 flatpak: installed_flatpaks.len(),
                 nix: nix_installed_count,
             },
+            managers: ManagersInfo {
+                native: native_manager_name.display_name().to_string(),
+                enabled_managers: enabled_managers
+                    .iter()
+                    .map(|m| m.display_name().to_string())
+                    .collect(),
+                package_counts: manager_package_counts,
+            },
         };
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
@@ -196,6 +239,32 @@ pub fn run(paths: &ConfigPaths, json: bool) -> Result<()> {
                 "disabled".yellow()
             }
         );
+        println!();
+        println!("{}", "Enabled managers:".cyan().bold());
+        println!(
+            "  {} {} {}",
+            "✓".green(),
+            native_manager_name.display_name().green(),
+            "(native)".dimmed()
+        );
+        for mgr in &enabled_managers {
+            if *mgr == native_manager_name {
+                continue;
+            }
+            let status = if mgr.binary_available() {
+                "✓".green()
+            } else {
+                "✗".red()
+            };
+            println!("  {} {}", status, mgr.display_name().blue());
+        }
+        if config.enabled_managers.is_empty() {
+            println!(
+                "  {} {}",
+                "ℹ".blue(),
+                "enabled_managers not set — auto-detected above".dimmed()
+            );
+        }
         println!();
 
         // Display enabled modules
@@ -345,4 +414,3 @@ fn count_nix_packages_in_file(path: &std::path::Path) -> usize {
         0
     }
 }
-

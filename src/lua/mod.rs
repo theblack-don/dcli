@@ -1413,6 +1413,15 @@ fn extract_config(table: &Table) -> Result<Config> {
     // Additional packages (backwards compat)
     let additional_packages = extract_additional_packages(table)?;
 
+    // Per-distro package lists (additive on top of `packages`)
+    let packages_arch = extract_packages_named(table, "packages_arch")?;
+    let packages_debian = extract_packages_named(table, "packages_debian")?;
+    let packages_fedora = extract_packages_named(table, "packages_fedora")?;
+    let packages_rpm: Vec<String> = table.get("packages_rpm").unwrap_or_default();
+    let packages_flatpak: Vec<String> = table.get("packages_flatpak").unwrap_or_default();
+    let packages_nix: Vec<String> = table.get("packages_nix").unwrap_or_default();
+    let enabled_managers: Vec<String> = table.get("enabled_managers").unwrap_or_default();
+
     // Flatpak scope
     let flatpak_scope = extract_flatpak_scope(table)?;
 
@@ -1506,6 +1515,13 @@ fn extract_config(table: &Table) -> Result<Config> {
         packages,
         exclude,
         additional_packages,
+        packages_arch,
+        packages_debian,
+        packages_fedora,
+        packages_rpm,
+        packages_flatpak,
+        packages_nix,
+        enabled_managers,
         backup_tool,
         snapper_config,
         flatpak_scope,
@@ -1569,6 +1585,54 @@ fn extract_packages_optional(table: &Table) -> Result<Vec<PackageEntry>> {
                 let name: String = t.get("name").map_err(|e| anyhow!("Lua error: {}", e))?;
                 let pkg_type: Option<String> = t.get("type").ok();
 
+                if let Some(pt) = pkg_type {
+                    packages.push(PackageEntry::WithType {
+                        name,
+                        r#type: Some(match pt.as_str() {
+                            "flatpak" => PackageType::Flatpak,
+                            "nix" => PackageType::Nix,
+                            _ => PackageType::Native,
+                        }),
+                    });
+                } else {
+                    packages.push(PackageEntry::Simple(name));
+                }
+            }
+            _ => anyhow::bail!("Package entry must be a string or table"),
+        }
+    }
+
+    Ok(packages)
+}
+
+/// Extract a named PackageEntry list from a Lua table (optional, defaults to empty)
+fn extract_packages_named(table: &Table, key: &str) -> Result<Vec<PackageEntry>> {
+    let packages_value: Value = match table.get(key) {
+        Ok(v) => v,
+        Err(_) => return Ok(Vec::new()),
+    };
+
+    let packages_table = match packages_value {
+        Value::Table(t) => t,
+        Value::Nil => return Ok(Vec::new()),
+        _ => anyhow::bail!("'{}' must be a table/array", key),
+    };
+
+    let mut packages = Vec::new();
+
+    for pair in packages_table.pairs::<i64, Value>() {
+        let (_, value) = pair.map_err(|e| anyhow!("Lua error: {}", e))?;
+        match value {
+            Value::String(s) => {
+                let pkg_str = s
+                    .to_str()
+                    .map_err(|e| anyhow!("Lua error: {}", e))?
+                    .to_string();
+                packages.push(PackageEntry::Simple(pkg_str));
+            }
+            Value::Table(t) => {
+                let name: String = t.get("name").map_err(|e| anyhow!("Lua error: {}", e))?;
+                let pkg_type: Option<String> = t.get("type").ok();
                 if let Some(pt) = pkg_type {
                     packages.push(PackageEntry::WithType {
                         name,
