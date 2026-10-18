@@ -124,8 +124,22 @@ packages = {
     -- Table format with explicit type
     { name = "com.discordapp.Discord", type = "flatpak" },
     { name = "steam", type = "pacman" },  -- explicit pacman (default)
+
+    -- Flatpak from a local bundle / .flatpakref (no remote needed)
+    { name = "org.videolan.VLC", type = "flatpak", source = "/path/VLC.flatpak" },
+    { name = "org.gnome.Calculator", type = "flatpak", source = "/path/Calculator.flatpakref" },
+
+    -- Flatpak with a specific remote
+    { name = "org.videolan.VLC", type = "flatpak", remote = "my-remote" },
+
+    -- Flatpak with per-package languages ("*" = all)
+    { name = "org.videolan.VLC", type = "flatpak", languages = { "*" } },
 }
 ```
+
+Flatpak entries accept three optional fields: `remote`, `source`, and
+`languages`. A bare `.flatpak` / `.flatpakref` path is also recognised as a
+flatpak automatically.
 
 ## Available APIs
 
@@ -1393,8 +1407,14 @@ return {
         "package1",
         "flatpak:com.app.Name",
         { name = "app-id", type = "flatpak" },
+        { name = "app-id", type = "flatpak", source = "/path/app.flatpak" },
     },
-    
+
+    -- Optional: default remote for flatpak app IDs
+    flatpak_remote = "flathub",
+    -- Optional: locale languages for flatpak ("*" = all)
+    flatpak_languages = { "*" },
+
     -- Optional: Packages to exclude from modules
     exclude = { "unwanted-package" },
     

@@ -71,6 +71,13 @@ pub fn run(paths: &ConfigPaths, no_backup: bool, no_hooks: bool, devel: bool) ->
         println!();
         println!("{}", "=== Flatpak Update ===".blue().bold());
 
+        // Keep flatpak's locale config in sync so locale extensions are updated.
+        let scope_flag = match config.flatpak_scope {
+            crate::config::FlatpakScope::User => "--user",
+            crate::config::FlatpakScope::System => "--system",
+        };
+        crate::package::flatpak_configure_languages(scope_flag, &config.flatpak_languages)?;
+
         let flatpak_status = Command::new("flatpak")
             .args(["update", "-y"])
             .stdin(std::process::Stdio::inherit())

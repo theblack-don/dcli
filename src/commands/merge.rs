@@ -534,10 +534,10 @@ fn run_packages_merge(paths: &ConfigPaths, dry_run: bool, include_deps: bool) ->
         if !existing_names.contains(pkg.as_str()) {
             system_list
                 .packages
-                .push(crate::config::PackageEntry::WithType {
-                    name: pkg.clone(),
-                    r#type: Some(crate::config::PackageType::Flatpak),
-                });
+                .push(crate::config::PackageEntry::with_type(
+                    pkg.clone(),
+                    crate::config::PackageType::Flatpak,
+                ));
             added_count += 1;
         }
     }
@@ -902,6 +902,8 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> R
             #[allow(deprecated)]
             snapper_config: "root".to_string(),
             flatpak_scope: crate::config::FlatpakScope::User,
+            flatpak_remote: None,
+            flatpak_languages: Vec::new(),
             auto_prune: false,
             config_backups: crate::config::ConfigBackupsSettings::default(),
             system_backups: crate::config::SystemBackupsSettings::default(),
@@ -1250,6 +1252,8 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             #[allow(deprecated)]
             snapper_config: "root".to_string(),
             flatpak_scope: crate::config::FlatpakScope::User,
+            flatpak_remote: None,
+            flatpak_languages: Vec::new(),
             auto_prune: false,
             config_backups: crate::config::ConfigBackupsSettings::default(),
             system_backups: crate::config::SystemBackupsSettings::default(),

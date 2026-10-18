@@ -112,7 +112,7 @@ pub struct NixConfigRaw {
     #[serde(default)]
     pub packages: Vec<NixPackageEntry>,
     #[serde(default)]
-    pub flatpak_packages: Vec<String>,
+    pub flatpak_packages: Vec<NixFlatpakEntry>,
     #[serde(default)]
     pub nix_packages: Vec<String>,
     #[serde(default)]
@@ -131,6 +131,10 @@ pub struct NixConfigRaw {
     pub enabled_service_profiles: Vec<String>,
     #[serde(default)]
     pub flatpak_scope: String,
+    #[serde(default)]
+    pub flatpak_remote: Option<String>,
+    #[serde(default)]
+    pub flatpak_languages: Vec<String>,
     #[serde(default)]
     pub update_hooks: Option<NixUpdateHooksRaw>,
     #[serde(default)]
@@ -347,7 +351,7 @@ pub struct NixModuleRaw {
     #[serde(default)]
     pub packages: Vec<NixPackageEntry>,
     #[serde(default)]
-    pub flatpak_packages: Vec<String>,
+    pub flatpak_packages: Vec<NixFlatpakEntry>,
     #[serde(default)]
     pub nix_packages: Vec<String>,
     #[serde(default)]
@@ -405,7 +409,52 @@ pub enum NixPackageEntry {
         name: String,
         #[serde(default)]
         r#type: Option<String>,
+        #[serde(default)]
+        remote: Option<String>,
+        #[serde(default)]
+        source: Option<String>,
+        #[serde(default)]
+        languages: Vec<String>,
     },
+}
+
+/// A flatpak package in a Nix module: either a plain app ID / bundle path or
+/// an attribute set with `remote`, `source`, and `languages` options.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum NixFlatpakEntry {
+    Simple(String),
+    WithOptions {
+        name: String,
+        #[serde(default)]
+        remote: Option<String>,
+        #[serde(default)]
+        source: Option<String>,
+        #[serde(default)]
+        languages: Vec<String>,
+    },
+}
+
+impl NixFlatpakEntry {
+    pub fn to_package_entry(&self) -> PackageEntry {
+        match self {
+            NixFlatpakEntry::Simple(name) => {
+                PackageEntry::with_type(name.clone(), PackageType::Flatpak)
+            }
+            NixFlatpakEntry::WithOptions {
+                name,
+                remote,
+                source,
+                languages,
+            } => PackageEntry::WithType {
+                name: name.clone(),
+                r#type: Some(PackageType::Flatpak),
+                remote: remote.clone(),
+                source: source.clone(),
+                languages: languages.clone(),
+            },
+        }
+    }
 }
 
 impl NixPackageEntry {
@@ -413,20 +462,20 @@ impl NixPackageEntry {
         match self {
             NixPackageEntry::Simple(name) => {
                 if let Some(stripped) = name.strip_prefix("flatpak:") {
-                    PackageEntry::WithType {
-                        name: stripped.to_string(),
-                        r#type: Some(PackageType::Flatpak),
-                    }
+                    PackageEntry::with_type(stripped.to_string(), PackageType::Flatpak)
                 } else if let Some(stripped) = name.strip_prefix("nix:") {
-                    PackageEntry::WithType {
-                        name: stripped.to_string(),
-                        r#type: Some(PackageType::Nix),
-                    }
+                    PackageEntry::with_type(stripped.to_string(), PackageType::Nix)
                 } else {
                     PackageEntry::Simple(name.clone())
                 }
             }
-            NixPackageEntry::WithType { name, r#type } => {
+            NixPackageEntry::WithType {
+                name,
+                r#type,
+                remote,
+                source,
+                languages,
+            } => {
                 let pkg_type = match r#type.as_deref() {
                     Some("flatpak") => Some(PackageType::Flatpak),
                     Some("nix") => Some(PackageType::Nix),
@@ -436,6 +485,9 @@ impl NixPackageEntry {
                 PackageEntry::WithType {
                     name: name.clone(),
                     r#type: pkg_type,
+                    remote: remote.clone(),
+                    source: source.clone(),
+                    languages: languages.clone(),
                 }
             }
         }
@@ -500,19 +552,13 @@ impl NixConfigRaw {
             .collect();
 
         for fp in &self.flatpak_packages {
-            packages.push(PackageEntry::WithType {
-                name: fp.clone(),
-                r#type: Some(PackageType::Flatpak),
-            });
+            packages.push(fp.to_package_entry());
         }
 
         for np in &self.nix_packages {
             // Extract the attribute name from store paths if needed
             let name = extract_name_from_store_path(np);
-            packages.push(PackageEntry::WithType {
-                name,
-                r#type: Some(PackageType::Nix),
-            });
+            packages.push(PackageEntry::with_type(name, PackageType::Nix));
         }
 
         let module_processing = match self.module_processing.as_str() {
@@ -670,6 +716,8 @@ impl NixConfigRaw {
             backup_tool: None,
             snapper_config: system_backups.snapper_config.clone(),
             flatpak_scope,
+            flatpak_remote: self.flatpak_remote,
+            flatpak_languages: self.flatpak_languages,
             auto_prune: self.auto_prune,
             module_processing,
             strict_package_order: self.strict_package_order,
@@ -699,19 +747,13 @@ impl NixModuleRaw {
             .collect();
 
         for fp in &self.flatpak_packages {
-            packages.push(PackageEntry::WithType {
-                name: fp.clone(),
-                r#type: Some(PackageType::Flatpak),
-            });
+            packages.push(fp.to_package_entry());
         }
 
         for np in &self.nix_packages {
             // Extract the attribute name from store paths if needed
             let name = extract_name_from_store_path(np);
-            packages.push(PackageEntry::WithType {
-                name,
-                r#type: Some(PackageType::Nix),
-            });
+            packages.push(PackageEntry::with_type(name, PackageType::Nix));
         }
 
         let services = if let Some(s) = self.services {
@@ -790,3 +832,39 @@ impl NixModuleRaw {
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_nix_flatpak_entry_simple_and_options() {
+        let simple: NixFlatpakEntry = serde_json::from_str("\"com.spotify.Client\"").unwrap();
+        let entry = simple.to_package_entry();
+        assert_eq!(entry.name(), "com.spotify.Client");
+        assert_eq!(entry.package_type(), PackageType::Flatpak);
+
+        let with_options: NixFlatpakEntry = serde_json::from_str(
+            r#"{"name":"org.videolan.VLC","source":"/tmp/VLC.flatpak","languages":["*"]}"#,
+        )
+        .unwrap();
+        let entry = with_options.to_package_entry();
+        assert_eq!(entry.name(), "org.videolan.VLC");
+        let opts = entry.flatpak_options();
+        assert_eq!(opts.source.as_deref(), Some("/tmp/VLC.flatpak"));
+        assert_eq!(opts.languages, vec!["*".to_string()]);
+    }
+
+    #[test]
+    fn test_nix_package_entry_flatpak_options() {
+        let entry: NixPackageEntry = serde_json::from_str(
+            r#"{"name":"org.videolan.VLC","type":"flatpak","remote":"myrepo","languages":["en"]}"#,
+        )
+        .unwrap();
+        let entry = entry.to_package_entry();
+        assert_eq!(entry.package_type(), PackageType::Flatpak);
+        let opts = entry.flatpak_options();
+        assert_eq!(opts.remote.as_deref(), Some("myrepo"));
+        assert_eq!(opts.languages, vec!["en".to_string()]);
+    }
+}

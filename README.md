@@ -816,7 +816,7 @@ flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flath
 
 ### Usage
 
-Two ways to declare flatpak packages:
+Ways to declare flatpak packages:
 
 ```yaml
 packages:
@@ -826,12 +826,83 @@ packages:
     type: flatpak
 ```
 
-### Configuration
+### Local `.flatpak` bundles and `.flatpakref` files
 
-Set installation scope in your host file:
+Flatpaks do not have to come from flathub. dcli can install from a local
+single-file `.flatpak` bundle or a `.flatpakref` application description. The
+source is detected automatically by the file extension, or can be set
+explicitly with `source`. When `source` is used, `name` is the app ID and is
+used to detect whether the app is already installed (and to uninstall it).
 
 ```yaml
-flatpak_scope: user  # "user" (default) or "system"
+packages:
+  # Installed with: flatpak install -y --user --bundle /path/VLC.flatpak
+  - name: org.videolan.VLC
+    type: flatpak
+    source: /path/to/VLC.flatpak
+
+  # Installed with: flatpak install -y --user --from /path/app.flatpakref
+  - /path/to/app.flatpakref
+
+  # Explicit source + app ID (recommended for pruning/uninstall support)
+  - name: org.gnome.Calculator
+    type: flatpak
+    source: /path/to/Calculator.flatpakref
+```
+
+### Choosing a remote
+
+For app IDs (no `source`), dcli does not hardcode flathub. It uses, in order of
+precedence:
+
+1. The per-package `remote:` field.
+2. The host-level `flatpak_remote` setting.
+3. Flatpak's own configured remotes (no remote is passed).
+
+```yaml
+flatpak_remote: flathub   # optional; omit to let flatpak choose
+
+packages:
+  - name: org.videolan.VLC
+    type: flatpak
+    remote: my-remote     # overrides flatpak_remote for this package
+```
+
+### Languages / locales
+
+Flatpak installs locale extensions according to its `languages` configuration
+key (there is no `--language` flag on `flatpak install`). Set `flatpak_languages`
+to have dcli configure it before installing (and before `dcli update`). Use `*`
+to install **all** available languages:
+
+```yaml
+flatpak_languages:
+  - "*"        # all languages/locales
+  # - en
+  # - de
+```
+
+Per-package `languages` are also supported and are merged with the host-level
+setting for the install run:
+
+```yaml
+packages:
+  - name: org.videolan.VLC
+    type: flatpak
+    languages: ["*"]
+```
+
+> **Note:** Locale data is a separate ref/extension. A `.flatpak` bundle only
+> provides the languages it actually contains — `languages: ["*"]` cannot
+> invent locales that were not built into the bundle. For remote installs,
+> `*` pulls every locale the remote offers.
+
+### Configuration summary
+
+```yaml
+flatpak_scope: user        # "user" (default) or "system"
+flatpak_remote: flathub    # optional default remote for app IDs
+flatpak_languages: ["*"]   # optional; "*" = all languages
 ```
 
 ---

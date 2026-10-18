@@ -75,18 +75,12 @@ pub fn load_nix_directory_module(
 
     let mut packages: Vec<PackageEntry> = raw.packages.iter().map(|e| e.to_package_entry()).collect();
     for fp in &raw.flatpak_packages {
-        packages.push(PackageEntry::WithType {
-            name: fp.clone(),
-            r#type: Some(PackageType::Flatpak),
-        });
+        packages.push(fp.to_package_entry());
     }
     for np in &raw.nix_packages {
         // Extract the attribute name from store paths if needed
         let name = crate::nix_eval::types::extract_name_from_store_path(np);
-        packages.push(PackageEntry::WithType {
-            name,
-            r#type: Some(PackageType::Nix),
-        });
+        packages.push(PackageEntry::with_type(name, PackageType::Nix));
     }
 
     Ok((manifest, packages, raw.deb_packages))

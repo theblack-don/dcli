@@ -791,10 +791,7 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
         .map_err(|e| anyhow!("Lua error: {}", e))
         .unwrap_or_default();
     for fp in &flatpak_packages {
-        packages.push(PackageEntry::WithType {
-            name: fp.clone(),
-            r#type: Some(PackageType::Flatpak),
-        });
+        packages.push(PackageEntry::with_type(fp.clone(), PackageType::Flatpak));
     }
 
     // Extract nix_packages (optional, new separate field)
@@ -803,10 +800,7 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
         .map_err(|e| anyhow!("Lua error: {}", e))
         .unwrap_or_default();
     for np in &nix_packages {
-        packages.push(PackageEntry::WithType {
-            name: np.clone(),
-            r#type: Some(PackageType::Nix),
-        });
+        packages.push(PackageEntry::with_type(np.clone(), PackageType::Nix));
     }
 
     // Extract deb packages (optional)
@@ -915,6 +909,14 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
     })
 }
 
+/// Extract flatpak options (`remote`, `source`, `languages`) from a Lua table.
+fn extract_flatpak_options(table: &Table) -> (Option<String>, Option<String>, Vec<String>) {
+    let remote: Option<String> = table.get("remote").ok();
+    let source: Option<String> = table.get("source").ok();
+    let languages: Vec<String> = table.get("languages").ok().unwrap_or_default();
+    (remote, source, languages)
+}
+
 /// Extract packages from Lua table
 fn extract_packages(table: &Table) -> Result<Vec<PackageEntry>> {
     let packages_value: Value = table
@@ -939,15 +941,12 @@ fn extract_packages(table: &Table) -> Result<Vec<PackageEntry>> {
                     .to_string();
                 // Check for flatpak: or nix: prefix
                 if let Some(name) = pkg_str.strip_prefix("flatpak:") {
-                    packages.push(PackageEntry::WithType {
-                        name: name.to_string(),
-                        r#type: Some(PackageType::Flatpak),
-                    });
+                    packages.push(PackageEntry::with_type(
+                        name.to_string(),
+                        PackageType::Flatpak,
+                    ));
                 } else if let Some(name) = pkg_str.strip_prefix("nix:") {
-                    packages.push(PackageEntry::WithType {
-                        name: name.to_string(),
-                        r#type: Some(PackageType::Nix),
-                    });
+                    packages.push(PackageEntry::with_type(name.to_string(), PackageType::Nix));
                 } else {
                     packages.push(PackageEntry::Simple(pkg_str));
                 }
@@ -959,6 +958,7 @@ fn extract_packages(table: &Table) -> Result<Vec<PackageEntry>> {
                     t.get("type").map_err(|e| anyhow!("Lua error: {}", e)).ok();
 
                 if let Some(pt) = pkg_type {
+                    let (remote, source, languages) = extract_flatpak_options(&t);
                     packages.push(PackageEntry::WithType {
                         name,
                         r#type: Some(match pt.as_str() {
@@ -966,6 +966,9 @@ fn extract_packages(table: &Table) -> Result<Vec<PackageEntry>> {
                             "nix" => PackageType::Nix,
                             _ => PackageType::Native,
                         }),
+                        remote,
+                        source,
+                        languages,
                     });
                 } else {
                     packages.push(PackageEntry::Simple(name));
@@ -1413,8 +1416,10 @@ fn extract_config(table: &Table) -> Result<Config> {
     // Additional packages (backwards compat)
     let additional_packages = extract_additional_packages(table)?;
 
-    // Flatpak scope
+    // Flatpak scope and defaults
     let flatpak_scope = extract_flatpak_scope(table)?;
+    let flatpak_remote: Option<String> = table.get("flatpak_remote").ok();
+    let flatpak_languages: Vec<String> = table.get("flatpak_languages").unwrap_or_default();
 
     // Auto prune
     let auto_prune: bool = table.get("auto_prune").unwrap_or(false);
@@ -1509,6 +1514,8 @@ fn extract_config(table: &Table) -> Result<Config> {
         backup_tool,
         snapper_config,
         flatpak_scope,
+        flatpak_remote,
+        flatpak_languages,
         auto_prune,
         module_processing,
         strict_package_order,
@@ -1552,15 +1559,12 @@ fn extract_packages_optional(table: &Table) -> Result<Vec<PackageEntry>> {
                     .map_err(|e| anyhow!("Lua error: {}", e))?
                     .to_string();
                 if let Some(name) = pkg_str.strip_prefix("flatpak:") {
-                    packages.push(PackageEntry::WithType {
-                        name: name.to_string(),
-                        r#type: Some(PackageType::Flatpak),
-                    });
+                    packages.push(PackageEntry::with_type(
+                        name.to_string(),
+                        PackageType::Flatpak,
+                    ));
                 } else if let Some(name) = pkg_str.strip_prefix("nix:") {
-                    packages.push(PackageEntry::WithType {
-                        name: name.to_string(),
-                        r#type: Some(PackageType::Nix),
-                    });
+                    packages.push(PackageEntry::with_type(name.to_string(), PackageType::Nix));
                 } else {
                     packages.push(PackageEntry::Simple(pkg_str));
                 }
@@ -1570,6 +1574,7 @@ fn extract_packages_optional(table: &Table) -> Result<Vec<PackageEntry>> {
                 let pkg_type: Option<String> = t.get("type").ok();
 
                 if let Some(pt) = pkg_type {
+                    let (remote, source, languages) = extract_flatpak_options(&t);
                     packages.push(PackageEntry::WithType {
                         name,
                         r#type: Some(match pt.as_str() {
@@ -1577,6 +1582,9 @@ fn extract_packages_optional(table: &Table) -> Result<Vec<PackageEntry>> {
                             "nix" => PackageType::Nix,
                             _ => PackageType::Native,
                         }),
+                        remote,
+                        source,
+                        languages,
                     });
                 } else {
                     packages.push(PackageEntry::Simple(name));
@@ -1619,12 +1627,16 @@ fn extract_additional_packages(table: &Table) -> Result<Vec<PackageEntry>> {
                 let pkg_type: Option<String> = t.get("type").ok();
 
                 if let Some(pt) = pkg_type {
+                    let (remote, source, languages) = extract_flatpak_options(&t);
                     packages.push(PackageEntry::WithType {
                         name,
                         r#type: Some(match pt.as_str() {
                             "flatpak" => PackageType::Flatpak,
                             _ => PackageType::Native,
                         }),
+                        remote,
+                        source,
+                        languages,
                     });
                 } else {
                     packages.push(PackageEntry::Simple(name));

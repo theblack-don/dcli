@@ -12,7 +12,21 @@ cd "$work"
 pacman -S --noconfirm --needed libarchive curl >/dev/null
 
 echo ">> Fetching repo database from $server"
-curl -sfL "$server/dcli.db.tar.gz" -o db.tar.gz
+# pacman fetches the extension-less "dcli.db". If GitLab Pages access control
+# is enabled, unauthenticated requests get a 302 to projects.gitlab.io/auth,
+# which pacman cannot follow. Catch that here so the failure is diagnostic
+# instead of surfacing as a corrupt-database error on users' machines.
+db_code="$(curl -sS -o db.tar.gz -w '%{http_code}' "$server/dcli.db")"
+if [[ "$db_code" == 3* ]]; then
+    echo ">> REPO NOT PUBLIC (HTTP $db_code redirect). GitLab Pages access control is enabled."
+    echo ">> Fix: project -> Settings -> General -> Visibility, project features, permissions"
+    echo ">>      -> Pages -> set to 'Everyone' (pacman cannot authenticate to GitLab)."
+    exit 1
+fi
+if [[ "$db_code" != 200 ]]; then
+    echo ">> Failed to download $server/dcli.db (HTTP $db_code)" >&2
+    exit 1
+fi
 entry="$(bsdtar -tf db.tar.gz | grep '/desc$' | grep -v -- '-debug-' | sort -V | tail -1)"
 pkg="${entry%/desc}-x86_64.pkg.tar.zst"
 echo ">> Latest published package: $pkg"

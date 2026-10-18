@@ -50,6 +50,17 @@ pub struct Config {
     #[serde(default = "default_flatpak_scope")]
     pub flatpak_scope: FlatpakScope,
 
+    /// Default flatpak remote to install app IDs from (e.g. "flathub").
+    /// When unset, flatpak resolves the remote from its configured remotes.
+    /// Ignored for packages installed from a `.flatpak`/`.flatpakref` source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flatpak_remote: Option<String>,
+
+    /// Languages/locales to install for flatpaks. `["*"]` installs all
+    /// available languages. Can be overridden per package.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flatpak_languages: Vec<String>,
+
     /// Automatically prune packages during sync (default: false)
     #[serde(default)]
     pub auto_prune: bool,
@@ -769,6 +780,31 @@ impl Default for QtThemingConfig {
     }
 }
 
+/// Returns true when `name` points at a local flatpak bundle or flatpakref file.
+pub fn is_flatpak_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".flatpak") || lower.ends_with(".flatpakref")
+}
+
+/// Extra options for installing a flatpak package.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FlatpakOptions {
+    /// Remote to install the app ID from (e.g. "flathub").
+    /// Ignored when a local bundle/ref `source` is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+
+    /// Path to a local `.flatpak` bundle or `.flatpakref` file.
+    /// When set, the package `name` is treated as the app ID and is used for
+    /// installed-state detection and removal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+
+    /// Languages/locales to install. Use `["*"]` for all languages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<String>,
+}
+
 /// Package entry that can be either a simple string or an object with type specification
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -776,11 +812,20 @@ pub enum PackageEntry {
     /// Simple package name (e.g., "vim")
     Simple(String),
 
-    /// Package with explicit type
+    /// Package with explicit type and optional flatpak options
     WithType {
         name: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         r#type: Option<PackageType>,
+        /// Flatpak remote to install from (overrides the config default)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<String>,
+        /// Local `.flatpak` bundle or `.flatpakref` file to install from
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        /// Languages/locales to install ("*" = all)
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        languages: Vec<String>,
     },
 }
 
@@ -808,11 +853,63 @@ impl PackageEntry {
                     PackageType::Flatpak
                 } else if name.starts_with("nix:") {
                     PackageType::Nix
+                } else if is_flatpak_file(name) {
+                    // Local bundles and .flatpakref files are flatpaks even
+                    // without the `flatpak:` prefix.
+                    PackageType::Flatpak
                 } else {
                     PackageType::Native
                 }
             }
-            PackageEntry::WithType { r#type, .. } => r#type.clone().unwrap_or(PackageType::Native),
+            PackageEntry::WithType { r#type, source, .. } => {
+                if let Some(r#type) = r#type {
+                    r#type.clone()
+                } else if source.as_deref().map(is_flatpak_file).unwrap_or(false) {
+                    // A `.flatpak`/`.flatpakref` source without an explicit type
+                    // is still a flatpak.
+                    PackageType::Flatpak
+                } else {
+                    PackageType::Native
+                }
+            }
+        }
+    }
+
+    /// Extract the flatpak-specific options for this entry.
+    pub fn flatpak_options(&self) -> FlatpakOptions {
+        match self {
+            PackageEntry::WithType {
+                remote,
+                source,
+                languages,
+                ..
+            } => FlatpakOptions {
+                remote: remote.clone(),
+                source: source.clone(),
+                languages: languages.clone(),
+            },
+            PackageEntry::Simple(_) => {
+                // A bare `.flatpak`/`.flatpakref` path is its own source.
+                if is_flatpak_file(self.name()) {
+                    FlatpakOptions {
+                        source: Some(self.name().to_string()),
+                        ..FlatpakOptions::default()
+                    }
+                } else {
+                    FlatpakOptions::default()
+                }
+            }
+        }
+    }
+
+    /// Convenience constructor for an entry with an explicit package type.
+    pub fn with_type(name: impl Into<String>, r#type: PackageType) -> Self {
+        PackageEntry::WithType {
+            name: name.into(),
+            r#type: Some(r#type),
+            remote: None,
+            source: None,
+            languages: Vec::new(),
         }
     }
 }
@@ -913,10 +1010,7 @@ impl PackageList {
     pub fn all_packages(&self) -> Vec<PackageEntry> {
         let mut all = self.packages.clone();
         for np in &self.nix_packages {
-            all.push(PackageEntry::WithType {
-                name: np.clone(),
-                r#type: Some(PackageType::Nix),
-            });
+            all.push(PackageEntry::with_type(np.clone(), PackageType::Nix));
         }
         all
     }
@@ -2120,12 +2214,41 @@ fn package_list_to_lua(list: &PackageList) -> String {
 fn format_package_entry_lua(entry: &PackageEntry) -> String {
     match entry {
         PackageEntry::Simple(name) => lua_string(name),
-        PackageEntry::WithType { name, r#type } => match r#type {
-            Some(PackageType::Flatpak) => {
-                format!("{{ name = {}, type = \"flatpak\" }}", lua_string(name))
+        PackageEntry::WithType {
+            name,
+            r#type,
+            remote,
+            source,
+            languages,
+        } => {
+            let has_options = remote.is_some() || source.is_some() || !languages.is_empty();
+            let effective_type = match r#type {
+                Some(PackageType::Flatpak) => Some("flatpak"),
+                Some(PackageType::Deb) => Some("deb"),
+                None if source.as_deref().map(is_flatpak_file).unwrap_or(false) => Some("flatpak"),
+                _ => None,
+            };
+
+            if !has_options && effective_type != Some("flatpak") {
+                return lua_string(name);
             }
-            _ => lua_string(name),
-        },
+
+            let mut fields = vec![format!("name = {}", lua_string(name))];
+            if let Some(type_str) = effective_type {
+                fields.push(format!("type = \"{}\"", type_str));
+            }
+            if let Some(remote) = remote {
+                fields.push(format!("remote = {}", lua_string(remote)));
+            }
+            if let Some(source) = source {
+                fields.push(format!("source = {}", lua_string(source)));
+            }
+            if !languages.is_empty() {
+                let langs: Vec<String> = languages.iter().map(|l| lua_string(l)).collect();
+                fields.push(format!("languages = {{ {} }}", langs.join(", ")));
+            }
+            format!("{{ {} }}", fields.join(", "))
+        }
     }
 }
 
@@ -2913,9 +3036,111 @@ mod tests {
         let entry = PackageEntry::WithType {
             name: "vim".to_string(),
             r#type: Some(PackageType::Native),
+            remote: None,
+            source: None,
+            languages: Vec::new(),
         };
         assert_eq!(entry.name(), "vim");
         assert_eq!(entry.package_type(), PackageType::Native);
+    }
+
+    #[test]
+    fn test_package_entry_bundle_path_is_flatpak() {
+        let entry = PackageEntry::Simple("/tmp/org.example.App.flatpak".to_string());
+        assert_eq!(entry.package_type(), PackageType::Flatpak);
+        assert_eq!(
+            entry.flatpak_options().source.as_deref(),
+            Some("/tmp/org.example.App.flatpak")
+        );
+
+        let entry = PackageEntry::Simple("flatpak:./bundle.flatpakref".to_string());
+        assert_eq!(entry.package_type(), PackageType::Flatpak);
+        assert_eq!(
+            entry.flatpak_options().source.as_deref(),
+            Some("./bundle.flatpakref")
+        );
+    }
+
+    #[test]
+    fn test_package_entry_source_without_type_is_flatpak() {
+        let entry = PackageEntry::WithType {
+            name: "org.videolan.VLC".to_string(),
+            r#type: None,
+            remote: None,
+            source: Some("/tmp/VLC.flatpak".to_string()),
+            languages: Vec::new(),
+        };
+        assert_eq!(entry.package_type(), PackageType::Flatpak);
+    }
+
+    #[test]
+    fn test_package_entry_flatpak_options() {
+        let entry = PackageEntry::WithType {
+            name: "org.videolan.VLC".to_string(),
+            r#type: Some(PackageType::Flatpak),
+            remote: Some("flathub".to_string()),
+            source: Some("/tmp/VLC.flatpak".to_string()),
+            languages: vec!["*".to_string()],
+        };
+        let opts = entry.flatpak_options();
+        assert_eq!(opts.remote.as_deref(), Some("flathub"));
+        assert_eq!(opts.source.as_deref(), Some("/tmp/VLC.flatpak"));
+        assert_eq!(opts.languages, vec!["*".to_string()]);
+    }
+
+    #[test]
+    fn test_format_package_entry_lua_with_flatpak_options() {
+        let entry = PackageEntry::WithType {
+            name: "org.videolan.VLC".to_string(),
+            r#type: Some(PackageType::Flatpak),
+            remote: None,
+            source: Some("/tmp/VLC.flatpak".to_string()),
+            languages: vec!["*".to_string()],
+        };
+        let out = format_package_entry_lua(&entry);
+        assert!(out.contains("name = \"org.videolan.VLC\""), "{out}");
+        assert!(out.contains("type = \"flatpak\""), "{out}");
+        assert!(out.contains("source = \"/tmp/VLC.flatpak\""), "{out}");
+        assert!(out.contains("languages = { \"*\" }"), "{out}");
+    }
+
+    #[test]
+    fn test_format_package_entry_lua_simple_flatpak() {
+        let entry = PackageEntry::with_type("com.spotify.Client", PackageType::Flatpak);
+        assert_eq!(
+            format_package_entry_lua(&entry),
+            "{ name = \"com.spotify.Client\", type = \"flatpak\" }"
+        );
+    }
+
+    #[test]
+    fn test_package_list_parses_flatpak_bundle_options() {
+        let yaml = r#"
+packages:
+  - name: org.videolan.VLC
+    type: flatpak
+    source: /tmp/VLC.flatpak
+    languages: ["*"]
+  - /tmp/foo.flatpakref
+  - flatpak:com.spotify.Client
+"#;
+        let list: PackageList = serde_yaml::from_str(yaml).unwrap();
+        let all = list.all_packages();
+        assert_eq!(all.len(), 3);
+
+        assert_eq!(all[0].package_type(), PackageType::Flatpak);
+        let opts = all[0].flatpak_options();
+        assert_eq!(opts.source.as_deref(), Some("/tmp/VLC.flatpak"));
+        assert_eq!(opts.languages, vec!["*".to_string()]);
+
+        assert_eq!(all[1].package_type(), PackageType::Flatpak);
+        assert_eq!(
+            all[1].flatpak_options().source.as_deref(),
+            Some("/tmp/foo.flatpakref")
+        );
+
+        assert_eq!(all[2].name(), "com.spotify.Client");
+        assert_eq!(all[2].package_type(), PackageType::Flatpak);
     }
 
     #[test]

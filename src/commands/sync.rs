@@ -13,7 +13,10 @@ use crate::defaults::{
     create_updated_state as create_updated_defaults_state, load_defaults_state,
     save_defaults_state, DefaultsManager,
 };
-use crate::package::{Package, PackageManager};
+use crate::package::{
+    effective_flatpak_languages, flatpak_configure_languages, flatpak_install_args,
+    flatpak_is_installed, flatpak_uninstall_args, Package, PackageManager,
+};
 use crate::service_profile::ServiceProfileManager;
 use crate::services::{
     create_updated_state, load_services_state, save_services_state, ServiceManager, ServicesPreview,
@@ -239,6 +242,8 @@ fn install_module_packages(
         return Ok(summary);
     }
 
+    let config = load_config(paths)?;
+
     // Separate native and flatpak packages
     let (native_pkgs, flatpak_pkgs): (Vec<_>, Vec<_>) = packages
         .iter()
@@ -247,7 +252,6 @@ fn install_module_packages(
     // Install native packages via backend
     if !native_pkgs.is_empty() {
         let pkg_names: Vec<String> = native_pkgs.iter().map(|p| p.name.clone()).collect();
-        let config = load_config(paths)?;
         let backend = crate::backend::create_backend(&config)?;
 
         let pkg_refs: Vec<&str> = pkg_names.iter().map(|s| s.as_str()).collect();
@@ -274,9 +278,14 @@ fn install_module_packages(
             FlatpakScope::System => "--system",
         };
 
+        let languages =
+            effective_flatpak_languages(flatpak_pkgs.iter().copied(), &config.flatpak_languages);
+        flatpak_configure_languages(scope_flag, &languages)?;
+
         for pkg in flatpak_pkgs {
+            let args = flatpak_install_args(pkg, scope_flag, config.flatpak_remote.as_deref());
             let status = std::process::Command::new("flatpak")
-                .args(&["install", "-y", scope_flag, "flathub", &pkg.name])
+                .args(&args)
                 .stdin(std::process::Stdio::inherit())
                 .stdout(std::process::Stdio::inherit())
                 .stderr(std::process::Stdio::inherit())
@@ -429,12 +438,17 @@ fn install_module_packages_strict_order(
         FlatpakScope::System => "--system",
     };
 
+    let languages =
+        effective_flatpak_languages(flatpak_pkgs.iter().copied(), &config.flatpak_languages);
+    flatpak_configure_languages(scope_flag, &languages)?;
+
     for pkg in flatpak_pkgs.iter() {
         progress.set_current_package(&pkg.name);
 
         let start = std::time::Instant::now();
+        let args = flatpak_install_args(pkg, scope_flag, config.flatpak_remote.as_deref());
         let result = std::process::Command::new("flatpak")
-            .args(&["install", "-y", scope_flag, "flathub", &pkg.name])
+            .args(&args)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
@@ -597,7 +611,7 @@ fn sync_modules_sequential(
                 .into_iter()
                 .filter(|pkg| match pkg.package_type {
                     PackageType::Native => !installed_pacman_map.contains_key(&pkg.name),
-                    PackageType::Flatpak => !installed_flatpak_set.contains(&pkg.name),
+                    PackageType::Flatpak => !flatpak_is_installed(pkg, &installed_flatpak_set),
                     PackageType::Deb => false,
                     PackageType::Nix => false,
                 })
@@ -1052,8 +1066,9 @@ pub fn run(
                         };
 
                         for pkg in &flatpak_to_remove {
+                            let args = flatpak_uninstall_args(pkg, scope_flag);
                             let status = std::process::Command::new("flatpak")
-                                .args(&["uninstall", "-y", scope_flag, pkg])
+                                .args(&args)
                                 .status()
                                 .context(format!("Failed to remove flatpak: {}", pkg))?;
 
@@ -1171,13 +1186,13 @@ pub fn run(
 
     // Build sync plan
     let mut to_install: Vec<String> = Vec::new();
-    let mut flatpak_to_install: Vec<String> = Vec::new();
+    let mut flatpak_to_install: Vec<Package> = Vec::new();
 
     for pkg in &declared {
         match pkg.package_type {
             PackageType::Flatpak => {
-                if !installed_flatpak_set.contains(&pkg.name) {
-                    flatpak_to_install.push(pkg.name.clone());
+                if !flatpak_is_installed(pkg, &installed_flatpak_set) {
+                    flatpak_to_install.push(pkg.clone());
                 }
             }
             PackageType::Native => {
@@ -1244,7 +1259,7 @@ pub fn run(
             actions: SyncActions {
                 install: to_install.clone(),
                 remove: to_remove.clone(),
-                flatpak_install: flatpak_to_install.clone(),
+                flatpak_install: flatpak_to_install.iter().map(|p| p.name.clone()).collect(),
                 flatpak_remove: flatpak_to_remove.clone(),
             },
         };
@@ -1284,7 +1299,7 @@ pub fn run(
             println!();
             println!("{}", "Flatpaks to install:".green());
             for pkg in &flatpak_to_install {
-                println!("  {}", pkg);
+                println!("  {}", pkg.name);
             }
         }
 
@@ -1623,7 +1638,7 @@ fn execute_sync(
     paths: &ConfigPaths,
     to_install: &[String],
     to_remove: &[String],
-    flatpak_to_install: &[String],
+    flatpak_to_install: &[Package],
     flatpak_to_remove: &[String],
     json: bool,
 ) -> Result<()> {
@@ -1661,8 +1676,14 @@ fn execute_sync(
             FlatpakScope::System => "--system",
         };
 
+        let languages =
+            effective_flatpak_languages(flatpak_to_install.iter(), &config.flatpak_languages);
+        flatpak_configure_languages(scope_flag, &languages)?;
+
         for pkg in flatpak_to_install {
-            execute_command("flatpak", &["install", "-y", scope_flag, pkg], json, false)?;
+            let args = flatpak_install_args(pkg, scope_flag, config.flatpak_remote.as_deref());
+            let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+            execute_command("flatpak", &args_ref, json, false)?;
         }
 
         if !json {
@@ -1698,12 +1719,9 @@ fn execute_sync(
         };
 
         for pkg in flatpak_to_remove {
-            execute_command(
-                "flatpak",
-                &["uninstall", "-y", scope_flag, pkg],
-                json,
-                false,
-            )?;
+            let args = flatpak_uninstall_args(pkg, scope_flag);
+            let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+            execute_command("flatpak", &args_ref, json, false)?;
         }
 
         if !json {

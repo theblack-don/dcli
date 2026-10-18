@@ -111,6 +111,10 @@ attribute set. The available fields are:
 
   flatpak_packages = [
     "com.spotify.Client"             # Alternative flatpak field
+    # Local bundle / flatpakref (no remote needed)
+    { name = "org.videolan.VLC"; source = "/path/VLC.flatpak"; }
+    # Specific remote and languages ("*" = all)
+    { name = "org.gnome.Calculator"; remote = "flathub"; languages = [ "*" ]; }
   ];
 
   nix_packages = [
@@ -167,6 +171,8 @@ to all of nixpkgs for package filtering, version checks, and more.
 
     # Structured package entries
     { name = "com.discordapp.Discord"; type = "flatpak"; }
+    { name = "com.discordapp.Discord"; type = "flatpak"; source = "/path/Discord.flatpak"; }
+    { name = "com.discordapp.Discord"; type = "flatpak"; remote = "my-remote"; languages = [ "*" ]; }
     { name = "steam"; type = null; }  # Native (default)
   ];
 }

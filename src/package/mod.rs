@@ -2,13 +2,15 @@ use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
-use crate::config::{Config, ConfigPaths, PackageEntry, PackageType};
+use crate::config::{Config, ConfigPaths, FlatpakOptions, PackageEntry, PackageType};
 
 /// Represents a package with its metadata
 #[derive(Debug, Clone)]
 pub struct Package {
     pub name: String,
     pub package_type: PackageType,
+    /// Extra options for flatpak packages (remote, bundle/ref source, languages)
+    pub flatpak: FlatpakOptions,
 }
 
 impl From<&PackageEntry> for Package {
@@ -16,7 +18,133 @@ impl From<&PackageEntry> for Package {
         Self {
             name: entry.name().to_string(),
             package_type: entry.package_type(),
+            flatpak: entry.flatpak_options(),
         }
+    }
+}
+
+/// Build the argument list for `flatpak install` for a package.
+///
+/// `scope` must be `--user` or `--system`. `default_remote` is used when the
+/// package does not specify one and is not a local bundle/ref.
+///
+/// Note: flatpak has no `--language` option on `install`. Locale extensions are
+/// controlled by the `languages` config key; see [`flatpak_configure_languages`].
+pub fn flatpak_install_args(
+    pkg: &Package,
+    scope: &str,
+    default_remote: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec!["install".to_string(), "-y".to_string(), scope.to_string()];
+
+    // A local bundle/ref can come from the explicit `source` field or from
+    // the package name itself (e.g. `flatpak:/path/app.flatpak`).
+    let source = pkg.flatpak.source.clone().or_else(|| {
+        if crate::config::is_flatpak_file(&pkg.name) {
+            Some(pkg.name.clone())
+        } else {
+            None
+        }
+    });
+
+    if let Some(source) = source {
+        if source.to_ascii_lowercase().ends_with(".flatpakref") {
+            args.push("--from".to_string());
+        } else {
+            args.push("--bundle".to_string());
+        }
+        args.push(source);
+    } else {
+        let remote = pkg
+            .flatpak
+            .remote
+            .as_deref()
+            .or(default_remote)
+            .filter(|remote| !remote.is_empty());
+        if let Some(remote) = remote {
+            args.push(remote.to_string());
+        }
+        args.push(pkg.name.clone());
+    }
+
+    args
+}
+
+/// Compute the effective locale languages for a set of flatpak packages.
+///
+/// Starts with the configured defaults, then adds per-package languages. If
+/// any entry is `*` (or `*all*`), the result is just `*`.
+pub fn effective_flatpak_languages<'a, I>(packages: I, defaults: &[String]) -> Vec<String>
+where
+    I: IntoIterator<Item = &'a Package>,
+{
+    let mut languages: Vec<String> = defaults.to_vec();
+    for pkg in packages {
+        for lang in &pkg.flatpak.languages {
+            if !languages.contains(lang) {
+                languages.push(lang.clone());
+            }
+        }
+    }
+
+    if languages
+        .iter()
+        .any(|lang| lang == "*" || lang.eq_ignore_ascii_case("*all*"))
+    {
+        return vec!["*".to_string()];
+    }
+
+    languages
+}
+
+/// Configure the flatpak `languages` key so locale extensions are installed.
+///
+/// Flatpak reads this key when installing locale extensions. The value is a
+/// semicolon-separated list of language codes; `*` installs all languages.
+/// Returns `true` when the config was changed.
+pub fn flatpak_configure_languages(scope: &str, languages: &[String]) -> Result<bool> {
+    if languages.is_empty() {
+        return Ok(false);
+    }
+
+    let value = languages.join(";");
+    // Keep stdout quiet so we never corrupt JSON output from `dcli sync --json`.
+    let status = Command::new("flatpak")
+        .args(["config", scope, "--set", "languages", &value])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .context("Failed to run flatpak config --set languages")?;
+
+    if !status.success() {
+        anyhow::bail!(
+            "flatpak config --set languages '{}' failed (exit code: {})",
+            value,
+            status.code().unwrap_or(-1)
+        );
+    }
+
+    Ok(true)
+}
+
+/// Build the argument list for `flatpak uninstall` for an app ID.
+pub fn flatpak_uninstall_args(app_id: &str, scope: &str) -> Vec<String> {
+    vec![
+        "uninstall".to_string(),
+        "-y".to_string(),
+        scope.to_string(),
+        app_id.to_string(),
+    ]
+}
+
+/// Whether a flatpak package is installed.
+///
+/// Bare bundle/`.flatpakref` paths cannot be matched against installed app IDs,
+/// so they are always considered not installed (installing is idempotent).
+pub fn flatpak_is_installed(pkg: &Package, installed: &HashSet<String>) -> bool {
+    if crate::config::is_flatpak_file(&pkg.name) {
+        false
+    } else {
+        installed.contains(&pkg.name)
     }
 }
 
@@ -247,7 +375,7 @@ pub fn compare_versions(v1: &str, v2: &str) -> i32 {
 pub struct SyncPlan {
     pub to_install: Vec<Package>,
     pub to_remove: Vec<String>,
-    pub flatpak_to_install: Vec<String>,
+    pub flatpak_to_install: Vec<Package>,
     pub flatpak_to_remove: Vec<String>,
 }
 
@@ -286,6 +414,14 @@ impl SyncPlan {
 mod tests {
     use super::*;
 
+    fn flatpak_pkg(name: &str, flatpak: FlatpakOptions) -> Package {
+        Package {
+            name: name.to_string(),
+            package_type: PackageType::Flatpak,
+            flatpak,
+        }
+    }
+
     #[test]
     fn test_compare_versions() {
         // Note: This will fallback to string comparison if vercmp not available
@@ -296,5 +432,92 @@ mod tests {
     fn test_sync_plan_empty() {
         let plan = SyncPlan::default();
         assert!(plan.is_empty());
+    }
+
+    #[test]
+    fn test_flatpak_install_args_default_remote() {
+        let pkg = flatpak_pkg("org.videolan.VLC", FlatpakOptions::default());
+        let args = flatpak_install_args(&pkg, "--user", Some("flathub"));
+        assert_eq!(
+            args,
+            vec!["install", "-y", "--user", "flathub", "org.videolan.VLC"]
+        );
+    }
+
+    #[test]
+    fn test_flatpak_install_args_no_remote() {
+        let pkg = flatpak_pkg("org.videolan.VLC", FlatpakOptions::default());
+        let args = flatpak_install_args(&pkg, "--system", None);
+        assert_eq!(args, vec!["install", "-y", "--system", "org.videolan.VLC"]);
+    }
+
+    #[test]
+    fn test_flatpak_install_args_package_remote_overrides_default() {
+        let pkg = flatpak_pkg(
+            "org.videolan.VLC",
+            FlatpakOptions {
+                remote: Some("myrepo".to_string()),
+                ..FlatpakOptions::default()
+            },
+        );
+        let args = flatpak_install_args(&pkg, "--user", Some("flathub"));
+        assert_eq!(
+            args,
+            vec!["install", "-y", "--user", "myrepo", "org.videolan.VLC"]
+        );
+    }
+
+    #[test]
+    fn test_flatpak_install_args_bundle_source() {
+        let pkg = flatpak_pkg(
+            "org.videolan.VLC",
+            FlatpakOptions {
+                source: Some("/tmp/VLC.flatpak".to_string()),
+                ..FlatpakOptions::default()
+            },
+        );
+        let args = flatpak_install_args(&pkg, "--user", Some("flathub"));
+        assert_eq!(
+            args,
+            vec!["install", "-y", "--user", "--bundle", "/tmp/VLC.flatpak"]
+        );
+    }
+
+    #[test]
+    fn test_flatpak_install_args_bare_ref_file() {
+        let pkg = flatpak_pkg("/tmp/VLC.flatpakref", FlatpakOptions::default());
+        let args = flatpak_install_args(&pkg, "--user", Some("flathub"));
+        assert_eq!(
+            args,
+            vec!["install", "-y", "--user", "--from", "/tmp/VLC.flatpakref"]
+        );
+    }
+
+    #[test]
+    fn test_effective_flatpak_languages() {
+        let defaults = vec!["en".to_string()];
+        let pkg = flatpak_pkg(
+            "a",
+            FlatpakOptions {
+                languages: vec!["de".to_string()],
+                ..FlatpakOptions::default()
+            },
+        );
+        let all = flatpak_pkg(
+            "b",
+            FlatpakOptions {
+                languages: vec!["*".to_string()],
+                ..FlatpakOptions::default()
+            },
+        );
+
+        assert_eq!(
+            effective_flatpak_languages([&pkg], &defaults),
+            vec!["en", "de"]
+        );
+        assert_eq!(
+            effective_flatpak_languages([&pkg, &all], &defaults),
+            vec!["*"]
+        );
     }
 }

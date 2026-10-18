@@ -24,5 +24,13 @@ fi
 rm -f dcli.db dcli.db.tar.gz dcli.files dcli.files.tar.gz
 repo-add dcli.db.tar.gz dcli-[0-9]*.pkg.tar.zst
 
+# repo-add only creates symlinks for the extension-less names, but GitLab
+# Pages does not serve symlinks and pacman fetches exactly "dcli.db" (and
+# "dcli.files"). Ship real copies so the repo works over plain HTTP.
+cp -fT dcli.db.tar.gz dcli.db
+if [[ -f dcli.files.tar.gz ]]; then
+    cp -fT dcli.files.tar.gz dcli.files
+fi
+
 echo 'Repo database rebuilt with:'
 tar -tf dcli.db.tar.gz | grep '/desc$'
