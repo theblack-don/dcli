@@ -897,6 +897,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> R
             packages: Vec::new(),
             exclude: Vec::new(),
             additional_packages: Vec::new(),
+            nix_gui_packages: Vec::new(),
             #[allow(deprecated)]
             backup_tool: None,
             #[allow(deprecated)]
@@ -1247,6 +1248,7 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             packages: Vec::new(),
             exclude: Vec::new(),
             additional_packages: Vec::new(),
+            nix_gui_packages: Vec::new(),
             #[allow(deprecated)]
             backup_tool: None,
             #[allow(deprecated)]

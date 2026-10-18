@@ -121,6 +121,12 @@ attribute set. The available fields are:
     "helix"                          # Packages installed via nix profile
   ];
 
+  nix_gui_packages = [
+    "ghostty"                        # GUI apps: installed via nix profile,
+                                     # and dcli verifies their desktop entries
+                                     # show up in your app launcher
+  ];
+
   deb_packages = [
     "package.deb"                    # Local .deb packages
   ];

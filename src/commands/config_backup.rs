@@ -87,9 +87,12 @@ pub fn save_config(paths: &ConfigPaths, backup_type: &str, json: bool) -> Result
         println!("  {} Copying configuration files...", "→".blue());
     }
 
-    // Copy config.yaml (pointer)
-    if paths.config_file.exists() {
-        fs::copy(&paths.config_file, staging_dir.join("config.yaml"))?;
+    // Copy pointer config(s): config.yaml, config.lua, or config.nix
+    for pointer in ["config.yaml", "config.lua", "config.nix"] {
+        let pointer_src = paths.config_dir.join(pointer);
+        if pointer_src.exists() {
+            fs::copy(&pointer_src, staging_dir.join(pointer))?;
+        }
     }
 
     // Copy active host file(s) — supports both flat files and directory structure
@@ -99,13 +102,7 @@ pub fn save_config(paths: &ConfigPaths, backup_type: &str, json: bool) -> Result
         let hosts_staging = staging_dir.join("hosts");
         copy_dir_recursive(&host_dir, &hosts_staging.join(&hostname))?;
     } else {
-        let active_host_yaml = hosts_dir.join(format!("{}.yaml", hostname));
-        let active_host_lua = hosts_dir.join(format!("{}.lua", hostname));
-        let active_host_file = if active_host_lua.exists() {
-            active_host_lua
-        } else {
-            active_host_yaml
-        };
+        let active_host_file = paths.host_packages_file(&hostname);
         if active_host_file.exists() {
             let hosts_staging = staging_dir.join("hosts");
             fs::create_dir_all(&hosts_staging)?;
@@ -388,12 +385,14 @@ pub fn restore_config(paths: &ConfigPaths, backup_name: Option<String>, json: bo
         println!("{}", "Restoring configuration files...".blue());
     }
 
-    // Restore config.yaml
-    let config_yaml_src = extract_dir.join("config.yaml");
-    if config_yaml_src.exists() {
-        fs::copy(&config_yaml_src, &paths.config_file)?;
-        if !json {
-            println!("  {} config.yaml", "✓".green());
+    // Restore pointer config(s): config.yaml, config.lua, or config.nix
+    for pointer in ["config.yaml", "config.lua", "config.nix"] {
+        let pointer_src = extract_dir.join(pointer);
+        if pointer_src.exists() {
+            fs::copy(&pointer_src, paths.config_dir.join(pointer))?;
+            if !json {
+                println!("  {} {}", "✓".green(), pointer);
+            }
         }
     }
 
@@ -407,7 +406,15 @@ pub fn restore_config(paths: &ConfigPaths, backup_name: Option<String>, json: bo
             for entry in entries.flatten() {
                 let filename = entry.file_name();
                 if filename.to_string_lossy().contains(&hostname) {
-                    fs::copy(entry.path(), hosts_dst.join(&filename))?;
+                    let dst = hosts_dst.join(&filename);
+                    if entry.path().is_dir() {
+                        if dst.exists() {
+                            fs::remove_dir_all(&dst)?;
+                        }
+                        copy_dir_recursive(&entry.path(), &dst)?;
+                    } else {
+                        fs::copy(entry.path(), &dst)?;
+                    }
                     if !json {
                         println!("  {} hosts/{}", "✓".green(), filename.to_string_lossy());
                     }

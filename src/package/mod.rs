@@ -148,6 +148,31 @@ pub fn flatpak_is_installed(pkg: &Package, installed: &HashSet<String>) -> bool 
     }
 }
 
+/// Locate a module by name in the modules directory.
+///
+/// Supports legacy single-file modules (.yaml/.lua/.nix) and directory-based
+/// modules containing module.yaml, module.lua, or module.nix.
+pub fn find_module_path(modules_dir: &std::path::Path, module_name: &str) -> Option<std::path::PathBuf> {
+    let module_dir = modules_dir.join(module_name);
+
+    if module_dir.exists()
+        && (module_dir.join("module.yaml").exists()
+            || module_dir.join("module.lua").exists()
+            || module_dir.join("module.nix").exists())
+    {
+        return Some(module_dir);
+    }
+
+    for ext in ["yaml", "lua", "nix"] {
+        let candidate = modules_dir.join(format!("{}.{}", module_name, ext));
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
 /// Package manager for handling all package operations
 pub struct PackageManager {
     paths: ConfigPaths,
@@ -209,29 +234,12 @@ impl PackageManager {
 
         // 5. Load enabled module packages (supports legacy yaml, lua, and directory modules)
         for module_name in &config.enabled_modules {
-            // Try to find module as either file or directory
-            let modules_dir = self.paths.modules_dir();
-            let module_yaml = modules_dir.join(format!("{}.yaml", module_name));
-            let module_lua = modules_dir.join(format!("{}.lua", module_name));
-            let module_dir = modules_dir.join(module_name);
-
-            let module_nix = modules_dir.join(format!("{}.nix", module_name));
-
-            let module_path = if module_dir.exists()
-                && (module_dir.join("module.yaml").exists()
-                    || module_dir.join("module.lua").exists()
-                    || module_dir.join("module.nix").exists())
-            {
-                module_dir
-            } else if module_yaml.exists() {
-                module_yaml
-            } else if module_lua.exists() {
-                module_lua
-            } else if module_nix.exists() {
-                module_nix
-            } else {
-                log::warn!("Module '{}' not found", module_name);
-                continue;
+            let module_path = match find_module_path(&self.paths.modules_dir(), module_name) {
+                Some(path) => path,
+                None => {
+                    log::warn!("Module '{}' not found", module_name);
+                    continue;
+                }
             };
 
             match crate::config::load_module(&module_path) {

@@ -41,6 +41,7 @@ pub fn load_nix_module_as_module_structure(path: &Path) -> Result<ModuleStructur
         path: nix_module.path,
         description: nix_module.description,
         packages: nix_module.packages,
+        nix_gui_packages: nix_module.nix_gui_packages,
         deb_packages: nix_module.deb_packages,
         services: nix_module.services,
         conflicts: nix_module.conflicts,
@@ -80,6 +81,11 @@ pub fn load_nix_directory_module(
     for np in &raw.nix_packages {
         // Extract the attribute name from store paths if needed
         let name = crate::nix_eval::types::extract_name_from_store_path(np);
+        packages.push(PackageEntry::with_type(name, PackageType::Nix));
+    }
+    for gp in &raw.nix_gui_packages {
+        // GUI packages install like other nix packages
+        let name = crate::nix_eval::types::extract_name_from_store_path(gp);
         packages.push(PackageEntry::with_type(name, PackageType::Nix));
     }
 
@@ -138,6 +144,12 @@ pub fn generate_config_nix(hostname: &str, package_manager: &str) -> String {
     # "bat"
   ];
 
+  # GUI nix packages (installed via nix profile; dcli verifies their
+  # desktop entries so they show up in app launchers)
+  nix_gui_packages = [
+    # "ghostty"
+  ];
+
   enabled_modules = [
     # "base"
     # "hardware"
@@ -193,6 +205,12 @@ pub fn generate_module_nix(name: &str) -> String {
     # "ripgrep"
     # "fd"
     # "bat"
+  ];
+
+  # GUI nix packages (installed via nix profile; dcli verifies their
+  # desktop entries so they show up in app launchers)
+  nix_gui_packages = [
+    # "ghostty"
   ];
 
   # Conditional packages based on system facts

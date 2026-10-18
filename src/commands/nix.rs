@@ -9,15 +9,31 @@ pub fn install(paths: &ConfigPaths) -> Result<()> {
     println!("{}", "=== Installing Nix ===".blue().bold());
     println!();
 
-    let config = load_config(paths)?;
-    let pm_type = crate::config::resolve_package_manager(&config)?;
+    let nix_installed = crate::nix::is_nix_installed();
 
-    if crate::nix::is_nix_installed() {
+    // Load the config only when Nix is available: evaluating Nix config files
+    // requires the nix binary, which is exactly what we're here to install.
+    let config = if nix_installed {
+        Some(load_config(paths)?)
+    } else {
+        None
+    };
+
+    if nix_installed {
         println!("{} Nix is already installed", "✓".green());
     } else {
+        // Config can't be loaded yet (Nix configs need nix to evaluate),
+        // so detect the package manager directly.
+        let pm_type = crate::config::detect_package_manager_type()?;
         crate::nix::install_nix(&pm_type)?;
         println!("{} Nix installed successfully", "✓".green());
     }
+
+    // Nix is available now, so it's safe to evaluate the config.
+    let config = match config {
+        Some(config) => config,
+        None => load_config(paths)?,
+    };
 
     // Only install home-manager if explicitly enabled in config
     if config.nix.home_manager_enabled {

@@ -124,6 +124,12 @@ pub struct Config {
     #[serde(default)]
     pub auto_commit: bool,
 
+    /// Nix GUI packages installed via nix profile. They install the same way
+    /// as nix_packages; after sync, dcli verifies their desktop entries are
+    /// available so they show up in application launchers.
+    #[serde(default)]
+    pub nix_gui_packages: Vec<String>,
+
     /// Nix package manager and home-manager integration
     #[serde(default)]
     pub nix: NixConfig,
@@ -227,6 +233,13 @@ impl Config {
         for profile in other.enabled_service_profiles {
             if !self.enabled_service_profiles.contains(&profile) {
                 self.enabled_service_profiles.push(profile);
+            }
+        }
+
+        // Merge nix_gui_packages (deduplicate)
+        for pkg in other.nix_gui_packages {
+            if !self.nix_gui_packages.contains(&pkg) {
+                self.nix_gui_packages.push(pkg);
             }
         }
 
@@ -1056,6 +1069,8 @@ pub struct DynamicModule {
     pub path: PathBuf,
     pub description: String,
     pub packages: Vec<PackageEntry>,
+    /// Nix GUI packages (verified for desktop entries after sync)
+    pub nix_gui_packages: Vec<String>,
     pub deb_packages: Vec<String>,
     pub services: ServicesConfig,
     pub conflicts: Vec<String>,
@@ -1221,6 +1236,14 @@ impl ModuleStructure {
             }
             ModuleStructure::Lua(lua) => lua.packages.clone(),
             ModuleStructure::Nix(dyn_mod) => dyn_mod.packages.clone(),
+        }
+    }
+
+    /// Get Nix GUI packages (empty for non-Nix formats)
+    pub fn nix_gui_packages(&self) -> &[String] {
+        match self {
+            ModuleStructure::Nix(dyn_mod) => &dyn_mod.nix_gui_packages,
+            _ => &[],
         }
     }
 

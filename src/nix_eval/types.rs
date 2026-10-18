@@ -12,6 +12,8 @@ pub struct NixModule {
     pub path: PathBuf,
     pub description: String,
     pub packages: Vec<PackageEntry>,
+    /// Nix GUI packages (verified for desktop entries after sync)
+    pub nix_gui_packages: Vec<String>,
     pub deb_packages: Vec<String>,
     pub services: ServicesConfig,
     pub conflicts: Vec<String>,
@@ -115,6 +117,8 @@ pub struct NixConfigRaw {
     pub flatpak_packages: Vec<NixFlatpakEntry>,
     #[serde(default)]
     pub nix_packages: Vec<String>,
+    #[serde(default)]
+    pub nix_gui_packages: Vec<String>,
     #[serde(default)]
     pub exclude: Vec<String>,
     #[serde(default)]
@@ -355,6 +359,8 @@ pub struct NixModuleRaw {
     #[serde(default)]
     pub nix_packages: Vec<String>,
     #[serde(default)]
+    pub nix_gui_packages: Vec<String>,
+    #[serde(default)]
     pub deb_packages: Vec<String>,
     #[serde(default)]
     pub conflicts: Vec<String>,
@@ -561,6 +567,18 @@ impl NixConfigRaw {
             packages.push(PackageEntry::with_type(name, PackageType::Nix));
         }
 
+        // GUI packages install like other nix packages; the names are also
+        // tracked so sync can verify their desktop entries.
+        let nix_gui_packages: Vec<String> = self
+            .nix_gui_packages
+            .iter()
+            .map(|p| extract_name_from_store_path(p))
+            .collect();
+
+        for gp in &nix_gui_packages {
+            packages.push(PackageEntry::with_type(gp.clone(), PackageType::Nix));
+        }
+
         let module_processing = match self.module_processing.as_str() {
             "sequential" => ModuleProcessing::Sequential,
             _ => ModuleProcessing::Parallel,
@@ -713,6 +731,7 @@ impl NixConfigRaw {
             packages,
             exclude: self.exclude,
             additional_packages,
+            nix_gui_packages,
             backup_tool: None,
             snapper_config: system_backups.snapper_config.clone(),
             flatpak_scope,
@@ -756,6 +775,18 @@ impl NixModuleRaw {
             packages.push(PackageEntry::with_type(name, PackageType::Nix));
         }
 
+        // GUI packages install like other nix packages; track their names so
+        // desktop entries can be verified after sync.
+        let nix_gui_packages: Vec<String> = self
+            .nix_gui_packages
+            .iter()
+            .map(|p| extract_name_from_store_path(p))
+            .collect();
+
+        for gp in &nix_gui_packages {
+            packages.push(PackageEntry::with_type(gp.clone(), PackageType::Nix));
+        }
+
         let services = if let Some(s) = self.services {
             ServicesConfig {
                 enabled: s.enabled,
@@ -775,6 +806,7 @@ impl NixModuleRaw {
             path,
             description: self.description,
             packages,
+            nix_gui_packages,
             deb_packages: self.deb_packages,
             services,
             conflicts: self.conflicts,

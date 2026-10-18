@@ -941,6 +941,11 @@ pub fn run(
                         }
                     }
 
+                    // Preview nix profile changes (not part of the package summary)
+                    if config.nix.nix_profile_enabled && !config.nix.home_manager_enabled {
+                        sync_nix_profile(paths, &config, true, json)?;
+                    }
+
                     println!();
                     println!("{}", "Dry run - no changes made".blue());
                 }
@@ -1372,6 +1377,11 @@ pub fn run(
                 Err(e) => {
                     log::warn!("Failed to preview service changes: {}", e);
                 }
+            }
+
+            // Preview nix profile changes (not part of the package summary)
+            if config.nix.nix_profile_enabled && !config.nix.home_manager_enabled {
+                sync_nix_profile(paths, &config, true, json)?;
             }
 
             println!();
@@ -2854,6 +2864,11 @@ fn sync_nix_profile(paths: &ConfigPaths, config: &Config, dry_run: bool, json: b
 
     if to_install.is_empty() && !json {
         println!("  {} All nix packages already in sync", "✓".green());
+    }
+
+    // Best-effort check that GUI packages will appear in app launchers
+    if let Err(e) = crate::nix::verify_nix_gui_desktop_entries(config, paths, json) {
+        log::warn!("Failed to verify nix GUI desktop entries: {}", e);
     }
 
     Ok(())

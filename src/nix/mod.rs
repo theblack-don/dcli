@@ -358,6 +358,99 @@ pub fn collect_nix_packages(config: &Config, paths: &ConfigPaths) -> Result<Vec<
     Ok(packages)
 }
 
+/// Collect GUI nix package names from the host config and enabled modules
+pub fn collect_nix_gui_packages(config: &Config, paths: &ConfigPaths) -> Result<Vec<String>> {
+    let mut names: Vec<String> = Vec::new();
+
+    for pkg in &config.nix_gui_packages {
+        if !names.contains(pkg) {
+            names.push(pkg.clone());
+        }
+    }
+
+    for module_name in &config.enabled_modules {
+        let Some(module_path) = crate::package::find_module_path(&paths.modules_dir(), module_name)
+        else {
+            continue; // get_declared_packages already warns about missing modules
+        };
+
+        match crate::config::load_module(&module_path) {
+            Ok(module) => {
+                for pkg in module.nix_gui_packages() {
+                    if !names.contains(pkg) {
+                        names.push(pkg.clone());
+                    }
+                }
+            }
+            Err(e) => log::warn!("Failed to load module '{}': {}", module_name, e),
+        }
+    }
+
+    Ok(names)
+}
+
+/// Verify that each GUI nix package provides a .desktop entry in the nix
+/// profile, so it can appear in application launchers.
+///
+/// GUI apps installed via `nix profile` on non-NixOS systems depend on the
+/// profile's `share/applications` being part of `XDG_DATA_DIRS`. This check
+/// surfaces missing desktop entries (or a missing re-login) early instead of
+/// leaving users with packages that never show up in their launcher.
+pub fn verify_nix_gui_desktop_entries(
+    config: &Config,
+    paths: &ConfigPaths,
+    json: bool,
+) -> Result<()> {
+    let gui_packages = collect_nix_gui_packages(config, paths)?;
+
+    if gui_packages.is_empty() || json {
+        return Ok(());
+    }
+
+    let apps_dir = match home_dir() {
+        Some(home) => home.join(".nix-profile/share/applications"),
+        None => return Ok(()),
+    };
+
+    let desktop_files: Vec<String> = std::fs::read_dir(&apps_dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|name| name.ends_with(".desktop"))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    println!();
+    println!("{}", "Nix GUI desktop integration:".blue());
+
+    for pkg in &gui_packages {
+        let needle = pkg.to_ascii_lowercase();
+        match desktop_files
+            .iter()
+            .find(|file| file.to_ascii_lowercase().contains(&needle))
+        {
+            Some(file) => {
+                println!("  {} {} → {}", "✓".green(), pkg, file);
+            }
+            None => {
+                println!(
+                    "  {} {}: no desktop entry in {}",
+                    "!".yellow(),
+                    pkg,
+                    apps_dir.display()
+                );
+                println!("      It can still be launched from a terminal, but may not appear");
+                println!("      in application launchers. A logout/login may be needed if");
+                println!("      this is the first nix GUI package.");
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Generate dcli-packages.nix file
 pub fn generate_dcli_packages_nix(packages: &[String], output_path: &Path) -> Result<()> {
     let mut content = String::from("{ pkgs, ... }:\n{\n  home.packages = with pkgs; [\n");
