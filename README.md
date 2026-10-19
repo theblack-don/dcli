@@ -475,6 +475,14 @@ update_hooks:
   post_update: "scripts/post-update.sh" # Run after system update
   behavior: ask                          # ask | always | once | skip
   devel: false                           # Update VCS packages (-git, -svn, etc.)
+
+# NVIDIA driver protection (Fedora / dnf only, optional)
+nvidia:
+  enabled: true           # Check kernel/driver sync before updates
+  driver: auto            # auto | akmod | kmod | dkms | proprietary
+  check_updates: true     # Report newer driver versions before updating
+  notify: true            # Desktop notification when module compilation finishes
+  # installer_path: ~/Downloads/NVIDIA-Linux-x86_64-*.run  # Only for .run installs
 ```
 
 ### Lua Configuration (Advanced)
@@ -801,6 +809,55 @@ dcli update --devel       # Update -git packages (overrides config)
 dcli hooks list           # Shows update hooks too
 dcli hooks reset update_pre    # Reset pre-update hook
 dcli hooks skip update_post    # Skip post-update hook
+```
+
+### NVIDIA Driver Protection (Fedora)
+
+On Fedora/dnf systems, `dcli update` can guard NVIDIA driver updates, which are
+a common source of "black screen after kernel update" breakage. Enable it in the
+host configuration:
+
+```yaml
+# NVIDIA driver protection (Fedora / dnf only)
+nvidia:
+  enabled: true           # Check kernel/driver sync before updates
+  driver: auto            # auto | akmod | kmod | dkms | proprietary
+  check_updates: true     # Check the driver repo / nvidia.com for newer versions
+  notify: true            # Desktop notification when a module build finishes
+  # installer_path: ~/Downloads/NVIDIA-Linux-x86_64-*.run  # Only for .run installs
+```
+
+Nix host configurations use the same options as an attribute set:
+
+```nix
+nvidia = {
+  enabled = true;
+  driver = "auto";         # auto | akmod | kmod | dkms | proprietary
+  check_updates = true;
+  notify = true;
+};
+```
+
+What it does during `dcli update`:
+
+1. **Pre-update check** — verifies that the installed NVIDIA driver matches the
+   module built for the running kernel, and that any newer kernel that is
+   already installed also has a matching module. If not, dcli prints the exact
+   remediation command (e.g. `sudo akmods --force --kernels ...`) and asks
+   before continuing.
+2. **Newer driver report** — for RPM packages it queries dnf for a newer
+   driver version; for `.run` installs it checks NVIDIA's download site.
+3. **Post-update build** — builds the kernel modules for any installed kernel
+   that is missing one (akmods, DKMS or the `.run` installer) and sends a
+   desktop notification when the compilation finishes, so it is safe to reboot.
+
+Detection covers RPMFusion `akmod-nvidia`, prebuilt `kmod-nvidia` (EL), DKMS
+packages such as the NVIDIA network repo's `kmod-nvidia-open-dkms`, and the
+proprietary `.run` installer.
+
+```bash
+dcli update                # Runs the NVIDIA check when enabled
+dcli update --no-nvidia    # Skip the check and the post-update module build
 ```
 
 ---

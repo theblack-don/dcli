@@ -133,7 +133,7 @@ fn validate_config_structure(
         "flatpak_packages", "nix_packages", "nix_gui_packages", "exclude", "additional_packages", "auto_prune",
         "module_processing", "strict_package_order", "services", "enabled_service_profiles",
         "flatpak_scope", "update_hooks", "default_apps", "theming", "editor", "package_manager",
-        "aur_helper", "sync_sudo", "auto_commit", "nix", "config_backups", "system_backups",
+        "aur_helper", "sync_sudo", "auto_commit", "nix", "nvidia", "config_backups", "system_backups",
         "run_hooks_as_user",
     ];
 

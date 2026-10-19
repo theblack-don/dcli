@@ -144,8 +144,8 @@ pub fn generate_config_nix(hostname: &str, package_manager: &str) -> String {
     # "bat"
   ];
 
-  # GUI nix packages (installed via nix profile; dcli verifies their
-  # desktop entries so they show up in app launchers)
+  # GUI nix packages (installed via nix profile; dcli creates launch wrappers
+  # that use the host GPU libraries so they render correctly on non-NixOS)
   nix_gui_packages = [
     # "ghostty"
   ];
@@ -180,6 +180,17 @@ pub fn generate_config_nix(hostname: &str, package_manager: &str) -> String {
     home_manager_enabled = false;
     flake_enabled = false;
   }};
+
+  # NVIDIA driver protection (optional - Fedora/dnf only)
+  # Checks that the kernel and NVIDIA driver are in sync before updating, builds
+  # missing kernel modules after the update and notifies when the build finishes.
+  # nvidia = {{
+  #   enabled = true;         # Enable the checks during 'dcli update'
+  #   driver = "auto";        # auto | akmod | kmod | dkms | proprietary
+  #   check_updates = true;   # Report newer driver versions before updating
+  #   notify = true;          # Desktop notification when a module build finishes
+  #   # installer_path = "~/Downloads/NVIDIA-Linux-x86_64-*.run";  # Only for .run installs
+  # }};
 }}"#,
         hostname = hostname,
         package_manager = package_manager,
@@ -207,8 +218,8 @@ pub fn generate_module_nix(name: &str) -> String {
     # "bat"
   ];
 
-  # GUI nix packages (installed via nix profile; dcli verifies their
-  # desktop entries so they show up in app launchers)
+  # GUI nix packages (installed via nix profile; dcli creates launch wrappers
+  # that use the host GPU libraries so they render correctly on non-NixOS)
   nix_gui_packages = [
     # "ghostty"
   ];

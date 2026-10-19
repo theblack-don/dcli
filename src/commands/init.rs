@@ -305,7 +305,17 @@ packages:
 # update_hooks:
 #   pre_update: "scripts/pre-update.sh"   # Run before system update
 #   post_update: "scripts/post-update.sh" # Run after update
-#   behavior: ask                          # Options: ask, always, once, skip"#
+#   behavior: ask                          # Options: ask, always, once, skip
+
+# NVIDIA driver protection (optional - Fedora/dnf only)
+# Checks that the kernel and NVIDIA driver are in sync before updating, builds
+# missing kernel modules after the update and notifies when the build finishes.
+# nvidia:
+#   enabled: true          # Enable the checks during 'dcli update'
+#   driver: auto           # auto | akmod | kmod | dkms | proprietary
+#   check_updates: true    # Report newer driver versions before updating
+#   notify: true           # Desktop notification when a module build finishes
+#   # installer_path: ~/Downloads/NVIDIA-Linux-x86_64-*.run   # Only for .run installs"#
             ),
         };
 

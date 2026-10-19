@@ -7,6 +7,7 @@ mod lua;
 mod module;
 mod nix;
 mod nix_eval;
+mod nvidia;
 mod package;
 mod progress;
 mod service_profile;
@@ -126,6 +127,10 @@ enum Commands {
         /// Update VCS packages (e.g., -git packages) by passing --devel to AUR helper
         #[arg(long)]
         devel: bool,
+
+        /// Skip the NVIDIA driver/kernel sync check and module build (Fedora/dnf)
+        #[arg(long)]
+        no_nvidia: bool,
     },
 
     /// Add unmanaged installed packages to system-packages.yaml
@@ -574,8 +579,9 @@ fn main() -> Result<()> {
             no_backup,
             no_hooks,
             devel,
+            no_nvidia,
         } => {
-            commands::update::run(&paths, no_backup, no_hooks, devel)?;
+            commands::update::run(&paths, no_backup, no_hooks, devel, no_nvidia)?;
         }
         Commands::Merge {
             dry_run,

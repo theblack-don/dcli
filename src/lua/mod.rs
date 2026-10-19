@@ -1533,6 +1533,7 @@ fn extract_config(table: &Table) -> Result<Config> {
         sync_sudo,
         auto_commit,
         nix,
+        nvidia: crate::config::NvidiaConfig::default(),
     })
 }
 

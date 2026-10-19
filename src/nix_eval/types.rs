@@ -158,6 +158,8 @@ pub struct NixConfigRaw {
     #[serde(default)]
     pub nix: Option<NixNixConfigRaw>,
     #[serde(default)]
+    pub nvidia: Option<NixNvidiaConfigRaw>,
+    #[serde(default)]
     pub config_backups: Option<NixConfigBackupsRaw>,
     #[serde(default)]
     pub system_backups: Option<NixSystemBackupsRaw>,
@@ -309,6 +311,22 @@ pub struct NixNixConfigRaw {
     pub nixpkgs_channel: Option<String>,
     #[serde(default)]
     pub home_manager_channel: Option<String>,
+}
+
+/// NVIDIA driver update protection (Fedora/dnf only)
+#[derive(Debug, Clone, Deserialize)]
+pub struct NixNvidiaConfigRaw {
+    #[serde(default)]
+    pub enabled: bool,
+    /// "auto" | "akmod" | "kmod" | "dkms" | "proprietary"
+    #[serde(default)]
+    pub driver: Option<String>,
+    #[serde(default = "default_true_serde")]
+    pub check_updates: bool,
+    #[serde(default = "default_true_serde")]
+    pub notify: bool,
+    #[serde(default)]
+    pub installer_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -710,6 +728,24 @@ impl NixConfigRaw {
             crate::config::NixConfig::default()
         };
 
+        let nvidia = if let Some(n) = self.nvidia {
+            crate::config::NvidiaConfig {
+                enabled: n.enabled,
+                driver: match n.driver.as_deref() {
+                    Some("akmod") => crate::config::NvidiaDriverType::Akmod,
+                    Some("kmod") => crate::config::NvidiaDriverType::Kmod,
+                    Some("dkms") => crate::config::NvidiaDriverType::Dkms,
+                    Some("proprietary") => crate::config::NvidiaDriverType::Proprietary,
+                    _ => crate::config::NvidiaDriverType::Auto,
+                },
+                check_updates: n.check_updates,
+                notify: n.notify,
+                installer_path: n.installer_path,
+            }
+        } else {
+            crate::config::NvidiaConfig::default()
+        };
+
         let package_manager = self.package_manager.and_then(|s| match s.as_str() {
             "pacman" => Some(crate::config::PackageManagerType::Pacman),
             "apt" => Some(crate::config::PackageManagerType::Apt),
@@ -753,6 +789,7 @@ impl NixConfigRaw {
             sync_sudo: self.sync_sudo,
             auto_commit: self.auto_commit,
             nix,
+            nvidia,
         }
     }
 }

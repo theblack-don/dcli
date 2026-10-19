@@ -2866,9 +2866,10 @@ fn sync_nix_profile(paths: &ConfigPaths, config: &Config, dry_run: bool, json: b
         println!("  {} All nix packages already in sync", "✓".green());
     }
 
-    // Best-effort check that GUI packages will appear in app launchers
-    if let Err(e) = crate::nix::verify_nix_gui_desktop_entries(config, paths, json) {
-        log::warn!("Failed to verify nix GUI desktop entries: {}", e);
+    // Best-effort: ensure GUI packages have host-library wrappers and
+    // launcher entries so they render correctly on non-NixOS systems
+    if let Err(e) = crate::nix::sync_nix_gui_integration(config, paths, dry_run, json) {
+        log::warn!("Failed to sync nix GUI integration: {}", e);
     }
 
     Ok(())

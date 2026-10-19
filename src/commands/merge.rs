@@ -921,6 +921,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> R
             sync_sudo: false,
             auto_commit: false,
             nix: crate::config::NixConfig::default(),
+            nvidia: crate::config::NvidiaConfig::default(),
         }
     };
 
@@ -1272,6 +1273,7 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             sync_sudo: false,
             auto_commit: false,
             nix: crate::config::NixConfig::default(),
+            nvidia: crate::config::NvidiaConfig::default(),
         }
     };
 

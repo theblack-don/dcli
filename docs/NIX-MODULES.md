@@ -122,9 +122,9 @@ attribute set. The available fields are:
   ];
 
   nix_gui_packages = [
-    "ghostty"                        # GUI apps: installed via nix profile,
-                                     # and dcli verifies their desktop entries
-                                     # show up in your app launcher
+    "ghostty"                        # GUI apps: installed via nix profile and
+                                     # wrapped to use host GPU libraries
+                                     # (nixGL-style) so they render correctly
   ];
 
   deb_packages = [
