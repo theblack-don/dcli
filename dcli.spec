@@ -1,7 +1,7 @@
 %global crate dcli
 
 Name:           dcli
-Version:        0.2.5
+Version:        0.2.6
 Release:        1%{?dist}
 Summary:        A declarative package management CLI tool for Linux
 
@@ -54,6 +54,8 @@ install -Dpm 0644 _dcli %{buildroot}%{_datadir}/zsh/site-functions/_dcli
 %{_datadir}/zsh/site-functions/_dcli
 
 %changelog
+* Mon Oct 19 2026 Don <theblackdonatello@gmail.com> - 0.2.6-1
+- Update to 0.2.6
 * Mon Oct 19 2026 Don <theblackdonatello@gmail.com> - 0.2.5-1
 - Update to 0.2.5
 * Mon Oct 19 2026 Don <theblackdonatello@gmail.com> - 0.2.4-1
