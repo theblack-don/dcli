@@ -1512,6 +1512,7 @@ fn extract_config(table: &Table) -> Result<Config> {
         exclude,
         additional_packages,
         nix_gui_packages: Vec::new(),
+        nix_wrapped_packages: Vec::new(),
         backup_tool,
         snapper_config,
         flatpak_scope,

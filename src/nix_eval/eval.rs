@@ -130,7 +130,7 @@ fn validate_config_structure(
 
     let valid_fields: &[&str] = &[
         "host", "description", "import", "enabled_modules", "packages",
-        "flatpak_packages", "nix_packages", "nix_gui_packages", "exclude", "additional_packages", "auto_prune",
+        "flatpak_packages", "nix_packages", "nix_gui_packages", "nix_wrapped_packages", "exclude", "additional_packages", "auto_prune",
         "module_processing", "strict_package_order", "services", "enabled_service_profiles",
         "flatpak_scope", "update_hooks", "default_apps", "theming", "editor", "package_manager",
         "aur_helper", "sync_sudo", "auto_commit", "nix", "nvidia", "config_backups", "system_backups",
@@ -138,7 +138,7 @@ fn validate_config_structure(
     ];
 
     let module_valid_fields: &[&str] = &[
-        "description", "packages", "flatpak_packages", "nix_packages", "nix_gui_packages", "deb_packages",
+        "description", "packages", "flatpak_packages", "nix_packages", "nix_gui_packages", "nix_wrapped_packages", "deb_packages",
         "conflicts", "services", "pre_install_hook", "post_install_hook", "hook_behavior",
         "pre_hook_behavior", "post_hook_behavior", "post_disable_hook", "post_disable_behavior",
         "run_hooks_as_user", "dotfiles", "dotfiles_sync", "author", "version", "category", "tags",

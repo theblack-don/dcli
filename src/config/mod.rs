@@ -124,11 +124,15 @@ pub struct Config {
     #[serde(default)]
     pub auto_commit: bool,
 
-    /// Nix GUI packages installed via nix profile. They install the same way
-    /// as nix_packages; after sync, dcli verifies their desktop entries are
-    /// available so they show up in application launchers.
+    /// Nix GUI packages installed via nix profile. After sync, dcli creates
+    /// launcher entries for them; the nix graphics stack is used by default.
     #[serde(default)]
-    pub nix_gui_packages: Vec<String>,
+    pub nix_gui_packages: Vec<NixGuiPackage>,
+
+    /// Nix GUI packages wrapped to use the host GPU libraries (nixGL-style)
+    /// so their GL context works reliably on non-NixOS systems.
+    #[serde(default)]
+    pub nix_wrapped_packages: Vec<NixGuiPackage>,
 
     /// Nix package manager and home-manager integration
     #[serde(default)]
@@ -137,6 +141,23 @@ pub struct Config {
     /// NVIDIA driver update protection (Fedora/dnf only)
     #[serde(default)]
     pub nvidia: NvidiaConfig,
+}
+
+/// A GUI nix package, optionally opting out of the host-library wrapper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NixGuiPackage {
+    /// Package attribute name (e.g. "ghostty")
+    pub name: String,
+
+    /// Wrap the app so it uses the host GPU libraries (default: true).
+    /// Disable for apps that work with the Nix-provided graphics stack;
+    /// some older toolkits (e.g. GTK2) abort when host libraries are mixed in.
+    #[serde(default = "default_gui_wrapper")]
+    pub wrapper: bool,
+}
+
+fn default_gui_wrapper() -> bool {
+    true
 }
 
 fn default_snapper_config() -> String {
@@ -302,6 +323,12 @@ impl Config {
             }
         }
 
+        // Merge nix_wrapped_packages (deduplicate)
+        for pkg in other.nix_wrapped_packages {
+            if !self.nix_wrapped_packages.contains(&pkg) {
+                self.nix_wrapped_packages.push(pkg);
+            }
+        }
         // For scalar values: main file wins (only use import if main is None/default)
         #[allow(deprecated)]
         if self.backup_tool.is_none() && other.backup_tool.is_some() {
@@ -1133,8 +1160,10 @@ pub struct DynamicModule {
     pub path: PathBuf,
     pub description: String,
     pub packages: Vec<PackageEntry>,
-    /// Nix GUI packages (verified for desktop entries after sync)
-    pub nix_gui_packages: Vec<String>,
+    /// Nix GUI packages (launcher entries; nix graphics stack)
+    pub nix_gui_packages: Vec<NixGuiPackage>,
+    /// Nix GUI packages wrapped for host GPU libraries
+    pub nix_wrapped_packages: Vec<NixGuiPackage>,
     pub deb_packages: Vec<String>,
     pub services: ServicesConfig,
     pub conflicts: Vec<String>,
@@ -1304,9 +1333,17 @@ impl ModuleStructure {
     }
 
     /// Get Nix GUI packages (empty for non-Nix formats)
-    pub fn nix_gui_packages(&self) -> &[String] {
+    pub fn nix_gui_packages(&self) -> &[NixGuiPackage] {
         match self {
             ModuleStructure::Nix(dyn_mod) => &dyn_mod.nix_gui_packages,
+            _ => &[],
+        }
+    }
+
+    /// Get wrapped Nix GUI packages (empty for non-Nix formats)
+    pub fn nix_wrapped_packages(&self) -> &[NixGuiPackage] {
+        match self {
+            ModuleStructure::Nix(dyn_mod) => &dyn_mod.nix_wrapped_packages,
             _ => &[],
         }
     }

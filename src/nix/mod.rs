@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
 
-use crate::config::{Config, ConfigPaths, PackageManagerType, PackageType};
+use crate::config::{Config, ConfigPaths, NixGuiPackage, PackageManagerType, PackageType};
 
 /// Check if nix is installed
 pub fn is_nix_installed() -> bool {
@@ -358,13 +358,22 @@ pub fn collect_nix_packages(config: &Config, paths: &ConfigPaths) -> Result<Vec<
     Ok(packages)
 }
 
-/// Collect GUI nix package names from the host config and enabled modules
-pub fn collect_nix_gui_packages(config: &Config, paths: &ConfigPaths) -> Result<Vec<String>> {
-    let mut names: Vec<String> = Vec::new();
+/// Collect GUI nix packages from the host config and enabled modules
+pub fn collect_nix_gui_packages(
+    config: &Config,
+    paths: &ConfigPaths,
+) -> Result<Vec<NixGuiPackage>> {
+    let mut packages: Vec<NixGuiPackage> = Vec::new();
 
     for pkg in &config.nix_gui_packages {
-        if !names.contains(pkg) {
-            names.push(pkg.clone());
+        if !packages.iter().any(|p| p.name == pkg.name) {
+            packages.push(pkg.clone());
+        }
+    }
+
+    for pkg in &config.nix_wrapped_packages {
+        if !packages.iter().any(|p| p.name == pkg.name) {
+            packages.push(pkg.clone());
         }
     }
 
@@ -377,8 +386,13 @@ pub fn collect_nix_gui_packages(config: &Config, paths: &ConfigPaths) -> Result<
         match crate::config::load_module(&module_path) {
             Ok(module) => {
                 for pkg in module.nix_gui_packages() {
-                    if !names.contains(pkg) {
-                        names.push(pkg.clone());
+                    if !packages.iter().any(|p| p.name == pkg.name) {
+                        packages.push(pkg.clone());
+                    }
+                }
+                for pkg in module.nix_wrapped_packages() {
+                    if !packages.iter().any(|p| p.name == pkg.name) {
+                        packages.push(pkg.clone());
                     }
                 }
             }
@@ -386,7 +400,7 @@ pub fn collect_nix_gui_packages(config: &Config, paths: &ConfigPaths) -> Result<
         }
     }
 
-    Ok(names)
+    Ok(packages)
 }
 
 /// Find a desktop entry for a package in the nix profile (username-based)
@@ -512,16 +526,61 @@ pub fn sync_nix_gui_integration(
     println!("{}", "Nix GUI integration:".blue());
 
     for pkg in &gui_packages {
-        let wrapper = home.join(".local/bin").join(pkg);
+        let wrapper = home.join(".local/bin").join(&pkg.name);
 
-        if dry_run {
-            println!("  → {}: would create wrapper {}", pkg, wrapper.display());
+        // Some apps (e.g. GTK2-based ones) abort when host libraries are
+        // mixed into the Nix stack; they can opt out of the wrapper.
+        if !pkg.wrapper {
+            if dry_run {
+                println!(
+                    "  → {}: would use the nix binary directly (no wrapper)",
+                    pkg.name
+                );
+                continue;
+            }
+
+            let mut removed = Vec::new();
+            if wrapper.exists() && std::fs::remove_file(&wrapper).is_ok() {
+                removed.push("wrapper");
+            }
+            if let Some(src) = find_profile_desktop_file(&pkg.name) {
+                if let Some(name) = src.file_name() {
+                    let dst = home.join(".local/share/applications").join(name);
+                    if dst.exists() && std::fs::remove_file(&dst).is_ok() {
+                        removed.push("desktop entry");
+                    }
+                }
+            }
+
+            if removed.is_empty() {
+                println!(
+                    "  {} {} → unwrapped (nix binary used directly)",
+                    "✓".green(),
+                    pkg.name
+                );
+            } else {
+                println!(
+                    "  {} {} → unwrapped (removed stale {})",
+                    "✓".green(),
+                    pkg.name,
+                    removed.join(" + ")
+                );
+            }
             continue;
         }
 
-        write_gui_wrapper(pkg, &wrapper)?;
+        if dry_run {
+            println!(
+                "  → {}: would create wrapper {}",
+                pkg.name,
+                wrapper.display()
+            );
+            continue;
+        }
 
-        match find_profile_desktop_file(pkg) {
+        write_gui_wrapper(&pkg.name, &wrapper)?;
+
+        match find_profile_desktop_file(&pkg.name) {
             Some(src) => match rewrite_desktop_entry(&src, &wrapper) {
                 Ok(dst) => {
                     let file = dst
@@ -529,13 +588,13 @@ pub fn sync_nix_gui_integration(
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    println!("  {} {} → wrapper + {}", "✓".green(), pkg, file);
+                    println!("  {} {} → wrapper + {}", "✓".green(), pkg.name, file);
                 }
                 Err(e) => {
                     println!(
                         "  {} {} → wrapper (desktop entry failed: {})",
                         "!".yellow(),
-                        pkg,
+                        pkg.name,
                         e
                     );
                 }
@@ -544,7 +603,7 @@ pub fn sync_nix_gui_integration(
                 println!(
                     "  {} {} → wrapper (no desktop entry in profile)",
                     "✓".green(),
-                    pkg
+                    pkg.name
                 );
             }
         }

@@ -1,6 +1,6 @@
 <!--# dcli-->
 
-**A declarative package management tool for Linux** that brings NixOS-style configuration management to Arch Linux and Debian/Ubuntu-based distributions. Define your entire system in YAML files, organize packages into reusable modules, and sync your setup across multiple machines with confidence. No more manually tracking what you installed - your configuration is the source of truth.
+**A declarative package management tool for Linux** that brings NixOS-style configuration management to Arch Linux and Debian/Ubuntu-based distributions. Define your entire system in YAML, Lua, or Nix files, organize packages into reusable modules, and sync your setup across multiple machines with confidence. No more manually tracking what you installed - your configuration is the source of truth.
 
 **Supported Package Managers:**
 - **Pacman** (Arch Linux, Manjaro, EndeavourOS, etc.)
@@ -51,6 +51,7 @@ If dcli saves you time or makes your Arch life easier, consider supporting devel
 - **Module System** - Organize packages into reusable modules (gaming, development, etc.)
 - **Host-Specific Configs** - Different package sets per machine with shared modules
 - **Flatpak Support** - Seamlessly manage flatpak apps alongside pacman packages
+- **Nix Packages** - Install CLI and GUI apps via `nix profile`, with host-GPU wrappers for apps that need them
 - **Safe Merge** - Capture manually installed packages without dependencies
 - **Dependency Tracking** - Optional `--include-deps` flag to capture all dependencies in a separate module
 - **Conflict Detection** - Prevents enabling conflicting modules
@@ -215,6 +216,21 @@ cargo build --release --locked --all-features
 
 This produces `target/release/dcli` with Lua and Nix scripting compiled in (vendored Lua 5.4).
 
+### Developer build (distrobox)
+
+For local development, `build.sh` builds the release binary inside a distrobox
+container and installs it to `~/.local/bin` — no host Rust toolchain required:
+
+```bash
+./build.sh              # build, prompt to install
+./build.sh --yes        # build and install without prompting
+./build.sh --system     # install to /usr/local/bin with sudo instead
+```
+
+Override the container with `DCLI_BUILD_IMAGE` / `DCLI_BUILD_CONTAINER` if
+needed. `~/.local/bin` takes precedence over `/usr/bin`, so the dev build
+shadows a system/COPR install.
+
 ---
 
 ## Quick Start
@@ -359,6 +375,9 @@ dcli save-config               # Backup current config
 dcli restore-config            # Interactive restore (TUI)
 ```
 
+Config backups include the pointer file (`config.yaml`, `config.lua`, or
+`config.nix`), the active host file, modules, scripts, dotfiles, and state.
+
 **System Snapshots:**
 ```bash
 dcli backup                    # Create system snapshot
@@ -388,6 +407,7 @@ dcli repo status               # Show git status
 ### Maintenance
 
 ```bash
+dcli nix install               # Install Nix (and Home Manager if enabled)
 dcli self-update               # Update dcli itself
 dcli help                      # Show help
 dcli <command> --json          # JSON output for scripting
@@ -546,6 +566,45 @@ return {
 - Modules can be YAML, Lua, or Nix (mix and match)
 - Host files can import all formats
 - Use YAML for simple configs, Lua for complex logic, Nix for Nix ecosystem integration
+
+### Nix Configuration (Advanced)
+
+Nix-based host files (and modules) support three package lists:
+
+```nix
+nix_packages = [
+  "helix"          # CLI packages installed via nix profile
+];
+
+nix_gui_packages = [
+  "goverlay"       # GUI apps using the Nix graphics stack
+];
+
+nix_wrapped_packages = [
+  "ghostty"        # GUI apps wrapped with the host GPU libraries
+];
+```
+
+All three are installed with `nix profile` during `dcli sync`. For GUI packages,
+dcli also creates `~/.local/bin/<app>` launchers and writes matching `.desktop`
+entries to `~/.local/share/applications/`.
+
+`nix_gui_packages` uses the Nix-provided graphics stack, which works for most
+apps. `nix_wrapped_packages` instead runs the app against the host GPU
+libraries — the same approach nixGL uses on non-NixOS. Use it when the Nix
+stack cannot create a GL context, a common issue on NVIDIA systems after a
+driver update.
+
+Either list also accepts the object form to override wrapping per package:
+
+```nix
+nix_gui_packages = [
+  { name = "some-app"; wrapper = true; }
+];
+```
+
+`dcli sync --dry-run` previews nix package and wrapper changes without making
+them.
 
 ---
 
@@ -744,7 +803,7 @@ return {
 }
 ```
 
-Nix modules have access to the same `system` facts API as Lua (`system.hardware.*`, `system.system.*`, etc.). Nix files are evaluated via `nix-instantiate` and support the same package types as YAML.
+Nix modules have access to the same `system` facts API as Lua (`system.hardware.*`, `system.system.*`, etc.). Nix files are evaluated via `nix-instantiate` and support the same package types as YAML, plus `nix_packages`, `nix_gui_packages`, and `nix_wrapped_packages` with the same semantics as host files.
 
 See [LUA-MODULES.md](LUA-MODULES.md) for complete Lua documentation and examples.
 
@@ -1615,6 +1674,15 @@ dcli sync                          # Installs packages & syncs dotfiles
 - Nix modules access the same `system` facts API for hardware detection
 - Evaluated via `nix-instantiate` for zero runtime dependencies
 - Mix and match Nix, Lua, and YAML modules in the same setup
+
+**Nix GUI Packages & Host-GPU Wrappers** 🖥️
+- `nix_gui_packages` installs GUI apps via nix profile with launcher entries
+- `nix_wrapped_packages` wraps GUI apps to use the host GPU libraries
+  (nixGL-style) so they render correctly on non-NixOS systems
+- Per-entry `{ name = "..."; wrapper = true|false; }` overrides either list
+- `dcli sync --dry-run` previews nix package and wrapper changes
+- Config backups now include Nix/Lua config files
+- `dcli nix install` now works on systems where Nix isn't installed yet
 
 **Enhanced Commands** 📊
 - `dcli status` now shows services, default apps, and module processing mode

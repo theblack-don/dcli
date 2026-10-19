@@ -122,9 +122,16 @@ attribute set. The available fields are:
   ];
 
   nix_gui_packages = [
-    "ghostty"                        # GUI apps: installed via nix profile and
-                                     # wrapped to use host GPU libraries
-                                     # (nixGL-style) so they render correctly
+    "goverlay"                       # GUI apps: installed via nix profile;
+                                     # use the Nix graphics stack by default
+  ];
+
+  nix_wrapped_packages = [
+    "ghostty"                        # GUI apps wrapped to use the host GPU
+                                     # libraries (nixGL-style) when the Nix
+                                     # stack cannot create a GL context
+    # Per-entry override (works in either list):
+    # { name = "some-app"; wrapper = true; }
   ];
 
   deb_packages = [

@@ -42,6 +42,7 @@ pub fn load_nix_module_as_module_structure(path: &Path) -> Result<ModuleStructur
         description: nix_module.description,
         packages: nix_module.packages,
         nix_gui_packages: nix_module.nix_gui_packages,
+        nix_wrapped_packages: nix_module.nix_wrapped_packages,
         deb_packages: nix_module.deb_packages,
         services: nix_module.services,
         conflicts: nix_module.conflicts,
@@ -85,7 +86,12 @@ pub fn load_nix_directory_module(
     }
     for gp in &raw.nix_gui_packages {
         // GUI packages install like other nix packages
-        let name = crate::nix_eval::types::extract_name_from_store_path(gp);
+        let name = crate::nix_eval::types::extract_name_from_store_path(gp.name());
+        packages.push(PackageEntry::with_type(name, PackageType::Nix));
+    }
+    for gp in &raw.nix_wrapped_packages {
+        // Wrapped GUI packages install the same way
+        let name = crate::nix_eval::types::extract_name_from_store_path(gp.name());
         packages.push(PackageEntry::with_type(name, PackageType::Nix));
     }
 
@@ -144,9 +150,14 @@ pub fn generate_config_nix(hostname: &str, package_manager: &str) -> String {
     # "bat"
   ];
 
-  # GUI nix packages (installed via nix profile; dcli creates launch wrappers
-  # that use the host GPU libraries so they render correctly on non-NixOS)
+  # GUI nix packages (installed via nix profile; nix graphics stack)
   nix_gui_packages = [
+    # "goverlay"
+    # {{ name = "some-app"; wrapper = true; }}
+  ];
+
+  # GUI nix packages wrapped to use the host GPU libraries (nixGL-style)
+  nix_wrapped_packages = [
     # "ghostty"
   ];
 
@@ -218,9 +229,14 @@ pub fn generate_module_nix(name: &str) -> String {
     # "bat"
   ];
 
-  # GUI nix packages (installed via nix profile; dcli creates launch wrappers
-  # that use the host GPU libraries so they render correctly on non-NixOS)
+  # GUI nix packages (installed via nix profile; nix graphics stack)
   nix_gui_packages = [
+    # "goverlay"
+    # {{ name = "some-app"; wrapper = true; }}
+  ];
+
+  # GUI nix packages wrapped to use the host GPU libraries (nixGL-style)
+  nix_wrapped_packages = [
     # "ghostty"
   ];
 

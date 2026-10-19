@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::config::{
-    Config, DotfileEntry, FlatpakScope, ModuleManifest, ModuleProcessing, PackageEntry,
-    PackageType, RunHooksAsUser, ServiceScope, ServicesConfig,
+    Config, DotfileEntry, FlatpakScope, ModuleManifest, ModuleProcessing, NixGuiPackage,
+    PackageEntry, PackageType, RunHooksAsUser, ServiceScope, ServicesConfig,
 };
 
 #[derive(Debug, Clone)]
@@ -12,8 +12,10 @@ pub struct NixModule {
     pub path: PathBuf,
     pub description: String,
     pub packages: Vec<PackageEntry>,
-    /// Nix GUI packages (verified for desktop entries after sync)
-    pub nix_gui_packages: Vec<String>,
+    /// Nix GUI packages (launcher entries; nix graphics stack)
+    pub nix_gui_packages: Vec<NixGuiPackage>,
+    /// Nix GUI packages wrapped for host GPU libraries
+    pub nix_wrapped_packages: Vec<NixGuiPackage>,
     pub deb_packages: Vec<String>,
     pub services: ServicesConfig,
     pub conflicts: Vec<String>,
@@ -101,6 +103,41 @@ pub enum NixErrorKind {
     AccessDenied,
 }
 
+/// A GUI package entry in a Nix config: either a plain name or
+/// `{ name = "..."; wrapper = true|false; }`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum NixGuiPackageEntry {
+    Name(String),
+    Detailed {
+        name: String,
+        #[serde(default)]
+        wrapper: Option<bool>,
+    },
+}
+
+impl NixGuiPackageEntry {
+    fn into_gui_package(self, default_wrapper: bool) -> NixGuiPackage {
+        match self {
+            NixGuiPackageEntry::Name(name) => NixGuiPackage {
+                name,
+                wrapper: default_wrapper,
+            },
+            NixGuiPackageEntry::Detailed { name, wrapper } => NixGuiPackage {
+                name,
+                wrapper: wrapper.unwrap_or(default_wrapper),
+            },
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            NixGuiPackageEntry::Name(name) => name,
+            NixGuiPackageEntry::Detailed { name, .. } => name,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct NixConfigRaw {
@@ -118,7 +155,9 @@ pub struct NixConfigRaw {
     #[serde(default)]
     pub nix_packages: Vec<String>,
     #[serde(default)]
-    pub nix_gui_packages: Vec<String>,
+    pub nix_gui_packages: Vec<NixGuiPackageEntry>,
+    #[serde(default)]
+    pub nix_wrapped_packages: Vec<NixGuiPackageEntry>,
     #[serde(default)]
     pub exclude: Vec<String>,
     #[serde(default)]
@@ -377,7 +416,9 @@ pub struct NixModuleRaw {
     #[serde(default)]
     pub nix_packages: Vec<String>,
     #[serde(default)]
-    pub nix_gui_packages: Vec<String>,
+    pub nix_gui_packages: Vec<NixGuiPackageEntry>,
+    #[serde(default)]
+    pub nix_wrapped_packages: Vec<NixGuiPackageEntry>,
     #[serde(default)]
     pub deb_packages: Vec<String>,
     #[serde(default)]
@@ -585,16 +626,36 @@ impl NixConfigRaw {
             packages.push(PackageEntry::with_type(name, PackageType::Nix));
         }
 
-        // GUI packages install like other nix packages; the names are also
-        // tracked so sync can verify their desktop entries.
-        let nix_gui_packages: Vec<String> = self
+        // GUI packages install like other nix packages; the list they were
+        // declared in decides whether they get a host-library wrapper.
+        let nix_gui_packages: Vec<NixGuiPackage> = self
             .nix_gui_packages
             .iter()
-            .map(|p| extract_name_from_store_path(p))
+            .cloned()
+            .map(|entry| {
+                let pkg = entry.into_gui_package(false);
+                NixGuiPackage {
+                    name: extract_name_from_store_path(&pkg.name),
+                    wrapper: pkg.wrapper,
+                }
+            })
             .collect();
 
-        for gp in &nix_gui_packages {
-            packages.push(PackageEntry::with_type(gp.clone(), PackageType::Nix));
+        let nix_wrapped_packages: Vec<NixGuiPackage> = self
+            .nix_wrapped_packages
+            .iter()
+            .cloned()
+            .map(|entry| {
+                let pkg = entry.into_gui_package(true);
+                NixGuiPackage {
+                    name: extract_name_from_store_path(&pkg.name),
+                    wrapper: pkg.wrapper,
+                }
+            })
+            .collect();
+
+        for gp in nix_gui_packages.iter().chain(nix_wrapped_packages.iter()) {
+            packages.push(PackageEntry::with_type(gp.name.clone(), PackageType::Nix));
         }
 
         let module_processing = match self.module_processing.as_str() {
@@ -768,6 +829,7 @@ impl NixConfigRaw {
             exclude: self.exclude,
             additional_packages,
             nix_gui_packages,
+            nix_wrapped_packages,
             backup_tool: None,
             snapper_config: system_backups.snapper_config.clone(),
             flatpak_scope,
@@ -812,16 +874,36 @@ impl NixModuleRaw {
             packages.push(PackageEntry::with_type(name, PackageType::Nix));
         }
 
-        // GUI packages install like other nix packages; track their names so
-        // desktop entries can be verified after sync.
-        let nix_gui_packages: Vec<String> = self
+        // GUI packages install like other nix packages; the list they were
+        // declared in decides whether they get a host-library wrapper.
+        let nix_gui_packages: Vec<NixGuiPackage> = self
             .nix_gui_packages
             .iter()
-            .map(|p| extract_name_from_store_path(p))
+            .cloned()
+            .map(|entry| {
+                let pkg = entry.into_gui_package(false);
+                NixGuiPackage {
+                    name: extract_name_from_store_path(&pkg.name),
+                    wrapper: pkg.wrapper,
+                }
+            })
             .collect();
 
-        for gp in &nix_gui_packages {
-            packages.push(PackageEntry::with_type(gp.clone(), PackageType::Nix));
+        let nix_wrapped_packages: Vec<NixGuiPackage> = self
+            .nix_wrapped_packages
+            .iter()
+            .cloned()
+            .map(|entry| {
+                let pkg = entry.into_gui_package(true);
+                NixGuiPackage {
+                    name: extract_name_from_store_path(&pkg.name),
+                    wrapper: pkg.wrapper,
+                }
+            })
+            .collect();
+
+        for gp in nix_gui_packages.iter().chain(nix_wrapped_packages.iter()) {
+            packages.push(PackageEntry::with_type(gp.name.clone(), PackageType::Nix));
         }
 
         let services = if let Some(s) = self.services {
@@ -844,6 +926,7 @@ impl NixModuleRaw {
             description: self.description,
             packages,
             nix_gui_packages,
+            nix_wrapped_packages,
             deb_packages: self.deb_packages,
             services,
             conflicts: self.conflicts,
