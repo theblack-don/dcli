@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# build-copr.sh - Bump version, build SRPM, and submit to COPR
+# dcli COPR build via distrobox
+#
+# Bumps the version, builds an SRPM, and submits it to COPR -- all inside a
+# Fedora distrobox container, so no cargo/rpmbuild/copr-cli is needed on the
+# host. Artifacts land in ~/rpmbuild (shared with the container) and copr-cli
+# reuses the host's ~/.config/copr credentials.
 #
 # Usage:
 #   ./build-copr.sh                    # Bump patch, build & submit
@@ -9,25 +14,34 @@
 #   ./build-copr.sh --no-bump          # Don't bump (use current)
 #   ./build-copr.sh --srpm-only        # Only build SRPM locally
 #   ./build-copr.sh --submit           # Submit pre-built SRPM
+#   ./build-copr.sh --help
 #
+# Environment:
+#   DCLI_BUILD_IMAGE      container image   (default: quay.io/fedora/fedora:44)
+#   DCLI_BUILD_CONTAINER  container name    (default: dcli-builder)
+#
+# Removing the builder container (e.g. after changing DCLI_BUILD_IMAGE):
+#   distrobox rm dcli-builder
+
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT="dcli"
+CONTAINER="${DCLI_BUILD_CONTAINER:-dcli-builder}"
+IMAGE="${DCLI_BUILD_IMAGE:-quay.io/fedora/fedora:44}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 NAME="dcli"
 
-SRPM_ONLY=false
-SUBMIT_ONLY=false
-NO_BUMP=false
+SRPM_ONLY=0
+SUBMIT_ONLY=0
+NO_BUMP=0
 BUMP_TYPE="patch"
 EXPLICIT_VERSION=""
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --srpm-only) SRPM_ONLY=true; shift ;;
-        --submit)    SUBMIT_ONLY=true; shift ;;
-        --no-bump)   NO_BUMP=true; shift ;;
+        --srpm-only) SRPM_ONLY=1; shift ;;
+        --submit)    SUBMIT_ONLY=1; shift ;;
+        --no-bump)   NO_BUMP=1; shift ;;
         --bump)
             BUMP_TYPE="$2"
             [[ "$BUMP_TYPE" =~ ^(major|minor|patch)$ ]] || {
@@ -48,15 +62,71 @@ while [[ $# -gt 0 ]]; do
             [[ "$EXPLICIT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
                 echo "Error: --version must be X.Y.Z format"; exit 1; }
             shift ;;
-        *) echo "Unknown argument: $1"; exit 1 ;;
+        -h|--help)
+            sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1 (try --help)" >&2
+            exit 1
+            ;;
     esac
 done
 
-# --- Version bumping ---
+GREEN='\033[0;32m'
+CYAN='\033[0;36m'
+YELLOW='\033[1;33m'
+RED='\033[0;31m'
+NC='\033[0m'
+
+PKGS="rust cargo gcc make pkg-config rpm-build rpmdevtools copr-cli rsync tar gzip"
+
+echo -e "${CYAN}━━━ dcli COPR Build (distrobox) ━━━${NC}"
+
+# Ensure distrobox is installed
+if ! command -v distrobox &>/dev/null; then
+  echo -e "${RED}Error: distrobox not found.${NC}"
+  echo "  Install it: sudo dnf install distrobox"
+  exit 1
+fi
+
+# The container shares $HOME automatically. If the repo physically lives
+# elsewhere (e.g. ~/Projects is a symlink onto another mount), bind-mount the
+# real path at container creation so the build can see it.
+VOLUMES=()
+case "$SCRIPT_DIR" in
+  "$HOME"/*) ;;
+  *) VOLUMES+=(--volume "${SCRIPT_DIR}:${SCRIPT_DIR}") ;;
+esac
+
+# Create or reuse the builder container
+if ! distrobox list 2>/dev/null | grep -q "$CONTAINER"; then
+  echo -e "${YELLOW}Creating distrobox '${CONTAINER}' with Rust + RPM toolchain...${NC}"
+  DBX_NON_INTERACTIVE=1 distrobox create \
+    --name "$CONTAINER" \
+    --image "$IMAGE" \
+    --pull --yes \
+    "${VOLUMES[@]}" \
+    --additional-flags "--userns=keep-id"
+  distrobox enter "$CONTAINER" -- bash -c "sudo dnf install -y ${PKGS}"
+  echo -e "${GREEN}Builder container created.${NC}"
+else
+  echo -e "${GREEN}Using existing builder container '${CONTAINER}'.${NC}"
+  # A container created by ./build.sh already has the Rust toolchain but not
+  # the RPM tooling; probe first so repeated runs skip dnf entirely.
+  if ! distrobox enter "$CONTAINER" -- bash -c \
+      'command -v cargo >/dev/null && command -v rpmbuild >/dev/null \
+        && command -v copr-cli >/dev/null && command -v rsync >/dev/null' 2>/dev/null; then
+    echo -e "${YELLOW}Installing RPM tooling in '${CONTAINER}'...${NC}"
+    distrobox enter "$CONTAINER" -- bash -c "sudo dnf install -y ${PKGS}"
+  fi
+fi
+
+# --- Version bumping (host-side, no toolchain required) ---
 cd "$SCRIPT_DIR"
 CURRENT_VERSION=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
 
-if $NO_BUMP; then
+if [[ "$NO_BUMP" == "1" ]]; then
     NEW_VERSION="$CURRENT_VERSION"
     echo "==> Using current version: ${NEW_VERSION} (no bump)"
 elif [ -n "$EXPLICIT_VERSION" ]; then
@@ -88,18 +158,24 @@ if [ "$NEW_VERSION" != "$CURRENT_VERSION" ]; then
     echo "==> Updated Cargo.toml, dcli.spec, and changelog"
 fi
 
-# Ensure rpmbuild directories exist
+# --- Packaging pipeline, executed inside the container ---
+# Receives: $1 project dir, $2 name, $3 version, $4 srpm-only flag.
+PIPELINE="$(cat <<'EOS'
+set -euo pipefail
+
+project_dir="$1"
+name="$2"
+version="$3"
+srpm_only="$4"
+
+cd "$project_dir"
 mkdir -p "${HOME}/rpmbuild/"{SOURCES,SPECS,SRPMS,RPMS}
 
-TARBALL="${NAME}-${NEW_VERSION}.tar.gz"
-BUILD_DIR="/tmp/copr-build-${NAME}"
+if [[ "$srpm_only" != "1" ]]; then
+    workdir="$(mktemp -d)"
+    trap 'rm -rf "$workdir"' EXIT
 
-# --- Build SRPM ---
-if ! $SUBMIT_ONLY; then
-    echo "==> Preparing source tarball for ${NAME} v${NEW_VERSION}..."
-
-    rm -rf "${BUILD_DIR}"
-    mkdir -p "${BUILD_DIR}/${NAME}-${NEW_VERSION}"
+    echo "==> Preparing source tarball for ${name} v${version}..."
 
     echo "==> Running cargo vendor to ensure dependencies are vendored..."
     # Clean and re-vendor to ensure vendor dir is complete and consistent
@@ -114,46 +190,47 @@ if ! $SUBMIT_ONLY; then
     echo "==> Vendor directory populated successfully"
 
     echo "==> Copying source files..."
+    mkdir -p "${workdir}/${name}-${version}"
     rsync -a --exclude='.git' \
              --exclude='/target' \
              --exclude='*.rpm' \
              --exclude='*.tar.gz' \
-             --exclude='dcli' \
-             --exclude="${BUILD_DIR}" \
-             ./ "${BUILD_DIR}/${NAME}-${NEW_VERSION}/"
+             --exclude="${name}" \
+             ./ "${workdir}/${name}-${version}/"
 
-    cd "${BUILD_DIR}"
     echo "==> Creating tarball..."
-    tar czf "${HOME}/rpmbuild/SOURCES/${TARBALL}" "${NAME}-${NEW_VERSION}/"
-    cp "${BUILD_DIR}/${NAME}-${NEW_VERSION}/${NAME}.spec" "${HOME}/rpmbuild/SPECS/"
-    echo "==> Tarball created: ${HOME}/rpmbuild/SOURCES/${TARBALL}"
-    cd "$SCRIPT_DIR"
-    rm -rf "${BUILD_DIR}"
+    tar -C "$workdir" -czf "${HOME}/rpmbuild/SOURCES/${name}-${version}.tar.gz" "${name}-${version}/"
+    cp "${workdir}/${name}-${version}/${name}.spec" "${HOME}/rpmbuild/SPECS/"
+    echo "==> Tarball created: ${HOME}/rpmbuild/SOURCES/${name}-${version}.tar.gz"
 fi
 
-# Build SRPM
 echo "==> Building SRPM..."
-rpmbuild -bs "${HOME}/rpmbuild/SPECS/${NAME}.spec" \
+rpmbuild -bs "${HOME}/rpmbuild/SPECS/${name}.spec" \
     --define "_sourcedir ${HOME}/rpmbuild/SOURCES" \
     --define "_srcrpmdir ${HOME}/rpmbuild/SRPMS"
 
-SRPM_PATH=$(ls -t "${HOME}/rpmbuild/SRPMS/${NAME}-${NEW_VERSION}"*.src.rpm 2>/dev/null | head -1)
+srpm_path="$(ls -t "${HOME}/rpmbuild/SRPMS/${name}-${version}"*.src.rpm 2>/dev/null | head -1)"
 
-if [ -z "${SRPM_PATH}" ]; then
+if [ -z "$srpm_path" ]; then
     echo "Error: SRPM not found!"
     exit 1
 fi
 
-echo "==> SRPM built: ${SRPM_PATH}"
+echo "==> SRPM built: ${srpm_path}"
 
-if $SRPM_ONLY; then
-    echo "==> Done (SRPM only). Submit with: copr-cli build dcli ${SRPM_PATH}"
+if [[ "$srpm_only" == "1" ]]; then
+    echo "==> Done (SRPM only). Submit with: copr-cli build ${name} ${srpm_path}"
     exit 0
 fi
 
-# --- Submit to COPR ---
 echo "==> Submitting to COPR..."
-copr-cli build "${PROJECT}" "${SRPM_PATH}"
+copr-cli build "${name}" "${srpm_path}"
 
 echo "==> Done! Check build status at:"
-echo "    https://copr.fedorainfracloud.org/coprs/theblackdon/${PROJECT}/"
+echo "    https://copr.fedorainfracloud.org/coprs/theblackdon/${name}/"
+EOS
+)"
+
+echo -e "${CYAN}Packaging ${NAME} v${NEW_VERSION} in '${CONTAINER}'...${NC}"
+distrobox enter "$CONTAINER" -- bash -c "$PIPELINE" build-copr \
+  "$SCRIPT_DIR" "$NAME" "$NEW_VERSION" "$SRPM_ONLY"
