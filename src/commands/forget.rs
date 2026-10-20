@@ -145,6 +145,17 @@ pub fn run(paths: &ConfigPaths, package_name: &str) -> Result<()> {
         found_in_readonly.push(("additional_packages".to_string(), config_file));
     }
 
+    // 7. Drop the package from dcli's tracked state as well, otherwise the
+    //    next sync would keep treating it as a removed-but-unpruned package.
+    if !removed_from.is_empty()
+        && crate::commands::sync::forget_state_package(paths, package_name)?
+    {
+        removed_from.push(RemovalLocation {
+            source: "installed state".to_string(),
+            file: paths.state_file.clone(),
+        });
+    }
+
     // Output results
     if removed_from.is_empty() && found_in_readonly.is_empty() {
         println!(

@@ -76,7 +76,7 @@ enum Commands {
         #[arg(short, long)]
         dry_run: bool,
 
-        /// Remove packages not in configuration
+        /// Remove managed packages no longer in the configuration
         #[arg(long)]
         prune: bool,
 

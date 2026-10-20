@@ -38,6 +38,7 @@ struct SyncSummary {
     to_remove: usize,
     flatpak_to_install: usize,
     flatpak_to_remove: usize,
+    nix_to_remove: usize,
 }
 
 #[derive(Serialize)]
@@ -46,6 +47,7 @@ struct SyncActions {
     remove: Vec<String>,
     flatpak_install: Vec<String>,
     flatpak_remove: Vec<String>,
+    nix_remove: Vec<String>,
 }
 
 /// State tracking for sequential module processing
@@ -816,6 +818,215 @@ fn sync_modules_sequential(
     Ok(())
 }
 
+/// Packages that `sync --prune` would remove, grouped by package manager.
+#[derive(Debug, Default)]
+struct PrunePlan {
+    native: Vec<String>,
+    flatpak: Vec<String>,
+    nix: Vec<String>,
+}
+
+impl PrunePlan {
+    fn is_empty(&self) -> bool {
+        self.native.is_empty() && self.flatpak.is_empty() && self.nix.is_empty()
+    }
+}
+
+/// Normalize a nix package reference to the name used by `nix profile`.
+fn normalize_nix_package_name(name: &str) -> String {
+    let name = name.rsplit('#').next().unwrap_or(name);
+    crate::nix_eval::types::extract_name_from_store_path(name)
+}
+
+/// Build a prune plan.
+///
+/// Native and flatpak packages come from the previous state file (only
+/// packages dcli actually manages are ever removed). Nix packages are matched
+/// against the live profile instead: unlike the native state file, the profile
+/// is not rewritten after every sync, so a package removed from the host
+/// config is still pruned reliably.
+fn build_prune_plan(
+    paths: &ConfigPaths,
+    config: &Config,
+    declared: &[Package],
+    installed_native: &HashMap<String, String>,
+    installed_flatpak: &HashSet<String>,
+) -> PrunePlan {
+    let declared_names: HashSet<&str> = declared.iter().map(|p| p.name.as_str()).collect();
+    let excluded: HashSet<&str> = config.exclude.iter().map(|s| s.as_str()).collect();
+
+    // Nix names can be written as bare attrs, store paths, or flake refs.
+    // Normalize them so a declared package is never mistaken for a stale
+    // profile entry.
+    let declared_nix_names: HashSet<String> = declared
+        .iter()
+        .filter(|p| p.package_type == PackageType::Nix)
+        .map(|p| normalize_nix_package_name(&p.name))
+        .collect();
+    let excluded_nix: HashSet<String> = config
+        .exclude
+        .iter()
+        .map(|name| normalize_nix_package_name(name))
+        .collect();
+
+    let mut plan = PrunePlan::default();
+
+    if let Ok(state) = load_state_file(paths) {
+        for state_pkg in state.packages {
+            if declared_names.contains(state_pkg.name.as_str())
+                || excluded.contains(state_pkg.name.as_str())
+            {
+                continue;
+            }
+
+            match state_pkg.pkg_type.as_deref() {
+                Some("flatpak") => {
+                    if installed_flatpak.contains(&state_pkg.name) {
+                        plan.flatpak.push(state_pkg.name);
+                    }
+                }
+                // Nix packages are diffed against the live profile below, so
+                // they must never be routed to the native package manager.
+                Some("nix") => {}
+                _ => {
+                    if installed_native.contains_key(&state_pkg.name) {
+                        plan.native.push(state_pkg.name);
+                    }
+                }
+            }
+        }
+    }
+
+    if config.nix.nix_profile_enabled && !config.nix.home_manager_enabled {
+        if let Ok(installed) = crate::nix::get_nix_profile_packages() {
+            for pkg in installed {
+                if !declared_nix_names.contains(&pkg) && !excluded_nix.contains(&pkg) {
+                    plan.nix.push(pkg);
+                }
+            }
+        }
+    }
+
+    plan.native.sort();
+    plan.native.dedup();
+    plan.flatpak.sort();
+    plan.flatpak.dedup();
+    plan.nix.sort();
+    plan.nix.dedup();
+
+    plan
+}
+
+/// Compute the prune plan using the current system state.
+fn compute_prune_plan(paths: &ConfigPaths, config: &Config) -> Result<PrunePlan> {
+    let pkg_manager = PackageManager::new(paths.clone());
+    let declared = pkg_manager.get_declared_packages(config)?;
+
+    let installed_native: HashMap<String, String> = pkg_manager
+        .get_installed_native_packages(config)?
+        .into_iter()
+        .collect();
+
+    let flatpak_scope = match config.flatpak_scope {
+        FlatpakScope::User => "--user",
+        FlatpakScope::System => "--system",
+    };
+    let installed_flatpak: HashSet<String> = pkg_manager
+        .get_installed_flatpaks(flatpak_scope)?
+        .into_iter()
+        .collect();
+
+    Ok(build_prune_plan(
+        paths,
+        config,
+        &declared,
+        &installed_native,
+        &installed_flatpak,
+    ))
+}
+
+fn print_prune_plan(plan: &PrunePlan) {
+    if !plan.native.is_empty() {
+        println!();
+        println!("{}", "Packages to remove:".yellow());
+        for pkg in &plan.native {
+            println!("  {}", pkg);
+        }
+    }
+
+    if !plan.flatpak.is_empty() {
+        println!();
+        println!("{}", "Flatpaks to remove:".yellow());
+        for pkg in &plan.flatpak {
+            println!("  {}", pkg);
+        }
+    }
+
+    if !plan.nix.is_empty() {
+        println!();
+        println!("{}", "Nix packages to remove:".yellow());
+        for pkg in &plan.nix {
+            println!("  {}", pkg);
+        }
+    }
+}
+
+/// Remove everything in the plan, using the appropriate package manager.
+fn apply_prune_plan(config: &Config, plan: &PrunePlan, json: bool) -> Result<()> {
+    if !plan.native.is_empty() {
+        if !json {
+            println!();
+            println!("{}", "Removing packages...".blue());
+        }
+
+        let backend = crate::backend::create_backend(config)?;
+        let pkg_refs: Vec<&str> = plan.native.iter().map(|s| s.as_str()).collect();
+        let success = backend.remove_packages_batch(&pkg_refs)?;
+
+        if !json {
+            if success {
+                println!("{}", "✓ Packages removed successfully".green());
+            } else {
+                println!("{}", "! Failed to remove some packages".yellow());
+            }
+        }
+    }
+
+    if !plan.flatpak.is_empty() {
+        if !json {
+            println!();
+            println!("{}", "Removing flatpaks...".blue());
+        }
+
+        let scope_flag = match config.flatpak_scope {
+            FlatpakScope::User => "--user",
+            FlatpakScope::System => "--system",
+        };
+
+        for pkg in &plan.flatpak {
+            let args = flatpak_uninstall_args(pkg, scope_flag);
+            let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+            execute_command("flatpak", &args_ref, json, false)?;
+        }
+
+        if !json {
+            println!("{}", "✓ Flatpaks removed successfully".green());
+        }
+    }
+
+    if !plan.nix.is_empty() {
+        if !json {
+            println!();
+            println!("{}", "Removing nix packages...".blue());
+        }
+
+        let pkg_refs: Vec<&str> = plan.nix.iter().map(|s| s.as_str()).collect();
+        crate::nix::nix_profile_remove_packages(&pkg_refs, json)?;
+    }
+
+    Ok(())
+}
+
 pub fn run(
     paths: &ConfigPaths,
     dry_run: bool,
@@ -889,9 +1100,22 @@ pub fn run(
                     println!();
                     println!(
                         "{}",
-                        "Dry run mode not yet supported for sequential processing".yellow()
+                        "Module install preview is not yet supported for sequential processing"
+                            .yellow()
                     );
                     println!("{}", "Skipping module processing...".yellow());
+
+                    if should_prune {
+                        let prune_plan = compute_prune_plan(paths, &config)?;
+
+                        println!();
+                        println!("{}", "=== Prune Preview ===".blue());
+                        if prune_plan.is_empty() {
+                            println!("  {} No packages to prune", "✓".green());
+                        } else {
+                            print_prune_plan(&prune_plan);
+                        }
+                    }
 
                     // Preview service changes
                     match preview_services(paths, &config) {
@@ -982,133 +1206,37 @@ pub fn run(
                 sync_nix_profile(paths, &config, dry_run, json)?;
             }
 
-            // Prune packages from disabled modules if auto_prune is enabled
+            // Prune packages that were removed from the config or disabled
+            // modules. Native/flatpak use the tracked state; nix uses the live
+            // profile.
             if should_prune {
-                let pkg_manager = PackageManager::new(paths.clone());
-                let declared = pkg_manager.get_declared_packages(&config)?;
-
                 println!();
                 println!("{}", "Checking for packages to prune...".bold());
 
-                // Load state file to find packages from disabled modules
-                if let Ok(state) = load_state_file(paths) {
-                    let declared_names: HashSet<String> =
-                        declared.iter().map(|p| p.name.clone()).collect();
+                let prune_plan = compute_prune_plan(paths, &config)?;
 
-                    let mut pacman_to_remove: Vec<String> = Vec::new();
-                    let mut flatpak_to_remove: Vec<String> = Vec::new();
+                if prune_plan.is_empty() {
+                    println!("  {} No packages to prune", "✓".green());
+                } else {
+                    print_prune_plan(&prune_plan);
 
-                    // Get currently installed packages
-                    let installed_pacman = pkg_manager.get_installed_native_packages(&config)?;
-                    let installed_pacman_map: HashMap<String, String> =
-                        installed_pacman.into_iter().collect();
+                    // Sequential mode applies changes without a global
+                    // confirmation prompt, so ask before removing anything.
+                    let mut approved = true;
+                    if !force && !json {
+                        println!();
+                        print!("Remove these packages? [y/N] ");
+                        io::stdout().flush()?;
 
-                    let flatpak_scope_str = match config.flatpak_scope {
-                        FlatpakScope::User => "--user",
-                        FlatpakScope::System => "--system",
-                    };
-                    let installed_flatpaks =
-                        pkg_manager.get_installed_flatpaks(flatpak_scope_str)?;
-                    let installed_flatpak_set: HashSet<String> =
-                        installed_flatpaks.into_iter().collect();
-
-                    for state_pkg in state.packages {
-                        if !declared_names.contains(&state_pkg.name) {
-                            match state_pkg.pkg_type.as_deref() {
-                                Some("flatpak") => {
-                                    if installed_flatpak_set.contains(&state_pkg.name) {
-                                        flatpak_to_remove.push(state_pkg.name);
-                                    }
-                                }
-                                _ => {
-                                    // Pacman package (default)
-                                    if installed_pacman_map.contains_key(&state_pkg.name) {
-                                        pacman_to_remove.push(state_pkg.name);
-                                    }
-                                }
-                            }
-                        }
+                        let mut input = String::new();
+                        io::stdin().read_line(&mut input)?;
+                        approved = input.trim().eq_ignore_ascii_case("y");
                     }
 
-                    // Remove packages
-                    if !pacman_to_remove.is_empty() {
-                        let backend = crate::backend::create_backend(&config)?;
-                        println!(
-                            "  {} Removing {} native package{} from disabled modules: {}",
-                            "→".blue(),
-                            pacman_to_remove.len(),
-                            if pacman_to_remove.len() == 1 { "" } else { "s" },
-                            pacman_to_remove.join(", ")
-                        );
-
-                        let pkg_refs: Vec<&str> =
-                            pacman_to_remove.iter().map(|s| s.as_str()).collect();
-                        let success = backend.remove_packages_batch(&pkg_refs)?;
-
-                        if success {
-                            println!("  {} Removed packages", "✓".green());
-                        } else {
-                            println!("  {} Failed to remove some packages", "!".yellow());
-                        }
-                    }
-
-                    if !flatpak_to_remove.is_empty() {
-                        println!(
-                            "  {} Removing {} flatpak{} from disabled modules: {}",
-                            "→".blue(),
-                            flatpak_to_remove.len(),
-                            if flatpak_to_remove.len() == 1 {
-                                ""
-                            } else {
-                                "s"
-                            },
-                            flatpak_to_remove.join(", ")
-                        );
-
-                        let scope_flag = match config.flatpak_scope {
-                            FlatpakScope::User => "--user",
-                            FlatpakScope::System => "--system",
-                        };
-
-                        for pkg in &flatpak_to_remove {
-                            let args = flatpak_uninstall_args(pkg, scope_flag);
-                            let status = std::process::Command::new("flatpak")
-                                .args(&args)
-                                .status()
-                                .context(format!("Failed to remove flatpak: {}", pkg))?;
-
-                            if !status.success() {
-                                println!("  {} Failed to remove {}", "!".yellow(), pkg);
-                            }
-                        }
-
-                        println!("  {} Removed flatpak packages", "✓".green());
-                    }
-
-                    if pacman_to_remove.is_empty() && flatpak_to_remove.is_empty() {
-                        println!("  {} No packages to prune", "✓".green());
-                    }
-
-                    // Also handle nix package pruning (standalone mode)
-                    if config.nix.nix_profile_enabled && !config.nix.home_manager_enabled {
-                        let nix_installed = crate::nix::get_nix_profile_packages().unwrap_or_default();
-                        let nix_installed_set: HashSet<String> = nix_installed.into_iter().collect();
-                        let mut nix_to_remove: Vec<String> = Vec::new();
-                        for pkg_name in &nix_installed_set {
-                            if !declared_names.contains(pkg_name) {
-                                nix_to_remove.push(pkg_name.clone());
-                            }
-                        }
-                        if !nix_to_remove.is_empty() {
-                            println!(
-                                "  {} Removing {} nix package(s) no longer in config: {}",
-                                "→".blue(),
-                                nix_to_remove.len(),
-                                nix_to_remove.join(", ")
-                            );
-                            let pkg_refs: Vec<&str> = nix_to_remove.iter().map(|s| s.as_str()).collect();
-                            crate::nix::nix_profile_remove_packages(&pkg_refs, json)?;
-                        }
+                    if approved {
+                        apply_prune_plan(&config, &prune_plan, json)?;
+                    } else {
+                        println!("{}", "Prune cancelled".yellow());
                     }
                 }
             }
@@ -1215,40 +1343,23 @@ pub fn run(
         }
     }
 
-    // Find packages to remove (if pruning)
-    let mut to_remove: Vec<String> = Vec::new();
-    let mut flatpak_to_remove: Vec<String> = Vec::new();
-
-    if should_prune {
-        // Load state file to find packages we manage
-        if let Ok(state) = load_state_file(paths) {
-            let declared_names: HashSet<String> = declared.iter().map(|p| p.name.clone()).collect();
-
-            for state_pkg in state.packages {
-                if !declared_names.contains(&state_pkg.name) {
-                    match state_pkg.pkg_type.as_deref() {
-                        Some("flatpak") => {
-                            if installed_flatpak_set.contains(&state_pkg.name) {
-                                flatpak_to_remove.push(state_pkg.name);
-                            }
-                        }
-                        _ => {
-                            // Pacman package (default)
-                            if installed_pacman_map.contains_key(&state_pkg.name) {
-                                to_remove.push(state_pkg.name);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // Build the prune plan: tracked native/flatpak packages plus nix profile
+    // packages that are no longer declared.
+    let prune_plan = if should_prune {
+        build_prune_plan(
+            paths,
+            &config,
+            &declared,
+            &installed_pacman_map,
+            &installed_flatpak_set,
+        )
+    } else {
+        PrunePlan::default()
+    };
 
     // Check if there are package changes
-    let no_package_changes = to_install.is_empty()
-        && to_remove.is_empty()
-        && flatpak_to_install.is_empty()
-        && flatpak_to_remove.is_empty();
+    let no_package_changes =
+        to_install.is_empty() && flatpak_to_install.is_empty() && prune_plan.is_empty();
 
     // Display summary
     if json {
@@ -1257,15 +1368,17 @@ pub fn run(
             dry_run,
             summary: SyncSummary {
                 to_install: to_install.len(),
-                to_remove: to_remove.len(),
+                to_remove: prune_plan.native.len(),
                 flatpak_to_install: flatpak_to_install.len(),
-                flatpak_to_remove: flatpak_to_remove.len(),
+                flatpak_to_remove: prune_plan.flatpak.len(),
+                nix_to_remove: prune_plan.nix.len(),
             },
             actions: SyncActions {
                 install: to_install.clone(),
-                remove: to_remove.clone(),
+                remove: prune_plan.native.clone(),
                 flatpak_install: flatpak_to_install.iter().map(|p| p.name.clone()).collect(),
-                flatpak_remove: flatpak_to_remove.clone(),
+                flatpak_remove: prune_plan.flatpak.clone(),
+                nix_remove: prune_plan.nix.clone(),
             },
         };
         println!("{}", serde_json::to_string_pretty(&output)?);
@@ -1308,21 +1421,7 @@ pub fn run(
             }
         }
 
-        if !to_remove.is_empty() {
-            println!();
-            println!("{}", "Packages to remove:".yellow());
-            for pkg in &to_remove {
-                println!("  {}", pkg);
-            }
-        }
-
-        if !flatpak_to_remove.is_empty() {
-            println!();
-            println!("{}", "Flatpaks to remove:".yellow());
-            for pkg in &flatpak_to_remove {
-                println!("  {}", pkg);
-            }
-        }
+        print_prune_plan(&prune_plan);
 
         // Check if nothing to do (for packages only)
         if no_package_changes {
@@ -1454,15 +1553,17 @@ pub fn run(
             run_pre_install_hooks(paths, &config, json)?;
         }
 
-        // Execute sync operations
+        // Execute sync operations (installs first, then prune removals)
         execute_sync(
             paths,
             &to_install,
-            &to_remove,
+            &[],
             &flatpak_to_install,
-            &flatpak_to_remove,
+            &[],
             json,
         )?;
+
+        apply_prune_plan(&config, &prune_plan, json)?;
     }
 
     // Sync dotfiles (create symlinks)
@@ -2251,7 +2352,7 @@ fn load_state_file(paths: &ConfigPaths) -> Result<StateFile> {
     Ok(StateFile { packages })
 }
 
-fn update_state_file(paths: &ConfigPaths, declared: &[Package]) -> Result<()> {
+fn write_state_file(paths: &ConfigPaths, packages: &[StatePackage]) -> Result<()> {
     use chrono::Utc;
     use std::io::Write as _;
 
@@ -2274,40 +2375,156 @@ fn update_state_file(paths: &ConfigPaths, declared: &[Package]) -> Result<()> {
     writeln!(file)?;
     writeln!(file, "packages:")?;
 
-    // Load config + backend once instead of once per package (avoids hanging on repeated loads)
-    let backend = load_config(paths).ok().and_then(|cfg| {
-        crate::backend::create_backend(&cfg).ok()
-    });
-
-    for pkg in declared {
+    for pkg in packages {
         writeln!(file, "  - name: {}", pkg.name)?;
 
-        // Get current version (don't fail if we can't get it)
-        // Skip version query for nix packages — they're managed via nix profile, not the native PM
-        let version: Option<String> = if pkg.package_type == PackageType::Flatpak {
-            get_flatpak_version(&pkg.name).unwrap_or(None)
-        } else if pkg.package_type == PackageType::Nix {
-            None
-        } else if let Some(ref backend) = backend {
-            backend.get_package_version(&pkg.name).unwrap_or(None)
-        } else {
-            None
-        };
-
-        if let Some(ver) = version {
-            writeln!(file, "    version: {}", ver)?;
+        if let Some(version) = &pkg.version {
+            writeln!(file, "    version: {}", version)?;
         }
 
-        let type_str = match pkg.package_type {
-            PackageType::Flatpak => "flatpak",
-            PackageType::Native => "native",
-            PackageType::Deb => "deb",
-            PackageType::Nix => "nix",
-        };
-        writeln!(file, "    type: {}", type_str)?;
+        if let Some(pkg_type) = &pkg.pkg_type {
+            writeln!(file, "    type: {}", pkg_type)?;
+        }
     }
 
     Ok(())
+}
+
+fn update_state_file(paths: &ConfigPaths, declared: &[Package]) -> Result<()> {
+    // Load config + backend once instead of once per package (avoids hanging on repeated loads)
+    let config = load_config(paths).ok();
+    let backend = config
+        .as_ref()
+        .and_then(|cfg| crate::backend::create_backend(cfg).ok());
+
+    let declared_names: HashSet<&str> = declared.iter().map(|p| p.name.as_str()).collect();
+    let excluded: HashSet<&str> = config
+        .as_ref()
+        .map(|cfg| {
+            cfg.exclude
+                .iter()
+                .map(String::as_str)
+                .collect::<HashSet<_>>()
+        })
+        .unwrap_or_default();
+
+    let mut entries: Vec<StatePackage> = declared
+        .iter()
+        .map(|pkg| {
+            // Get current version (don't fail if we can't get it)
+            // Skip version query for nix packages — they're managed via nix profile, not the native PM
+            let version: Option<String> = if pkg.package_type == PackageType::Flatpak {
+                get_flatpak_version(&pkg.name).unwrap_or(None)
+            } else if pkg.package_type == PackageType::Nix {
+                None
+            } else if let Some(ref backend) = backend {
+                backend.get_package_version(&pkg.name).unwrap_or(None)
+            } else {
+                None
+            };
+
+            let type_str = match pkg.package_type {
+                PackageType::Flatpak => "flatpak",
+                PackageType::Native => "native",
+                PackageType::Deb => "deb",
+                PackageType::Nix => "nix",
+            };
+
+            StatePackage {
+                name: pkg.name.clone(),
+                version,
+                pkg_type: Some(type_str.to_string()),
+            }
+        })
+        .collect();
+
+    // Packages that are no longer declared but were previously tracked and are
+    // still installed stay in the state until they are actually pruned.
+    // Otherwise a plain `dcli sync` after editing the config would forget them
+    // and a later `sync --prune` would have nothing to remove.
+    let candidates: Vec<StatePackage> = load_state_file(paths)
+        .map(|state| state.packages)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|pkg| !declared_names.contains(pkg.name.as_str()))
+        .filter(|pkg| !excluded.contains(pkg.name.as_str()))
+        .collect();
+
+    if !candidates.is_empty() {
+        let pkg_manager = PackageManager::new(paths.clone());
+
+        let installed_native: HashMap<String, String> = config
+            .as_ref()
+            .and_then(|cfg| pkg_manager.get_installed_native_packages(cfg).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+        let installed_flatpak: HashSet<String> = config
+            .as_ref()
+            .and_then(|cfg| {
+                let scope = match cfg.flatpak_scope {
+                    FlatpakScope::User => "--user",
+                    FlatpakScope::System => "--system",
+                };
+                pkg_manager.get_installed_flatpaks(scope).ok()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+        let installed_nix: HashSet<String> = crate::nix::get_nix_profile_packages()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+        let mut retained: Vec<StatePackage> = candidates
+            .into_iter()
+            .filter(|pkg| match pkg.pkg_type.as_deref() {
+                Some("flatpak") => installed_flatpak.contains(&pkg.name),
+                Some("nix") => installed_nix.contains(&pkg.name),
+                Some("deb") => false,
+                _ => installed_native.contains_key(&pkg.name),
+            })
+            .map(|mut pkg| {
+                pkg.version = match pkg.pkg_type.as_deref() {
+                    Some("flatpak") => get_flatpak_version(&pkg.name).unwrap_or(None),
+                    Some("nix") | Some("deb") => None,
+                    _ => backend
+                        .as_ref()
+                        .and_then(|backend| backend.get_package_version(&pkg.name).unwrap_or(None)),
+                };
+                pkg
+            })
+            .collect();
+
+        retained.sort_by(|a, b| a.name.cmp(&b.name));
+        entries.extend(retained);
+    }
+
+    write_state_file(paths, &entries)
+}
+
+/// Drop a package from the tracked state without uninstalling it.
+/// Returns true when an entry was removed.
+pub(crate) fn forget_state_package(paths: &ConfigPaths, package_name: &str) -> Result<bool> {
+    let state = match load_state_file(paths) {
+        Ok(state) => state,
+        Err(_) => return Ok(false),
+    };
+
+    if !state.packages.iter().any(|pkg| pkg.name == package_name) {
+        return Ok(false);
+    }
+
+    let remaining: Vec<StatePackage> = state
+        .packages
+        .into_iter()
+        .filter(|pkg| pkg.name != package_name)
+        .collect();
+
+    write_state_file(paths, &remaining)?;
+    Ok(true)
 }
 
 

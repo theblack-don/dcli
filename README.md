@@ -284,7 +284,7 @@ exclude:
 
 # Settings
 flatpak_scope: user           # "user" or "system"
-auto_prune: false             # Auto-remove unmanaged packages during sync
+auto_prune: false             # Auto-remove managed packages removed from the config
 module_processing: parallel   # "parallel" (default) or "sequential"
 aur_helper: paru              # AUR helper for Arch (paru, yay, etc.) - auto-detected if not set
 package_manager: apt          # Optional: force package manager (pacman or apt)
@@ -327,8 +327,16 @@ hook_behavior: ask
 ```bash
 dcli sync              # Install missing packages
 dcli sync --dry-run    # Preview changes first
-dcli sync --prune      # Also remove unmanaged packages
+dcli sync --prune      # Also remove packages no longer in the configuration
 ```
+
+`--prune` only removes packages dcli manages: native and flatpak removals are
+based on `state/installed.yaml`, so unrelated installed packages are never
+touched. Nix packages are compared against the live `nix profile` instead,
+which means a package removed from `nix_packages`, `nix_gui_packages`, or
+`nix_wrapped_packages` is removed even after a plain `dcli sync`. Add names to
+`exclude` to protect nix packages installed outside dcli. Pruning works in both
+`parallel` and `sequential` module processing modes.
 
 ---
 
@@ -1321,8 +1329,13 @@ dcli forget make
 The command removes the package from:
 - `declared-packages.yaml/.lua` (packages from `dcli install`/`dcli search`)
 - `system-packages-{host}/packages.yaml` (packages from `dcli merge`)
+- `state/installed.yaml` (so a later `sync --prune` does not treat it as a removed package)
 
 If found in other locations (base.yaml, host config, modules), it will warn you to remove manually.
+
+Nix profile pruning is based on the live profile, not on tracking state. To keep
+a manually installed nix package out of `dcli sync --prune`, add its name to
+`exclude` in the host configuration.
 
 ### Capturing Installed Packages (Merge)
 

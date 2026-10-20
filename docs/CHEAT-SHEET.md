@@ -14,7 +14,7 @@ Initialize arch-config directory structure
 ### `dcli sync`
 Sync packages to match configuration
 - `--dry-run` - Preview changes without applying
-- `--prune` - Remove packages not in configuration
+- `--prune` - Remove managed packages no longer in the configuration
 - `--force` - Skip confirmation prompts
 - `--no-backup` - Skip automatic backup
 - `--no-hooks` - Skip post-install hooks
