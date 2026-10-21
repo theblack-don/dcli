@@ -39,7 +39,12 @@ _dcli() {
           ;;
         update)
           _arguments \
-            '--no-backup[Skip automatic backup (timeshift/snapper)]'
+            '--check[Preview available updates and ask to continue]' \
+            '--nvidia[Check NVIDIA driver/kernel sync without updating]' \
+            '--no-backup[Skip automatic backup (timeshift/snapper)]' \
+            '--no-hooks[Skip update hooks]' \
+            '--devel[Update VCS packages]' \
+            '--no-nvidia[Skip NVIDIA checks (Fedora)]'
           ;;
         sync)
           _arguments \

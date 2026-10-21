@@ -1014,6 +1014,111 @@ pub fn nix_search(query: &str) -> Result<()> {
     Ok(())
 }
 
+/// Details about one package in the current `nix profile`.
+#[derive(Debug, Clone)]
+pub struct NixProfileElement {
+    pub name: String,
+    pub attr_path: Option<String>,
+    pub original_url: Option<String>,
+    pub store_paths: Vec<String>,
+}
+
+/// Return the raw profile entries needed to check for available updates.
+///
+/// This supports both the Nix 2.24+ object format and the older array format.
+pub fn list_nix_profile_elements() -> Result<Vec<NixProfileElement>> {
+    let output = Command::new(nix_command())
+        .args(["profile", "list", "--json"])
+        .output()
+        .context("Failed to run nix profile list")?;
+
+    // A missing user profile is not an error for an update check.
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("does not exist") || stderr.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        anyhow::bail!(
+            "nix profile list failed: {}",
+            stderr.lines().next().unwrap_or("unknown error").trim()
+        );
+    }
+
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).context("Failed to parse nix profile JSON")?;
+    let mut elements = parse_nix_profile_elements(&value);
+    elements.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(elements)
+}
+
+fn parse_nix_profile_elements(value: &serde_json::Value) -> Vec<NixProfileElement> {
+    let mut elements = Vec::new();
+
+    if let Some(entries) = value.get("elements").and_then(|v| v.as_object()) {
+        for (name, entry) in entries {
+            elements.push(nix_profile_element(name.clone(), entry));
+        }
+        return elements;
+    }
+
+    if let Some(entries) = value.as_array() {
+        for entry in entries {
+            let name = entry
+                .get("attrPath")
+                .and_then(|v| v.as_str())
+                .and_then(|path| path.rsplit('.').next())
+                .or_else(|| entry.get("name").and_then(|v| v.as_str()))
+                .unwrap_or("unknown")
+                .to_string();
+            elements.push(nix_profile_element(name, entry));
+        }
+    }
+
+    elements
+}
+
+fn nix_profile_element(name: String, entry: &serde_json::Value) -> NixProfileElement {
+    let mut attr_path = entry
+        .get("attrPath")
+        .and_then(|v| v.as_str())
+        .map(|v| v.to_string());
+    let mut original_url = entry
+        .get("originalUrl")
+        .and_then(|v| v.as_str())
+        .map(|v| v.to_string());
+
+    // Older nix profile JSON versions only expose `url` (for example
+    // "flake:nixpkgs#hello"); use it when originalUrl/attrPath are missing.
+    if original_url.is_none() {
+        if let Some(url) = entry.get("url").and_then(|v| v.as_str()) {
+            if let Some((base, fragment)) = url.split_once('#') {
+                original_url = Some(base.to_string());
+                if attr_path.is_none() && !fragment.is_empty() {
+                    attr_path = Some(fragment.to_string());
+                }
+            }
+        }
+    }
+
+    let store_paths = entry
+        .get("storePaths")
+        .and_then(|v| v.as_array())
+        .map(|paths| {
+            paths
+                .iter()
+                .filter_map(|path| path.as_str().map(|v| v.to_string()))
+                .collect::<Vec<String>>()
+        })
+        .unwrap_or_default();
+
+    NixProfileElement {
+        name,
+        attr_path,
+        original_url,
+        store_paths,
+    }
+}
+
 /// Get the list of packages installed via nix profile
 pub fn get_nix_profile_packages() -> Result<Vec<String>> {
     // Try JSON output first (nix 2.18+, format varies by version)

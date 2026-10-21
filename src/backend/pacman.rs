@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
-use super::PkgBackend;
+use super::{PackageUpdate, PkgBackend};
 
 /// Pacman/AUR helper backend for Arch-based distros
 pub struct PacmanBackend {
@@ -101,6 +101,55 @@ impl PkgBackend for PacmanBackend {
             ))?;
 
         Ok(status.success())
+    }
+
+    fn check_updates(&self) -> Result<Vec<PackageUpdate>> {
+        let mut updates = Vec::new();
+        let mut seen = HashSet::new();
+
+        // `checkupdates` from pacman-contrib checks against a temporary sync
+        // database and is the safest read-only option. Without it, fall back to
+        // the locally cached sync database.
+        let mut checked_official = false;
+        if which::which("checkupdates").is_ok() {
+            if let Ok(output) = Command::new("checkupdates").output() {
+                // checkupdates exits with 2 when there is nothing to update.
+                if output.status.success()
+                    || output.status.code() == Some(2)
+                    || !output.stdout.is_empty()
+                {
+                    for update in parse_pacman_updates(&String::from_utf8_lossy(&output.stdout)) {
+                        if seen.insert(update.name.clone()) {
+                            updates.push(update);
+                        }
+                    }
+                    checked_official = true;
+                }
+            }
+        }
+
+        if !checked_official {
+            if let Ok(output) = Command::new("pacman").args(["-Qu"]).output() {
+                for update in parse_pacman_updates(&String::from_utf8_lossy(&output.stdout)) {
+                    if seen.insert(update.name.clone()) {
+                        updates.push(update);
+                    }
+                }
+            }
+        }
+
+        // AUR packages are not covered by pacman/checkupdates.
+        if let Ok(output) = Command::new(&self.aur_helper).args(["-Qua"]).output() {
+            if output.status.success() || !output.stdout.is_empty() {
+                for update in parse_pacman_updates(&String::from_utf8_lossy(&output.stdout)) {
+                    if seen.insert(update.name.clone()) {
+                        updates.push(update);
+                    }
+                }
+            }
+        }
+
+        Ok(updates)
     }
 
     fn get_installed_packages(&self) -> Result<HashMap<String, String>> {
@@ -247,5 +296,51 @@ impl PkgBackend for PacmanBackend {
 
     fn name(&self) -> &str {
         "pacman"
+    }
+}
+
+/// Parse `pacman -Qu`, `checkupdates`, and AUR helper update output.
+fn parse_pacman_updates(text: &str) -> Vec<PackageUpdate> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let (left, available) = line
+                .split_once(" -> ")
+                .or_else(|| line.split_once("->"))?;
+            let (name, current) = match left.rsplit_once(' ') {
+                Some((name, current)) => (name, Some(current.to_string())),
+                None => (left, None),
+            };
+            if name.is_empty() {
+                return None;
+            }
+            Some(PackageUpdate {
+                name: name.to_string(),
+                current,
+                available: Some(available.trim().to_string()),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_pacman_update_lines() {
+        let updates = parse_pacman_updates(
+            "linux 6.14.1.arch1-1 -> 6.14.2.arch1-1\n\
+             firefox 138.0-1 -> 139.0-1\n",
+        );
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0].name, "linux");
+        assert_eq!(updates[0].current.as_deref(), Some("6.14.1.arch1-1"));
+        assert_eq!(updates[0].available.as_deref(), Some("6.14.2.arch1-1"));
+    }
+
+    #[test]
+    fn ignores_non_update_lines() {
+        assert!(parse_pacman_updates("error: no updates\n").is_empty());
     }
 }

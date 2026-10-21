@@ -1,7 +1,9 @@
 use anyhow::{Context, Result};
 use colored::*;
+use std::io::{self, IsTerminal, Write};
 use std::process::Command;
 
+use crate::commands::update_check;
 use crate::config::{load_config, ConfigPaths};
 use crate::nix;
 
@@ -11,18 +13,69 @@ pub fn run(
     no_hooks: bool,
     devel: bool,
     no_nvidia: bool,
+    check: bool,
+    nvidia: bool,
+    json: bool,
 ) -> Result<()> {
+    if nvidia && json {
+        anyhow::bail!("--nvidia cannot be combined with --json");
+    }
+
     // Load config and create backend
     let config = load_config(paths)?;
     let backend = crate::backend::create_backend(&config)?;
+
+    let mut nvidia_checked = false;
+    if nvidia {
+        crate::nvidia::check_only(&config)?;
+        nvidia_checked = true;
+
+        if !check {
+            return Ok(());
+        }
+    }
+
+    if check {
+        if !json {
+            println!();
+            println!("{}", "Checking for updates...".blue().bold());
+        }
+        let report = update_check::collect(paths, &config, backend.as_ref());
+        update_check::print_report(&report, json)?;
+
+        if report.total_updates() == 0 {
+            return Ok(());
+        }
+
+        // JSON is intended for scripts; never prompt or continue in that mode.
+        if json {
+            return Ok(());
+        }
+
+        if !io::stdin().is_terminal() {
+            println!();
+            println!(
+                "{}",
+                "Non-interactive input; not continuing. Run `dcli update` to apply updates."
+                    .yellow()
+            );
+            return Ok(());
+        }
+
+        if !prompt_continue_update()? {
+            println!();
+            println!("{}", "Check only — no changes made.".yellow());
+            return Ok(());
+        }
+    }
 
     println!();
     println!("{}", "=== System Update ===".blue().bold());
 
     // NVIDIA driver/kernel sync check (Fedora/dnf systems with the nvidia
     // section enabled). Runs before hooks and backups so a risky update is
-    // stopped early.
-    if !no_nvidia {
+    // stopped early. Skip it when `--check --nvidia` already reported it.
+    if !no_nvidia && !nvidia_checked {
         crate::nvidia::pre_update_check(&config)?;
     }
 
@@ -206,6 +259,21 @@ pub fn run(
 
 
     Ok(())
+}
+
+fn prompt_continue_update() -> Result<bool> {
+    println!();
+    print!("Continue Update? [Y/n] ");
+    io::stdout().flush()?;
+
+    let mut input = String::new();
+    let bytes_read = io::stdin().read_line(&mut input)?;
+    if bytes_read == 0 {
+        return Ok(false);
+    }
+
+    let choice = input.trim().to_lowercase();
+    Ok(matches!(choice.as_str(), "" | "y" | "yes"))
 }
 
 fn is_flatpak_installed() -> bool {

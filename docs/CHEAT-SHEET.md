@@ -32,6 +32,10 @@ Show current configuration and sync status
 
 ### `dcli update`
 Update system (respects version constraints)
+- `--check` - Preview native, Flatpak, and Nix updates, then ask to continue
+- `--nvidia` - Check NVIDIA driver/kernel sync only
+- `--check --nvidia` - Check both updates and NVIDIA status
+- `--json` - Emit a JSON check report and skip the prompt (global flag)
 - `--no-backup` - Skip automatic backup
 
 ---
@@ -318,6 +322,7 @@ dcli sync                    # Install packages
 ```bash
 dcli install neovim          # Install and track package
 dcli sync                    # Sync configuration
+dcli update --check          # Preview available updates
 dcli update                  # Update system
 dcli status                  # Check current state
 ```

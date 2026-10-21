@@ -116,6 +116,16 @@ enum Commands {
 
     /// Update system (respects version constraints)
     Update {
+        /// Check available updates, then ask whether to continue
+        #[arg(long)]
+        check: bool,
+
+        /// Check NVIDIA driver/kernel sync without updating
+        ///
+        /// Combine with --check to inspect available package updates as well.
+        #[arg(long, conflicts_with = "no_nvidia")]
+        nvidia: bool,
+
         /// Skip automatic backup
         #[arg(long)]
         no_backup: bool,
@@ -576,12 +586,23 @@ fn main() -> Result<()> {
             }
         },
         Commands::Update {
+            check,
+            nvidia,
             no_backup,
             no_hooks,
             devel,
             no_nvidia,
         } => {
-            commands::update::run(&paths, no_backup, no_hooks, devel, no_nvidia)?;
+            commands::update::run(
+                &paths,
+                no_backup,
+                no_hooks,
+                devel,
+                no_nvidia,
+                check,
+                nvidia,
+                cli.json,
+            )?;
         }
         Commands::Merge {
             dry_run,

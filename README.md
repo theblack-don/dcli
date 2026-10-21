@@ -94,6 +94,8 @@ Flatpak and Nix are optional and work alongside the native package manager.
 - **Theming** — GTK, Qt, cursor, icon, and font settings
 - **Hooks** — pre/post-install, post-disable, and update hooks with per-hook behavior
 - **Backups** — configuration backups plus Timeshift/Snapper snapshots
+- **Update checks** — preview native, Flatpak, and Nix updates before applying them
+- **NVIDIA checks** — inspect driver/kernel sync without updating
 - **Git integration** — push and pull your configuration between machines
 - **Build from source** — declaratively build packages with `makepkg` on Arch
 - **Self-update** — update the dcli binary from its repository
@@ -659,6 +661,7 @@ Useful commands:
 ```bash
 dcli sync --dry-run    # preview nix profile changes
 dcli sync              # install missing packages and create GUI wrappers
+dcli update --check    # preview nix profile and other updates
 dcli update            # upgrade the profile
 dcli sync --prune      # remove undeclared profile packages
 dcli nix search helix  # search nixpkgs
@@ -738,10 +741,11 @@ nix = {
 Apply changes:
 
 ```bash
-dcli sync          # regenerates dcli-packages.nix and runs home-manager switch
-dcli nix switch    # run home-manager switch directly
-dcli nix update    # update channels or flake inputs, then switch
-dcli nix status    # inspect the current state
+dcli update --check # preview Home Manager flake input updates and other sources
+dcli sync           # regenerates dcli-packages.nix and runs home-manager switch
+dcli nix switch     # run home-manager switch directly
+dcli nix update     # update channels or flake inputs, then switch
+dcli nix status     # inspect the current state
 ```
 
 With `flake_enabled: true`, `dcli nix update` runs `nix flake update` before switching. With channels, it runs `nix-channel --update`.
@@ -1528,9 +1532,13 @@ During `dcli update`, dcli:
 3. Builds missing kernel modules after the update and sends a notification when compilation finishes.
 
 ```bash
-dcli update
-dcli update --no-nvidia   # skip the check and post-update build
+dcli update --nvidia            # check driver/kernel sync only
+dcli update --check --nvidia    # check updates and NVIDIA status
+dcli update                     # run the update (includes the NVIDIA check)
+dcli update --no-nvidia         # skip the check and post-update build
 ```
+
+`--nvidia` explicitly runs the check even when the `nvidia` section is disabled in the host config. It is only supported on Fedora/dnf systems and cannot be combined with `--json`.
 
 Detection covers RPMFusion `akmod-nvidia`, prebuilt `kmod-nvidia`, DKMS packages, and the proprietary `.run` installer.
 
@@ -1680,6 +1688,10 @@ dcli remove <package>           # Remove and untrack
 dcli forget <package>           # Untrack without uninstalling
 dcli search                     # Interactive package search (fzf)
 dcli update                     # Update native packages, Flatpak, Nix
+dcli update --check             # Preview updates and ask to continue
+dcli update --check --json      # Machine-readable check, no prompt
+dcli update --nvidia            # Check NVIDIA driver/kernel sync only
+dcli update --check --nvidia    # Preview updates and check NVIDIA status
 dcli update --no-backup
 dcli update --no-hooks
 dcli update --devel             # Update VCS packages
@@ -1693,6 +1705,24 @@ dcli merge --defaults           # Capture default applications
 ```
 
 `dcli install` adds a package to the dcli-managed declared packages. `dcli remove` uninstalls it and removes it from tracking. `dcli forget` stops tracking a package without uninstalling it, which is useful when a package you originally installed manually is now pulled in as a dependency. `dcli merge --include-deps` records dependencies in a separate module; this is optional because package managers already resolve dependencies and the module can be very large.
+
+#### Checking for updates
+
+`dcli update --check` lists available updates from the native package manager, Flatpak, and Nix without installing anything. When updates are found, it asks `Continue Update? [Y/n]`; answering `n` exits without changing the system. The normal update flags are preserved when you continue.
+
+`dcli update --nvidia` runs only the NVIDIA driver/kernel sync check and exits. Combine it with `--check` to inspect both package updates and NVIDIA status in one pass.
+
+```bash
+dcli update --nvidia
+dcli update --check --nvidia
+```
+
+```bash
+dcli update --check
+dcli update --check --json
+```
+
+With `--json`, dcli prints a machine-readable report and exits without prompting or updating. The report contains `package_manager`, `flatpak`, `nix`, and `total_updates`. The check uses read-only package-manager queries and may use cached metadata; the report notes where a source could not be checked. `nix` profile checks evaluate the latest flake outputs and can take a little longer. VCS-only changes enabled by `--devel` may not appear in the preview.
 
 ### Sync and modules
 
@@ -1996,6 +2026,13 @@ sudo dcli sync
 ```
 
 User services require `services.scope: user` or `dcli merge --services --user`.
+
+### Update check reports missing or incomplete data
+
+- **pacman:** install `pacman-contrib` so `dcli update --check` can use `checkupdates`; otherwise it falls back to the cached pacman database.
+- **apt:** run `sudo apt update` to refresh the package lists used by `apt list --upgradable`.
+- **Flatpak:** make sure the configured remotes exist and are reachable.
+- **Nix:** check `dcli nix status`, and make sure the experimental features and `nixpkgs` channel are configured as described in [Nix integration](#nix-integration).
 
 ### Nix-specific problems
 

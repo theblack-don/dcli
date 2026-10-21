@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::process::Command;
 
-use super::PkgBackend;
+use super::{PackageUpdate, PkgBackend};
 
 /// Apt backend for Debian/Ubuntu-based distros
 pub struct AptBackend;
@@ -107,6 +107,26 @@ impl PkgBackend for AptBackend {
             .context("Failed to run apt upgrade")?;
 
         Ok(upgrade_status.success())
+    }
+
+    fn check_updates(&self) -> Result<Vec<PackageUpdate>> {
+        let output = Command::new("apt")
+            .args(["list", "--upgradable"])
+            .output()
+            .context("Failed to run apt list --upgradable")?;
+
+        // apt exits successfully even when nothing is upgradable. If it fails
+        // without producing output, surface the error to the caller.
+        if !output.status.success() && output.stdout.is_empty() {
+            anyhow::bail!(
+                "apt list --upgradable failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+
+        Ok(parse_apt_upgradable(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
     }
 
     fn get_installed_packages(&self) -> Result<HashMap<String, String>> {
@@ -268,5 +288,60 @@ impl PkgBackend for AptBackend {
         }
 
         Ok(status.success())
+    }
+}
+
+/// Parse `apt list --upgradable` output.
+fn parse_apt_upgradable(text: &str) -> Vec<PackageUpdate> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty()
+                || line.starts_with("Listing")
+                || line.starts_with("WARNING")
+                || line.starts_with("W:")
+            {
+                return None;
+            }
+
+            let mut parts = line.split_whitespace();
+            let package_repo = parts.next()?;
+            let available = parts.next()?;
+            let name = package_repo.split_once('/')?.0;
+            if name.is_empty() || available.is_empty() {
+                return None;
+            }
+
+            let current = line
+                .split_once("[upgradable from:")
+                .and_then(|(_, rest)| rest.split_once(']'))
+                .map(|(version, _)| version.trim().to_string())
+                .filter(|version| !version.is_empty());
+
+            Some(PackageUpdate {
+                name: name.to_string(),
+                current,
+                available: Some(available.to_string()),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_apt_upgradable_lines() {
+        let updates = parse_apt_upgradable(
+            "Listing... Done\n\
+             firefox/stable 139.0+build2 amd64 [upgradable from: 138.0+build1]\n\
+             libfoo:amd64/stable 2.0-1 amd64 [upgradable from: 1.0-1]\n",
+        );
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0].name, "firefox");
+        assert_eq!(updates[0].current.as_deref(), Some("138.0+build1"));
+        assert_eq!(updates[0].available.as_deref(), Some("139.0+build2"));
+        assert_eq!(updates[1].name, "libfoo:amd64");
     }
 }

@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
+use crate::backend::PackageUpdate;
 use crate::config::{Config, ConfigPaths, FlatpakOptions, PackageEntry, PackageType};
 
 /// Represents a package with its metadata
@@ -134,6 +135,152 @@ pub fn flatpak_uninstall_args(app_id: &str, scope: &str) -> Vec<String> {
         scope.to_string(),
         app_id.to_string(),
     ]
+}
+
+/// List Flatpak refs that have updates available.
+pub fn check_flatpak_updates(scope: &str) -> Result<Vec<PackageUpdate>> {
+    let installed = flatpak_installed_versions(scope).unwrap_or_default();
+
+    let output = Command::new("flatpak")
+        .args([
+            "remote-ls",
+            "--updates",
+            "--json",
+            "--columns=ref,version,origin",
+            scope,
+        ])
+        .output()
+        .context("Failed to run flatpak remote-ls --updates")?;
+
+    if !output.status.success() {
+        anyhow::bail!(
+            "flatpak remote-ls --updates failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+
+    parse_flatpak_updates(&String::from_utf8_lossy(&output.stdout), &installed)
+}
+
+fn flatpak_installed_versions(scope: &str) -> Result<HashMap<String, String>> {
+    let output = Command::new("flatpak")
+        .args(["list", "--json", "--columns=ref,version", scope])
+        .output()
+        .context("Failed to run flatpak list")?;
+
+    if !output.status.success() {
+        return Ok(HashMap::new());
+    }
+
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).context("Failed to parse flatpak list JSON")?;
+    let mut versions = HashMap::new();
+    if let Some(entries) = value.as_array() {
+        for entry in entries {
+            let Some(reference) = entry.get("ref").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if let Some(version) = entry.get("version").and_then(|v| v.as_str()) {
+                versions.insert(normalize_flatpak_ref(reference), version.to_string());
+            }
+        }
+    }
+    Ok(versions)
+}
+
+fn parse_flatpak_updates(
+    text: &str,
+    installed: &HashMap<String, String>,
+) -> Result<Vec<PackageUpdate>> {
+    // `flatpak remote-ls --updates --json` prints nothing (instead of `[]`)
+    // when there are no updates.
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let value: serde_json::Value =
+        serde_json::from_str(text).context("Failed to parse flatpak remote-ls JSON")?;
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let entries = value
+        .as_array()
+        .context("Unexpected flatpak remote-ls JSON shape")?;
+
+    let mut updates = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in entries {
+        let Some(reference) = entry.get("ref").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let normalized = normalize_flatpak_ref(reference);
+        if !seen.insert(normalized.clone()) {
+            continue;
+        }
+        let name = flatpak_ref_name(reference);
+        let available = entry
+            .get("version")
+            .and_then(|v| v.as_str())
+            .map(|v| v.to_string());
+        updates.push(PackageUpdate {
+            name,
+            current: installed.get(&normalized).cloned(),
+            available,
+        });
+    }
+
+    Ok(updates)
+}
+
+/// Flatpak `list` refs omit the `app/`/`runtime/` prefix; normalize both forms
+/// so installed and remote refs can be compared.
+fn normalize_flatpak_ref(reference: &str) -> String {
+    let parts: Vec<&str> = reference.split('/').collect();
+    if parts.len() >= 2 && matches!(parts[0], "app" | "runtime") {
+        parts[1..].join("/")
+    } else {
+        reference.to_string()
+    }
+}
+
+fn flatpak_ref_name(reference: &str) -> String {
+    let parts: Vec<&str> = reference.split('/').collect();
+    if parts.len() >= 2 && matches!(parts[0], "app" | "runtime") {
+        parts[1].to_string()
+    } else {
+        parts
+            .first()
+            .copied()
+            .unwrap_or(reference)
+            .to_string()
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn parses_flatpak_update_json() {
+        let mut installed = HashMap::new();
+        installed.insert("com.spotify.Client/x86_64/stable".to_string(), "1.2.3".to_string());
+        let updates = parse_flatpak_updates(
+            r#"[{"ref":"app/com.spotify.Client/x86_64/stable","version":"1.2.4","origin":"flathub"}]"#,
+            &installed,
+        )
+        .unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].name, "com.spotify.Client");
+        assert_eq!(updates[0].current.as_deref(), Some("1.2.3"));
+        assert_eq!(updates[0].available.as_deref(), Some("1.2.4"));
+    }
+
+    #[test]
+    fn treats_empty_flatpak_output_as_no_updates() {
+        let updates = parse_flatpak_updates("", &HashMap::new()).unwrap();
+        assert!(updates.is_empty());
+    }
 }
 
 /// Whether a flatpak package is installed.

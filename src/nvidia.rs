@@ -350,7 +350,28 @@ fn version_segments(version: &str) -> Vec<u64> {
 ///
 /// Does nothing unless the `nvidia` section is enabled on a dnf system.
 pub fn pre_update_check(config: &Config) -> Result<()> {
-    if !config.nvidia.enabled || !is_dnf(config) {
+    run_check(config, true, false)
+}
+
+/// Check NVIDIA driver/kernel sync without prompting to continue an update.
+///
+/// Explicit `dcli update --nvidia` forces the check even when the `nvidia`
+/// section is disabled in the host config.
+pub fn check_only(config: &Config) -> Result<()> {
+    if !is_dnf(config) {
+        println!();
+        println!(
+            "{}",
+            "NVIDIA driver checks are only supported on Fedora/dnf systems.".yellow()
+        );
+        return Ok(());
+    }
+
+    run_check(config, false, true)
+}
+
+fn run_check(config: &Config, interactive: bool, force: bool) -> Result<()> {
+    if (!config.nvidia.enabled && !force) || !is_dnf(config) {
         return Ok(());
     }
 
@@ -387,7 +408,7 @@ pub fn pre_update_check(config: &Config) -> Result<()> {
             "{}",
             "The system is not in a safe state for a kernel/driver update yet.".yellow()
         );
-        if !prompt_continue() {
+        if interactive && !prompt_continue() {
             anyhow::bail!(
                 "Update aborted by the NVIDIA driver check (use 'dcli update --no-nvidia' to skip)"
             );
