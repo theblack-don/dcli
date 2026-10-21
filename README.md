@@ -1,95 +1,150 @@
-<!--# dcli-->
+# dcli
 
-**A declarative package management tool for Linux** that brings NixOS-style configuration management to Arch Linux and Debian/Ubuntu-based distributions. Define your entire system in YAML, Lua, or Nix files, organize packages into reusable modules, and sync your setup across multiple machines with confidence. No more manually tracking what you installed - your configuration is the source of truth.
+**A declarative package management tool for Linux** that brings NixOS-style configuration management to Arch Linux, Debian/Ubuntu, and Fedora-based distributions. Define your system in YAML, Lua, or Nix, organize packages into reusable modules, and keep multiple machines in sync. Your configuration is the source of truth.
 
-**Supported Package Managers:**
-- **Pacman** (Arch Linux, Manjaro, EndeavourOS, etc.)
-- **APT** (Debian, Ubuntu, Linux Mint, Pop!_OS, etc.)
+> **⚠️ BETA SOFTWARE** — Use at your own risk. Keep backups before major changes. dcli is developed by a small team with help from open-source AI models; contributions and bug reports are welcome.
 
-**Why use dcli?**
-- 🎯 **Declarative**: Define what you want, not how to get there
-- 🔄 **Reproducible**: Same config = same system, every time
-- 📦 **Organized**: Modules keep related packages together (gaming, dev, media)
-- 🖥️ **Multi-machine**: Share configs, customize per host
-- 🔒 **Safe**: Automatic backups, conflict detection, validation
-- ⚡ **Fast**: Rust-powered, zero runtime dependencies
-
-Built with Rust for performance and reliability.
-
-> **⚠️ BETA SOFTWARE** - Use at your own risk. Always maintain backups before major operations. I am not a full stack developer so I have utilized opensource AI models for help with areas I lack. If you would like to contribute or help expand the software, PRs are welcome or you can message me on discord! 
+**💖 Support the project:** [Buy me an orange soda on Ko-fi](https://ko-fi.com/theblackdon)
 
 ---
 
-**💖 Support the Project**
+## Contents
 
-If dcli saves you time or makes your Arch life easier, consider supporting development:
-
-**[🥤 Buy me an orange soda on Ko-fi](https://ko-fi.com/theblackdon)**
-
-## Quick Links
-
+- [Overview](#overview)
+- [Features](#features)
+- [Requirements](#requirements)
 - [Installation](#installation)
   - [Arch Linux](#arch-linux)
-    - [Binary repo (recommended)](#binary-repo-recommended)
-    - [AUR (alternative)](#aur-alternative)
-  - [Fedora (COPR)](#fedora-copr)
-  - [Debian/Ubuntu (Manual Install)](#debianubuntu-manual-install)
-- [Quick Start](#quick-start)
-- [Core Commands](#core-commands)
+  - [Fedora](#fedora)
+  - [Debian/Ubuntu](#debianubuntu)
+  - [Manual build](#manual-build)
+  - [Developer build with distrobox](#developer-build-with-distrobox)
+- [Quick start](#quick-start)
+- [Nix integration](#nix-integration)
+  - [How dcli uses Nix](#how-dcli-uses-nix)
+  - [Install Nix](#install-nix)
+  - [Enable the required Nix features](#enable-the-required-nix-features)
+  - [Add a nixpkgs channel](#add-a-nixpkgs-channel)
+  - [Verify the Nix installation](#verify-the-nix-installation)
+  - [Nix-based host configuration](#nix-based-host-configuration)
+  - [Standalone nix profile mode](#standalone-nix-profile-mode)
+  - [Home Manager mode](#home-manager-mode)
+  - [Nix package lists](#nix-package-lists)
+  - [Nix modules](#nix-modules)
+  - [Nix troubleshooting](#nix-troubleshooting)
 - [Configuration](#configuration)
-- [Services Management](#services-management)
-- [AUR Package](#aur-package)
-- [Manual Install](#manual-install)
+  - [Paths and formats](#paths-and-formats)
+  - [Host file reference](#host-file-reference)
+  - [Modules](#modules)
+  - [Directory modules](#directory-modules)
+  - [Dotfiles](#dotfiles)
+  - [Lua configuration](#lua-configuration)
+  - [Nix configuration](#nix-configuration)
+  - [Hook behaviors](#hook-behaviors)
+  - [Services](#services)
+  - [Default applications](#default-applications)
+  - [Theming](#theming)
+  - [NVIDIA driver protection](#nvidia-driver-protection)
+  - [Flatpak](#flatpak)
+  - [Sequential module processing](#sequential-module-processing)
+  - [Backups](#backups)
+- [Command reference](#command-reference)
+- [Examples](#examples)
+- [Multi-machine setup](#multi-machine-setup)
+- [Migration](#migration)
+- [Troubleshooting](#troubleshooting)
+- [Documentation](#documentation)
+- [Contributing](#contributing)
+- [License](#license)
+- [Credits](#credits)
 
 ---
+
+## Overview
+
+dcli manages packages and system configuration from a single declarative configuration. It supports native packages, AUR packages (on Arch), Flatpak, Nix, systemd services, default applications, dotfiles, hooks, and backups.
+
+| Package manager | Distributions |
+|---|---|
+| **pacman** | Arch Linux, Manjaro, EndeavourOS, CachyOS, and other Arch-based distributions |
+| **apt** | Debian, Ubuntu, Linux Mint, Pop!_OS, and other Debian-based distributions |
+| **dnf** | Fedora, RHEL, CentOS, and other Fedora-based distributions |
+
+Flatpak and Nix are optional and work alongside the native package manager.
 
 ## Features
 
-### Package Management
-- **Declarative Configuration** - Define packages in YAML, Lua, or Nix, sync your system to match
-- **Lua Scripting** - Dynamic configs with hardware detection, conditional logic, and system queries
-- **Module System** - Organize packages into reusable modules (gaming, development, etc.)
-- **Host-Specific Configs** - Different package sets per machine with shared modules
-- **Flatpak Support** - Seamlessly manage flatpak apps alongside pacman packages
-- **Nix Packages** - Install CLI and GUI apps via `nix profile`, with host-GPU wrappers for apps that need them
-- **Safe Merge** - Capture manually installed packages without dependencies
-- **Dependency Tracking** - Optional `--include-deps` flag to capture all dependencies in a separate module
-- **Conflict Detection** - Prevents enabling conflicting modules
+### Package management
 
-### Interactive TUI (powered by fzf)
-- **`dcli search`** - Multi-select package search with live preview
-- **`dcli module enable/disable`** - Interactive module selection
-- **`dcli restore`** - Browse and restore snapshots
-- **`dcli hooks run`** - Select and run post-install hooks
-- **`dcli edit`** - Interactive config file editor
+- **Declarative configuration** — define packages in YAML, Lua, or Nix
+- **Dynamic Lua configs** — hardware detection and conditional package lists
+- **Nix configs and packages** — Nix-based host/module files, `nix profile` packages, and Home Manager integration
+- **Module system** — reusable groups such as `gaming`, `development`, or `desktop`
+- **Host-specific configuration** — share modules while keeping per-machine packages
+- **Flatpak support** — app IDs, local `.flatpak` bundles, `.flatpakref` files, remotes, and locales
+- **AUR support** — with `paru` or `yay` on Arch-based systems
+- **Merge and prune** — capture manually installed packages and remove packages no longer declared
+- **Conflict detection** — prevent conflicting modules from being enabled together
 
-### System Management
-- **Dotfiles Management** - GNU Stow-like dotfiles with conflict detection and flexible path mapping
-- **Services** - Declaratively manage systemd services alongside packages
-- **Default Applications** - Set default apps for browsers, editors, terminals, and custom MIME types
-- **Sequential Module Processing** - Process modules in order with pre/post hooks (perfect for repo setup)
-- **Backups** - Config backups + system snapshots (Timeshift/Snapper)
-- **Post-Install Hooks** - Run scripts after package installation with fine-grained control
-- **Git Integration** - Built-in commands to sync configs across machines
-- **Self-Updating** - Update dcli with a single command
+### System management
 
-### Developer Features
-- **Zero Runtime Dependencies** - Self-contained Rust binary
-- **JSON Output** - All commands support `--json` for scripting
-- **Validation** - `dcli validate` checks config integrity
-- **Migration Tool** - Safely migrate from old config structure
+- **Systemd services** — enable/disable system and user services, or use reusable service profiles
+- **Default applications** — declare browsers, editors, terminals, and custom MIME handlers
+- **Dotfiles** — GNU Stow-style symlinks with conflict detection and flexible targets
+- **Theming** — GTK, Qt, cursor, icon, and font settings
+- **Hooks** — pre/post-install, post-disable, and update hooks with per-hook behavior
+- **Backups** — configuration backups plus Timeshift/Snapper snapshots
+- **Git integration** — push and pull your configuration between machines
+- **Build from source** — declaratively build packages with `makepkg` on Arch
+- **Self-update** — update the dcli binary from its repository
 
----
+### Interactive tools
+
+The following commands use `fzf` for interactive selection:
+
+- `dcli search` — package search with preview
+- `dcli module enable` / `dcli module disable`
+- `dcli service enable` / `dcli service disable`
+- `dcli restore` and `dcli restore-config`
+- `dcli module run-hook`
+- `dcli edit`
+- `dcli tui`
+
+### Developer features
+
+- Single self-contained Rust binary
+- `--json` output on supported commands
+- Config validation with `dcli validate`
+- Migration from the legacy `packages/` layout
+- Lua module generation helpers (`dcli generate`)
+
+## Requirements
+
+- Linux with systemd and `sudo`
+- One of: `pacman`, `apt`, or `dnf`
+- A recent stable Rust toolchain **only when building from source**
+
+Optional tools enable extra features:
+
+| Tool | Used for |
+|---|---|
+| `fzf` | Interactive TUI commands |
+| `paru` or `yay` | AUR packages (Arch only) |
+| `flatpak` | Flatpak packages |
+| `timeshift` or `snapper` | System snapshots |
+| `xdg-utils` | Default application handling |
+| `nix` | Nix packages and Nix-based configuration |
+| `home-manager` | Home Manager mode |
+| `git` | Config repository commands |
+| `distrobox` | Developer build via `build.sh` |
 
 ## Installation
 
 ### Arch Linux
 
-#### Binary repo (recommended)
+#### Binary repository (recommended)
 
-The fastest way to install dcli on Arch-based distros (Arch, CachyOS, EndeavourOS, Manjaro, etc.) is the pre-built binary repo hosted on [GitLab Pages](https://theblackdon.gitlab.io/dcli/) — no compiling needed.
-
-Add the repo to `/etc/pacman.conf` (e.g. `sudo nano /etc/pacman.conf`):
+The fastest option on Arch-based distributions. Add the repository to `/etc/pacman.conf`:
 
 ```ini
 [dcli]
@@ -97,217 +152,168 @@ SigLevel = Never
 Server = https://theblackdon.gitlab.io/dcli/$arch
 ```
 
-Then sync and install:
+Then install:
 
 ```bash
 sudo pacman -Sy dcli
 ```
 
-> 💡 **Tip:** The binary repo ships the stable, versioned `dcli` package. It is rebuilt automatically on new releases and kept in sync with the latest Arch repositories.
+The repository ships a pre-built binary and is updated on new releases.
 
-#### AUR (alternative)
-
-If you prefer to build from source, the [AUR package](https://aur.archlinux.org/packages/dcli-arch-git) remains available:
+#### AUR (build from source)
 
 ```bash
-# Using an AUR helper
 yay -S dcli-arch-git
 # or
 paru -S dcli-arch-git
 ```
 
-The AUR package will:
-1. Install Rust toolchain if needed
-2. Build the release binary
-3. Install to `/usr/bin/dcli`
-4. Check for optional dependencies (AUR helper, backup tools)
+The AUR package builds the release binary, installs it to `/usr/bin/dcli`, and checks optional dependencies.
 
-**Prerequisites:**
-- Arch Linux or Arch-based distro
-- Rust toolchain (AUR helper handles this)
-
-**Optional:**
-- `fzf` - For interactive TUI features
-- `paru` or `yay` - AUR package support
-- `timeshift` or `snapper` - System backups
-
-### Fedora (COPR)
-
-**Recommended for Fedora and RHEL-based distributions:**
+Optional packages:
 
 ```bash
-# Enable the COPR repository
-sudo dnf copr enable theblackdon/dcli
+sudo pacman -S --needed fzf flatpak timeshift xdg-utils git
+# Install paru or yay with your preferred AUR method if you need AUR support.
+```
 
-# Install dcli
+### Fedora
+
+Enable the COPR repository and install:
+
+```bash
+sudo dnf copr enable theblackdon/dcli
 sudo dnf install dcli
 ```
 
-The COPR package provides:
-- Pre-built binary installed to `/usr/bin/dcli`
-- Zsh completion at `/usr/share/zsh/site-functions/_dcli`
-- Automatic updates via `dnf update`
+The COPR package installs `/usr/bin/dcli` and Zsh completions, and updates with `dnf update`.
 
-**Prerequisites:**
-- Fedora 40+ or RHEL/CentOS 9+
-
-**Optional:**
-- `fzf` - For interactive TUI features
-
-> 💡 **Tip:** COPR is the easiest way to install and keep dcli up to date on Fedora. The package is built against the latest Fedora releases.
-
-### Debian/Ubuntu (Manual Install)
-
-**For Debian, Ubuntu, and derivatives, use the manual install script:**
-thebla
-> ⚠️ **Note:** The AUR package is Arch-specific. Debian/Ubuntu users **must** use the manual install method below.
+Optional packages:
 
 ```bash
-# Install prerequisites
+sudo dnf install fzf flatpak xdg-utils git
+```
+
+### Debian/Ubuntu
+
+The installer builds dcli from source and installs it to `/usr/local/bin`:
+
+```bash
 sudo apt update
 sudo apt install -y git curl build-essential
-
-# Clone and install
 git clone https://gitlab.com/theblackdon/dcli.git
 cd dcli
 ./install.sh
 ```
 
-**Prerequisites:**
-- Debian 11+ or Ubuntu 20.04+
-- `git`, `curl`, `build-essential` (for Rust compilation)
-- Rust toolchain (installer handles this)
+If Rust is missing, `install.sh` offers to install it with `rustup`.
 
-**Optional:**
-- `fzf` - For interactive TUI features
-- `timeshift` - System backups
+Optional packages:
 
-**Note:** The install script will:
-1. Detect your package manager (pacman or apt)
-2. Install Rust toolchain if needed
-3. Build the release binary
-4. Install to `/usr/local/bin/dcli`
+```bash
+sudo apt install fzf flatpak xdg-utils git
+```
 
-## Manual Install (All Distros)
+> **Note:** The AUR package is Arch-only. Debian/Ubuntu users should use `./install.sh` or build manually.
 
-If the install script fails, you can manually build from source:
+### Manual build
+
+Build from source on any supported distribution:
 
 ```bash
 git clone https://gitlab.com/theblackdon/dcli.git
 cd dcli
 cargo build --release --locked --all-features
+sudo install -Dm755 target/release/dcli /usr/local/bin/dcli
 ```
 
-Then copy the binary to your PATH:
-```bash
-sudo cp target/release/dcli /usr/local/bin/
-```
+The release build includes Lua and Nix configuration support. For Nix support you still need the external `nix` binary.
 
-**Requirements:**
-- Rust toolchain (1.70+)
-- For Arch: `base-devel` group
-- For Debian/Ubuntu: `build-essential` package
+Build requirements:
 
-### Manual cargo build (alternative)
+- A recent stable Rust toolchain
+- Arch: `base-devel`
+- Debian/Ubuntu: `build-essential`
+- Fedora: `@development-tools` or the equivalent build tools
 
-```bash
-cargo build --release --locked --all-features
-```
+### Developer build with distrobox
 
-This produces `target/release/dcli` with Lua and Nix scripting compiled in (vendored Lua 5.4).
-
-### Developer build (distrobox)
-
-For local development, `build.sh` builds the release binary inside a distrobox
-container and installs it to `~/.local/bin` — no host Rust toolchain required:
+For local development, `build.sh` builds inside a Fedora distrobox container and installs to `~/.local/bin`, so no host Rust toolchain is required:
 
 ```bash
-./build.sh              # build, prompt to install
+./build.sh              # build, then prompt to install
 ./build.sh --yes        # build and install without prompting
-./build.sh --system     # install to /usr/local/bin with sudo instead
+./build.sh --system     # install to /usr/local/bin with sudo
 ```
 
-Override the container with `DCLI_BUILD_IMAGE` / `DCLI_BUILD_CONTAINER` if
-needed. `~/.local/bin` takes precedence over `/usr/bin`, so the dev build
-shadows a system/COPR install.
+Override the container with `DCLI_BUILD_IMAGE` and `DCLI_BUILD_CONTAINER`. Because `~/.local/bin` usually takes precedence over `/usr/bin`, a development build shadows a system or COPR installation.
 
----
+### Verify the installation
 
-## Quick Start
-
-### 1. Initialize Configuration
-
-**Option A: Start from scratch**
 ```bash
-dcli init
+dcli --version
+hash -r   # refresh the shell command cache if needed
 ```
 
-**Option B: Bootstrap from example config**
-```bash
-dcli init -b
-```
+## Quick start
 
-This creates `~/.config/arch-config/` with:
-```
-arch-config/
-├── config.yaml           # Pointer to active host
+### 1. Initialize a configuration
+
+Choose the format you want to use:
+
+| Command | What it creates |
+|---|---|
+| `dcli init` | Standard YAML configuration |
+| `dcli init --adv` (or `--lua`) | Lua host configuration |
+| `dcli init --nix` | Nix host and module files |
+| `dcli init --nix-init` | Installs Nix/Home Manager and sets up the integration (run after an init) |
+| `dcli init -b` | Bootstrap from BlackDon's example configuration |
+
+`dcli init` asks for a description of the machine and creates:
+
+```text
+~/.config/dcli/
+├── config.yaml          # Pointer to the active host
 ├── hosts/
-│   └── {hostname}.yaml   # Your full configuration
+│   └── <hostname>.yaml  # Full host configuration
 ├── modules/
-│   ├── base.yaml         # Base packages
-│   └── example.yaml      # Example module
-└── scripts/              # Post-install hooks
+│   ├── base.yaml        # Packages included on every host
+│   └── example.yaml     # Example module
+├── scripts/             # Hook scripts
+└── state/               # Generated state, ignored by git
 ```
 
-### 2. Define Packages
+The default config directory is `~/.config/dcli`. dcli still reads the legacy `~/.config/arch-config` directory if it exists. Override the location with `DCLI_CONFIG_DIR=/path/to/config`.
 
-Edit your host file: `~/.config/arch-config/hosts/{hostname}.yaml`
+> **Nix init order:** `dcli init --nix-init` expects an initialized config and installs Nix if needed. If it installs Nix, log out/in (or source the Nix profile) and run it again. `dcli init --nix` only creates Nix-format files; it does not install Nix.
+
+### 2. Edit the host configuration
+
+Edit `~/.config/dcli/hosts/<hostname>.yaml`:
 
 ```yaml
 host: desktop
 description: My desktop computer
 
-# Enable modules
 enabled_modules:
   - gaming
   - development
 
-# Host-specific packages
 packages:
   - firefox
   - discord
   - flatpak:com.spotify.Client
 
-# Exclude packages from modules
 exclude:
-  - steam  # Don't want from gaming module
+  - steam   # exclude a package pulled in by a module
 
-# Settings
-flatpak_scope: user           # "user" or "system"
-auto_prune: false             # Auto-remove managed packages removed from the config
-module_processing: parallel   # "parallel" (default) or "sequential"
-aur_helper: paru              # AUR helper for Arch (paru, yay, etc.) - auto-detected if not set
-package_manager: apt          # Optional: force package manager (pacman or apt)
-editor: nano                  # Editor for config files (falls back to $EDITOR)
-
-# Config backups
-config_backups:
-  enabled: true         # Auto-backup configs before sync
-  max_backups: 5        # Keep last N backups (0 = unlimited)
-
-# System backups (Timeshift/Snapper)
-system_backups:
-  enabled: true         # Global toggle for system backups
-  backup_on_sync: true  # Create backup during dcli sync
-  backup_on_update: true # Create backup during dcli update
-  tool: timeshift       # Backup tool: timeshift or snapper
-  snapper_config: root  # Snapper config name (if using snapper)
-  max_backups: 5        # Keep last N backups (0 = unlimited)
+module_processing: parallel
+flatpak_scope: user
 ```
 
-### 3. Create Modules
+### 3. Create a module
 
-Create `~/.config/arch-config/modules/gaming.yaml`:
+Create `~/.config/dcli/modules/gaming.yaml`:
 
 ```yaml
 description: Gaming packages
@@ -322,122 +328,677 @@ post_install_hook: scripts/setup-gaming.sh
 hook_behavior: ask
 ```
 
-### 4. Sync Your System
+Create the hook script in `~/.config/dcli/scripts/` if you use one.
+
+### 4. Sync the system
 
 ```bash
-dcli sync              # Install missing packages
-dcli sync --dry-run    # Preview changes first
-dcli sync --prune      # Also remove packages no longer in the configuration
+dcli sync --dry-run    # preview changes
+dcli sync              # install missing packages, services, defaults, and dotfiles
+dcli sync --prune      # also remove managed packages no longer declared
 ```
 
-`--prune` only removes packages dcli manages: native and flatpak removals are
-based on `state/installed.yaml`, so unrelated installed packages are never
-touched. Nix packages are compared against the live `nix profile` instead,
-which means a package removed from `nix_packages`, `nix_gui_packages`, or
-`nix_wrapped_packages` is removed even after a plain `dcli sync`. Add names to
-`exclude` to protect nix packages installed outside dcli. Pruning works in both
-`parallel` and `sequential` module processing modes.
+`--prune` removes packages that dcli manages. Native and Flatpak removals use `state/installed.yaml`, so unrelated installed packages are not touched. Nix profile packages are compared against the live profile when standalone profile mode is enabled. Add a package name to `exclude` to protect a Nix package installed outside dcli.
 
----
+`auto_prune: true` in the host config makes `dcli sync` behave like `dcli sync --prune`.
 
-## Core Commands
+## Nix integration
 
-### Package Management
+### How dcli uses Nix
+
+Nix support has three independent parts:
+
+| Feature | What it does | Main settings |
+|---|---|---|
+| **Nix as a package source** | Installs packages from nixpkgs using `nix profile` | `nix_packages`, `nix_gui_packages`, `nix_wrapped_packages` |
+| **Nix-based configuration** | Uses `.nix` files for hosts and modules | `dcli init --nix`, `config.nix`, `hosts/*.nix`, `modules/*.nix` |
+| **Home Manager** | Manages the user environment through Home Manager | `home_manager_enabled`, `dcli init --nix-init` |
+
+You can use Nix packages without Home Manager, or use Home Manager for a fully declarative user profile. Nix-based host files can be used with either package mode.
+
+> **Nix is optional.** dcli works normally without Nix; when `config.nix` exists but `nix` is not installed, dcli falls back to `config.yaml`.
+
+### Install Nix
+
+#### Recommended: let dcli install it
+
+After running `dcli init`, install Nix with:
 
 ```bash
-dcli search                    # Interactive package search (TUI)
-dcli install <package>         # Install and add to config
-dcli remove <package>          # Remove package
-dcli forget <package>          # Remove from dcli tracking (keep installed)
-dcli update                    # Update system
-dcli find <package>            # Find where package is defined
-dcli merge                     # Add unmanaged packages to config
-dcli merge --include-deps      # Also capture dependencies in separate module
-dcli merge --services          # Add enabled services to config
-dcli merge --defaults          # Add current default apps to config
+dcli nix install
 ```
 
-### Modules
+What this does:
+
+- **Arch:** installs the `nix` package with `pacman` and enables/starts `nix-daemon`
+- **Fedora:** installs `nix` and `nix-daemon` with `dnf`, installs `libgit2` if needed, and enables/starts `nix-daemon`
+- **Debian/Ubuntu:** runs the official multi-user Nix installer
+- If `nix.home_manager_enabled` is `true`, it also installs Home Manager
+
+On Debian/Ubuntu you may need to log out and back in before `nix` is on your `PATH`.
+
+On Arch-based systems, add your user to the `nix-users` group after installation, then log out and back in:
 
 ```bash
-dcli module list               # Show all modules
-dcli module enable             # Interactive selection (TUI)
-dcli module enable gaming      # Enable specific module
-dcli module disable            # Interactive selection (TUI)
+sudo usermod -aG nix-users "$USER"
 ```
 
-### Configuration
+#### Manual installation
+
+**Arch Linux:**
 
 ```bash
-dcli status                    # Show config and sync status
-dcli validate                  # Check config integrity
-dcli edit                      # Interactive file editor (TUI)
-dcli migrate                   # Migrate to new structure
+sudo pacman -S --needed nix
+sudo systemctl enable --now nix-daemon
+sudo usermod -aG nix-users "$USER"
 ```
 
-### Backups
+Log out and back in after adding the group membership.
 
-**Configuration Backups:**
-```bash
-dcli save-config               # Backup current config
-dcli restore-config            # Interactive restore (TUI)
-```
-
-Config backups include the pointer file (`config.yaml`, `config.lua`, or
-`config.nix`), the active host file, modules, scripts, dotfiles, and state.
-
-**System Snapshots:**
-```bash
-dcli backup                    # Create system snapshot
-dcli backup list               # List snapshots
-dcli restore                   # Interactive restore (TUI)
-```
-
-### Hooks
+**Fedora:**
 
 ```bash
-dcli hooks list                # Show all hooks and status
-dcli hooks run                 # Interactive selection (TUI)
-dcli hooks skip <module>       # Mark hook as skipped
-dcli hooks reset <module>      # Reset hook to run again
+sudo dnf install nix nix-daemon libgit2
+sudo systemctl enable --now nix-daemon
 ```
 
-### Git Repository
+**Debian/Ubuntu:**
 
 ```bash
-dcli repo init                 # Set up git for arch-config
-dcli repo clone                # Clone existing arch-config
-dcli repo push                 # Commit and push changes
-dcli repo pull                 # Pull updates from remote
-dcli repo status               # Show git status
+curl --proto '=https' --tlsv1.2 -sSf -L https://nixos.org/nix/install | sh -s -- --daemon
 ```
 
-### Maintenance
+Then load the Nix environment (or log out and back in):
 
 ```bash
-dcli nix install               # Install Nix (and Home Manager if enabled)
-dcli self-update               # Update dcli itself
-dcli help                      # Show help
-dcli <command> --json          # JSON output for scripting
+. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+# or
+. ~/.nix-profile/etc/profile.d/nix.sh
 ```
 
----
+#### Make sure `nix` is on your PATH
+
+If `nix --version` fails in a new shell, add the profile to your shell configuration:
+
+```bash
+# Bash
+export PATH="$HOME/.nix-profile/bin:$PATH"
+
+# Zsh
+export PATH="$HOME/.nix-profile/bin:$PATH"
+
+# Fish
+fish_add_path --move --prepend $HOME/.nix-profile/bin
+```
+
+`dcli init --nix-init` can add this line automatically for Bash, Zsh, and Fish.
+
+### Enable the required Nix features
+
+dcli uses `nix eval`, `nix profile`, `nix search`, and optionally flakes. Enable the experimental features in the Nix configuration file:
+
+```bash
+sudo mkdir -p /etc/nix
+echo 'experimental-features = nix-command flakes' | sudo tee -a /etc/nix/nix.conf
+sudo systemctl restart nix-daemon
+```
+
+For a single-user installation, edit `~/.config/nix/nix.conf` instead:
+
+```ini
+experimental-features = nix-command flakes
+```
+
+Why both features:
+
+- `nix-command` is required by `nix eval`, `nix profile`, and `nix search`
+- `flakes` is required for `nixpkgs#package` installs and flake-based Home Manager setups
+
+### Add a nixpkgs channel
+
+Nix-based host and module files are evaluated with `import <nixpkgs>`. Make sure a `nixpkgs` channel exists:
+
+```bash
+nix-channel --add https://nixos.org/channels/nixpkgs-unstable nixpkgs
+nix-channel --update
+```
+
+Use `nixos-25.05` instead of `nixpkgs-unstable` if you prefer a stable channel. Home Manager channel mode also uses this channel; `dcli init --nix-init` can set it up for you.
+
+Commands that load a Nix host config need this channel. If `dcli nix install` installs Nix but then fails to evaluate `config.nix`, add the channel and rerun the command.
+
+### Verify the Nix installation
+
+```bash
+nix --version
+systemctl is-active nix-daemon
+nix profile list
+dcli nix status
+```
+
+`dcli nix status` reports the Nix version, daemon state, Home Manager state, flake state, and whether the generated Home Manager files exist.
+
+### Nix-based host configuration
+
+Create a Nix configuration with:
+
+```bash
+dcli init --nix
+```
+
+This creates:
+
+```text
+~/.config/dcli/
+├── config.nix              # Pointer to the active host
+├── hosts/
+│   └── <hostname>.nix      # Full host configuration
+├── modules/
+│   ├── base.nix
+│   └── example.nix
+└── scripts/
+```
+
+`config.nix` only points at the active host:
+
+```nix
+{ system, pkgs }:
+
+{
+  host = "myhost";
+}
+```
+
+The full host configuration lives in `hosts/<hostname>.nix` (or, if you prefer a directory, `hosts/<hostname>/host.nix`). A complete example:
+
+```nix
+{ system, pkgs }:
+
+{
+  host = "myhost";
+  description = "Nix-configured desktop";
+
+  enabled_modules = [
+    "base"
+    "development"
+  ];
+
+  # Native packages (pacman/apt/dnf)
+  packages = [
+    "firefox"
+    "git"
+  ];
+
+  # Flatpak packages
+  flatpak_packages = [
+    "com.spotify.Client"
+  ];
+
+  # CLI packages installed from nixpkgs
+  nix_packages = [
+    "ripgrep"
+    "fd"
+    "bat"
+  ];
+
+  # GUI packages using the Nix graphics stack
+  nix_gui_packages = [
+    "goverlay"
+    { name = "some-app"; wrapper = false; }
+  ];
+
+  # GUI packages wrapped with the host GPU libraries
+  nix_wrapped_packages = [
+    "ghostty"
+  ];
+
+  services = {
+    enabled = [ "bluetooth" "sshd" ];
+    disabled = [ "cups" ];
+    scope = "system";
+  };
+
+  config_backups = {
+    enabled = true;
+    max_backups = 5;
+  };
+
+  # Nix integration settings
+  nix = {
+    enabled = true;
+    home_manager_enabled = false;
+    nix_profile_enabled = true;
+    flake_enabled = false;
+    nixpkgs_channel = "nixpkgs-unstable";
+    home_manager_channel = "release-25.05";
+  };
+}
+```
+
+The `nix` block controls how dcli uses Nix. It is separate from the package lists above it.
+
+| Field | Default | Description |
+|---|---|---|
+| `enabled` | `false` | Marks Nix as enabled for update checks and integration. Set to `true` when using Nix. |
+| `home_manager_enabled` | `false` | Runs `home-manager switch` during `dcli sync` and uses Home Manager to install nix packages. |
+| `nix_profile_enabled` | `false` | Installs packages with `nix profile` (standalone mode, no Home Manager). Ignored when `home_manager_enabled = true`. |
+| `flake_enabled` | `false` | Uses flake mode for Home Manager (`flake.nix` + `flake.lock`) instead of channels. |
+| `nixpkgs_channel` | `nixpkgs-unstable` | Channel used when Home Manager is installed in channel mode. |
+| `home_manager_channel` | `release-25.05` | Home Manager channel used when installing Home Manager in channel mode. |
+
+`dcli init --nix` generates a short `nix` block with `enabled`, `home_manager_enabled`, and `flake_enabled`. Add `nix_profile_enabled = true` for standalone profile mode.
+
+The equivalent YAML block in `hosts/<hostname>.yaml` is:
+
+```yaml
+nix:
+  enabled: true
+  nix_profile_enabled: true
+  home_manager_enabled: false
+  flake_enabled: false
+  nixpkgs_channel: nixpkgs-unstable
+  home_manager_channel: release-25.05
+```
+
+If you use a directory host config, the file is `hosts/<hostname>/host.nix` and has the same contents.
+
+Validate and apply:
+
+```bash
+dcli validate
+dcli sync --dry-run
+dcli sync
+```
+
+Nix config files are evaluated with the external `nix` binary. Commands that need to read the config will fail if Nix is missing (unless a `config.yaml` fallback exists) or if the required experimental features/channel are not configured.
+
+### Standalone nix profile mode
+
+Use this mode when you want packages from nixpkgs without adopting Home Manager.
+
+Set these values in the host config:
+
+```yaml
+nix:
+  enabled: true
+  nix_profile_enabled: true
+  home_manager_enabled: false
+```
+
+Then declare packages in the host file or a module. In a YAML host file, use the `nix:` prefix for the packages to install and list GUI apps in the wrapper lists:
+
+```yaml
+packages:
+  - nix:ripgrep
+  - nix:fd
+  - nix:bat
+  - nix:goverlay
+  - nix:ghostty
+
+nix_gui_packages:
+  - name: goverlay
+    wrapper: false   # use the Nix graphics stack; set true for a host-GPU wrapper
+
+nix_wrapped_packages:
+  - name: ghostty
+    wrapper: true
+```
+
+YAML host files require the object form (`name:` plus optional `wrapper:`) for GUI package lists. In a Nix host file, use `nix_packages`, `nix_gui_packages`, and `nix_wrapped_packages` instead; those lists install the packages directly.
+
+During `dcli sync`, packages are installed with:
+
+```bash
+nix profile add nixpkgs#<package>
+```
+
+`dcli update` upgrades the profile with `nix profile upgrade --all`. `dcli sync --prune` compares the live profile against the declared lists and removes packages that are no longer declared.
+
+Useful commands:
+
+```bash
+dcli sync --dry-run    # preview nix profile changes
+dcli sync              # install missing packages and create GUI wrappers
+dcli update            # upgrade the profile
+dcli sync --prune      # remove undeclared profile packages
+dcli nix search helix  # search nixpkgs
+dcli nix status        # show Nix/Home Manager status
+```
+
+To protect a manually installed nix package from pruning, add it to `exclude`:
+
+```yaml
+exclude:
+  - my-manual-nix-package
+```
+
+### Home Manager mode
+
+Home Manager gives you a declarative user environment managed through `home-manager switch`.
+
+Initialize the integration after creating a config. If you use Nix config files, run `dcli init --nix` first, then `dcli init --nix-init`. If you use a Nix host config, enable the experimental features and add the nixpkgs channel first (see above):
+
+```bash
+dcli init --nix-init
+```
+
+The command:
+
+1. Installs Nix if it is missing (then asks you to log out/in and rerun)
+2. Offers to migrate an existing `~/.config/home-manager/home.nix`
+3. Creates `~/.config/dcli/home-manager/`
+4. Asks whether to use flakes (recommended) or channels
+5. Installs Home Manager
+6. Adds the `nix` block to a YAML host config, or prints the block to paste into a Lua/Nix host config
+7. Adds `~/.nix-profile/bin` to Bash, Zsh, or Fish configuration when possible
+
+Typical files:
+
+```text
+~/.config/dcli/home-manager/
+├── home.nix                 # Shared Home Manager configuration
+├── flake.nix                # Flake mode
+├── flake.lock               # Flake mode
+├── dcli-packages.nix        # Legacy/root package file
+└── hosts/
+    └── <hostname>/
+        ├── dcli-packages.nix  # Generated from dcli's nix packages
+        └── packages.nix       # Your per-host Home Manager packages
+```
+
+If dcli generated `home.nix` in flake mode, set `home.username` and `home.homeDirectory` before the first switch. The template uses `changeme` placeholders. Adjust `home.stateVersion` if your Home Manager release expects a different version.
+
+Enable Home Manager in the host config:
+
+```yaml
+nix:
+  enabled: true
+  home_manager_enabled: true
+  nix_profile_enabled: false
+  flake_enabled: true
+  nixpkgs_channel: nixpkgs-unstable
+  home_manager_channel: release-25.05
+```
+
+Set `flake_enabled: false` if you chose channel mode during `dcli init --nix-init`.
+
+For a Nix host file, use the equivalent attrset:
+
+```nix
+nix = {
+  enabled = true;
+  home_manager_enabled = true;
+  nix_profile_enabled = false;
+  flake_enabled = true;
+  nixpkgs_channel = "nixpkgs-unstable";
+  home_manager_channel = "release-25.05";
+};
+```
+
+Apply changes:
+
+```bash
+dcli sync          # regenerates dcli-packages.nix and runs home-manager switch
+dcli nix switch    # run home-manager switch directly
+dcli nix update    # update channels or flake inputs, then switch
+dcli nix status    # inspect the current state
+```
+
+With `flake_enabled: true`, `dcli nix update` runs `nix flake update` before switching. With channels, it runs `nix-channel --update`.
+
+### Nix package lists
+
+How you declare nix packages depends on the config format:
+
+| Format | CLI nix packages | GUI / wrapped lists |
+|---|---|---|
+| YAML host | `packages: ["nix:helix"]` | `nix_gui_packages` / `nix_wrapped_packages` control wrappers; also list the app with `nix:` in `packages` |
+| YAML module | `nix_packages: [helix]` | not supported |
+| Lua host | `packages = { "nix:helix" }` | not supported |
+| Lua module | `nix_packages = { "helix" }` | not supported |
+| Nix host / module | `nix_packages = [ "helix" ];` | `nix_gui_packages` / `nix_wrapped_packages` install and wrap |
+
+| List | Purpose | Wrapper default |
+|---|---|---|
+| `nix_packages` | CLI packages installed from nixpkgs | n/a |
+| `nix_gui_packages` | GUI apps intended for the Nix-provided graphics stack | Nix files: `false`; YAML: set `wrapper: false` explicitly |
+| `nix_wrapped_packages` | GUI apps wrapped to use the host GPU libraries (nixGL-style) | `true` |
+
+In standalone profile mode, dcli also creates launcher scripts in `~/.local/bin/` and desktop entries in `~/.local/share/applications/` for GUI packages. For wrapped packages, host graphics libraries are symlinked into `~/.local/share/dcli/nix-gui-libs/`.
+
+Choose `nix_wrapped_packages` when the Nix graphics stack cannot create a GL context, which is common on NVIDIA systems after a driver update. Use `nix_gui_packages` for apps that work with the Nix stack.
+
+Either GUI list also accepts the object form:
+
+```nix
+nix_gui_packages = [
+  { name = "some-app"; wrapper = false; }
+];
+```
+
+YAML equivalent:
+
+```yaml
+nix_gui_packages:
+  - name: some-app
+    wrapper: false
+```
+
+Notes:
+
+- `dcli sync --dry-run` previews nix package and wrapper changes.
+- Pruning only applies to standalone profile mode. Home Manager owns its own package set.
+- `nix:` prefixes also work in a regular `packages` list, e.g. `"nix:helix"`.
+- YAML host wrapper lists are applied in standalone profile mode. In Home Manager mode, declare GUI apps with `nix:` in `packages` (or use a Nix host config) so they are included in `dcli-packages.nix`.
+
+### Nix modules
+
+Create a Nix module:
+
+```bash
+dcli module create my-tools --nix
+```
+
+Or create `~/.config/dcli/modules/my-tools.nix` manually:
+
+```nix
+{ system, pkgs }:
+
+{
+  description = "Development tools";
+
+  packages = [
+    "git"
+    "neovim"
+  ];
+
+  flatpak_packages = [
+    "com.spotify.Client"
+  ];
+
+  nix_packages = [
+    "ripgrep"
+    "fd"
+  ];
+
+  nix_gui_packages = [
+    "goverlay"
+  ];
+
+  nix_wrapped_packages = [
+    "ghostty"
+  ];
+
+  services = {
+    enabled = [ "docker" ];
+    disabled = [ "cups" ];
+    scope = "system";
+  };
+
+  conflicts = [ "other-module" ];
+
+  post_install_hook = "scripts/setup.sh";
+  hook_behavior = "ask";
+}
+```
+
+Directory modules can use `module.nix` as the manifest:
+
+```text
+modules/my-tools/
+├── module.nix
+├── packages.nix
+├── scripts/
+│   └── setup.sh
+└── dotfiles/
+```
+
+The `system` argument is an attribute set of system facts, not the Nix system string. Examples:
+
+```nix
+{ system, pkgs }:
+
+{
+  packages =
+    if system.hardware.has_nvidia then
+      [ "nvidia" "nvidia-utils" ]
+    else if system.hardware.has_amd_gpu then
+      [ "mesa" "vulkan-radeon" ]
+    else
+      [];
+}
+```
+
+Common facts include `system.hostname`, `system.distro`, `system.kernel_version`, `system.hardware.has_nvidia`, `system.hardware.is_laptop`, `system.desktop.is_wayland`, `system.package.installed`, and `system.service.enabled`. The `pkgs` argument gives you the nixpkgs package set.
+
+See [docs/NIX-MODULES.md](docs/NIX-MODULES.md) for the full field reference.
+
+### Nix troubleshooting
+
+**`nix: command not found`**
+
+Load the Nix profile or start a new login shell:
+
+```bash
+. ~/.nix-profile/etc/profile.d/nix.sh
+# or log out and back in
+```
+
+**`experimental Nix feature 'nix-command' is disabled`**
+
+Add the features and restart the daemon:
+
+```bash
+sudo sh -c 'echo "experimental-features = nix-command flakes" >> /etc/nix/nix.conf'
+sudo systemctl restart nix-daemon
+```
+
+**`file 'nixpkgs' was not found in the Nix search path`**
+
+Add and update the channel:
+
+```bash
+nix-channel --add https://nixos.org/channels/nixpkgs-unstable nixpkgs
+nix-channel --update
+```
+
+**`nix-daemon` is not running**
+
+```bash
+sudo systemctl enable --now nix-daemon
+systemctl status nix-daemon
+```
+
+**Permission denied while connecting to `nix-daemon` (Arch)**
+
+Add your user to the `nix-users` group, then log out and back in:
+
+```bash
+sudo usermod -aG nix-users "$USER"
+```
+
+**Home Manager is not installed**
+
+Set `nix.home_manager_enabled: true` in the host config, then run:
+
+```bash
+dcli nix install
+```
+
+**`config.nix` is ignored**
+
+dcli only evaluates Nix config files when the `nix` binary is installed and the required features are enabled. Check:
+
+```bash
+dcli nix status
+dcli validate
+```
+
+If Nix is unavailable, dcli falls back to `config.yaml`.
+
+**A GUI app fails to create an OpenGL/EGL context**
+
+Move it from `nix_gui_packages` to `nix_wrapped_packages`, or set `{ name = "app"; wrapper = true; }`.
+
+**Flake update or switch fails**
+
+Check that flakes are enabled, then inspect the Home Manager directory:
+
+```bash
+cd ~/.config/dcli/home-manager
+nix flake update
+dcli nix switch
+```
 
 ## Configuration
 
-### Host File Format
+### Paths and formats
 
-Full host configuration in `hosts/{hostname}.yaml`:
+dcli looks for its configuration in this order:
+
+1. `DCLI_CONFIG_DIR` environment variable
+2. `ARCH_CONFIG_DIR` environment variable (legacy)
+3. `~/.config/dcli` (default)
+4. `~/.config/arch-config` (legacy fallback)
+
+Use one top-level config format at a time:
+
+- `config.yaml`
+- `config.lua`
+- `config.nix`
+
+`config.lua` and `config.nix` cannot both exist. The host file is selected by the `host` field in the pointer config and can be:
+
+```text
+hosts/<hostname>.yaml
+hosts/<hostname>.lua
+hosts/<hostname>.nix
+hosts/<hostname>/host.lua
+hosts/<hostname>/host.nix
+```
+
+`config.yaml` only needs to point at the host:
+
+```yaml
+host: myhost
+package_manager: pacman   # optional; auto-detected
+```
+
+The full configuration lives in the host file. Modules can be YAML, Lua, or Nix files, and formats can be mixed across modules.
+
+### Host file reference
+
+A complete YAML host file:
 
 ```yaml
 host: desktop
-description: Gaming Desktop
+description: Gaming and development desktop
 
-# Import shared configs (optional)
+# Import shared configuration files (optional)
 import:
   - hosts/shared/common.yaml
 
-# Enable modules
+# Modules enabled on this host
 enabled_modules:
   - gaming
   - development
@@ -446,16 +1007,19 @@ enabled_modules:
 packages:
   - firefox
   - discord
-  - flatpak:com.spotify.Client  # Flatpak using prefix
-  - name: org.videolan.VLC       # Flatpak using object format
+  - flatpak:com.spotify.Client
+  - name: org.videolan.VLC
     type: flatpak
+    remote: flathub
+    languages: ["*"]
 
-# Exclude from base/modules
+# Exclude packages from base or modules
 exclude:
-  - vim  # Use neovim instead
+  - steam
 
-# Services
+# Systemd services
 services:
+  scope: system
   enabled:
     - bluetooth
     - sshd
@@ -464,74 +1028,253 @@ services:
 
 # Default applications
 default_apps:
-  scope: user           # "user" or "system"
+  scope: system
   browser: firefox
   text_editor: code
   file_manager: thunar
   terminal: kitty
-  email: thunderbird
-  video: vlc
-  music: spotify
-  image: gwenview
+  video_player: vlc
+  audio_player: spotify
+  image_viewer: gwenview
+  pdf_viewer: okular
   mime_types:
     application/pdf: okular
 
-# Settings
-flatpak_scope: user           # "user" or "system"
-auto_prune: false
-module_processing: parallel   # "parallel" or "sequential"
-aur_helper: paru              # AUR helper (Arch only) - auto-detected
-package_manager: apt          # Optional: force package manager (pacman/apt)
+# Desktop theming (optional)
+theming:
+  scope: user
+  theme: catppuccin-mocha
+  icons: tela-purple-dark
+  dark_or_light: dark
+  cursor:
+    theme: Bibata-Modern-Ice
+    size: 24
+  font:
+    family: JetBrainsMono Nerd Font
+    size: 11
+  gtk:
+    decorations: true
+    primary_button: "menu"
+    enable_animations: true
+  qt:
+    backend: auto
+    style: kvantum
+    icon_theme: tela-purple-dark
+  env_vars:
+    GTK_THEME: catppuccin-mocha
 
-# Config backups
+# Flatpak settings
+flatpak_scope: user           # "user" or "system"
+flatpak_remote: flathub       # optional default remote
+flatpak_languages: ["*"]      # optional; "*" installs all locales
+
+# Package and module behavior
+auto_prune: false             # prune removed packages on every sync
+module_processing: parallel   # "parallel" or "sequential"
+strict_package_order: false   # only used with sequential processing
+aur_helper: paru              # Arch only; auto-detected if omitted
+package_manager: pacman       # pacman, apt, or dnf; auto-detected if omitted
+editor: nano                  # falls back to $EDITOR
+
+# Sync behavior
+sync_sudo: false              # run sync operations with sudo
+auto_commit: false            # git commit after a successful sync
+
+# Configuration backups
 config_backups:
   enabled: true
+  max_backups: 5              # 0 = unlimited
+
+# System snapshots (Timeshift/Snapper)
+system_backups:
+  enabled: true
+  backup_on_sync: true
+  backup_on_update: true
+  tool: timeshift             # timeshift or snapper
+  snapper_config: root
   max_backups: 5
 
-# System backups (Timeshift/Snapper)
-system_backups:
-  enabled: true         # Global toggle
-  backup_on_sync: true  # Backup during sync
-  backup_on_update: true # Backup during update
-  tool: timeshift       # timeshift or snapper
-  snapper_config: root  # Snapper config name
-  max_backups: 5        # Keep last N backups (0 = unlimited)
+# Nix integration
+nix:
+  enabled: false
+  nix_profile_enabled: false
+  home_manager_enabled: false
+  flake_enabled: false
+  nixpkgs_channel: nixpkgs-unstable
+  home_manager_channel: release-25.05
 
-# Update hooks (optional)
+# Reusable service profiles (files in services/)
+enabled_service_profiles: []
+
+# Update hooks
 update_hooks:
-  pre_update: "scripts/pre-update.sh"   # Run before system update
-  post_update: "scripts/post-update.sh" # Run after system update
-  behavior: ask                          # ask | always | once | skip
-  devel: false                           # Update VCS packages (-git, -svn, etc.)
+  pre_update: "scripts/pre-update.sh"
+  post_update: "scripts/post-update.sh"
+  behavior: ask               # ask, always, once, skip
+  devel: false                # update VCS packages (-git, -svn, etc.)
+  run_as_user: false
 
-# NVIDIA driver protection (Fedora / dnf only, optional)
+# NVIDIA driver protection (Fedora/dnf only)
 nvidia:
-  enabled: true           # Check kernel/driver sync before updates
-  driver: auto            # auto | akmod | kmod | dkms | proprietary
-  check_updates: true     # Report newer driver versions before updating
-  notify: true            # Desktop notification when module compilation finishes
-  # installer_path: ~/Downloads/NVIDIA-Linux-x86_64-*.run  # Only for .run installs
+  enabled: false
+  driver: auto                # auto, akmod, kmod, dkms, proprietary
+  check_updates: true
+  notify: true
+  # installer_path: ~/Downloads/NVIDIA-Linux-x86_64-*.run
 ```
 
-### Lua Configuration (Advanced)
+For Nix host files, see [Nix-based host configuration](#nix-based-host-configuration).
 
-**Dynamic, programmable configuration with Lua scripting.**
+### Modules
 
-Initialize with Lua support:
+A module is a reusable package list. YAML module:
+
+```yaml
+description: Gaming packages
+
+packages:
+  - steam
+  - lutris
+  - wine
+  - flatpak:com.spotify.Client
+
+conflicts:
+  - office-suite
+
+pre_install_hook: scripts/pre-setup.sh
+post_install_hook: scripts/setup-gaming.sh
+hook_behavior: ask
+```
+
+Modules can also define:
+
+- `nix_packages` (all module formats); `nix_gui_packages` / `nix_wrapped_packages` (Nix modules only)
+- `services` (enabled, disabled, scope)
+- `deb_packages` (local `.deb` files)
+- `package_files` (directory modules)
+- `dotfiles_sync` / `dotfiles` (directory modules)
+- `author`, `version`, `category`, `tags`, `license`, `upstream_url` (directory modules / sharing metadata)
+
+Manage modules with:
+
 ```bash
-dcli init --adv    # Creates host.lua instead of host.yaml
+dcli module list
+dcli module enable gaming
+dcli module enable gaming --skip-sync
+dcli module disable gaming
+dcli module run-hook gaming
+dcli module create my-module
+dcli module create my-module --lua
+dcli module create my-module --nix
 ```
 
-**Why use Lua?**
-- 🎯 **Hardware detection** - Auto-detect GPU, laptop/desktop, CPU features
-- 🔧 **Conditional logic** - Install packages based on system properties
-- 📦 **Dynamic packages** - Compute package lists at runtime
-- 🖥️ **System queries** - Check installed packages, services, environment
-- 🔄 **Reusable functions** - DRY configuration with helper functions
+`dcli module enable` and `dcli module disable` cannot edit Lua or Nix host files automatically. For those formats, update `enabled_modules` manually.
 
-**Quick Example:**
+### Directory modules
+
+For larger modules, use a directory:
+
+```text
+modules/hyprland/
+├── module.yaml
+├── packages.yaml
+├── wayland-tools.yaml
+├── scripts/
+│   └── install-hypr-dotfiles.sh
+└── dotfiles/
+    ├── hypr/
+    └── waybar/
+```
+
+`module.yaml`:
+
+```yaml
+description: Hyprland window manager
+
+package_files:
+  - packages.yaml
+  - wayland-tools.yaml
+
+post_install_hook: scripts/install-hypr-dotfiles.sh
+hook_behavior: ask
+
+dotfiles_sync: true
+```
+
+If `package_files` is omitted, dcli automatically loads all `*.yaml` files in the module directory except `module.yaml`. A directory module can use `module.nix`, `module.lua`, or `module.yaml`; precedence is `module.nix` > `module.lua` > `module.yaml`.
+
+See [docs/DIRECTORY-MODULES.md](docs/DIRECTORY-MODULES.md) for details.
+
+### Dotfiles
+
+Directory modules can sync dotfiles in two ways.
+
+**Automatic sync** — every directory under `dotfiles/` is symlinked into `~/.config/`:
+
+```yaml
+dotfiles_sync: true
+```
+
+```text
+modules/hyprland/
+├── module.yaml
+└── dotfiles/
+    ├── hypr/      → ~/.config/hypr
+    └── waybar/    → ~/.config/waybar
+```
+
+**Explicit sync** — map individual files or directories to custom targets:
+
+```yaml
+dotfiles:
+  - source: .zshrc
+    target: ~/.zshrc
+  - source: .bashrc
+    target: ~/.bashrc
+  - source: config/starship.toml
+    target: ~/.config/starship.toml
+```
+
+**Hybrid mode** — use both. Explicit entries take precedence for the same target:
+
+```yaml
+dotfiles_sync: true
+dotfiles:
+  - source: kitty
+    target: ~/.config/kitty-hypr
+  - source: .zshrc
+    target: ~/.zshrc
+```
+
+dcli detects conflicts when multiple modules target the same path, backs up existing files before creating symlinks, and can prune dotfiles from disabled modules:
+
+```bash
+dcli sync
+dcli sync --force-dotfiles
+dcli sync --prune
+```
+
+A dotfiles-only module needs no packages:
+
+```yaml
+# modules/dotfiles/module.yaml
+description: Personal dotfiles
+dotfiles_sync: true
+```
+
+### Lua configuration
+
+Lua host and module files are dynamic and can query hardware and system state.
+
+Create a Lua host config:
+
+```bash
+dcli init --adv
+```
+
+Example `hosts/<hostname>.lua`:
+
 ```lua
--- host.lua - Dynamic GPU driver selection
 local packages = {}
 
 if dcli.hardware.has_nvidia() then
@@ -550,979 +1293,496 @@ return {
 }
 ```
 
-**Available APIs:**
-- `dcli.hardware.*` - CPU, GPU, laptop detection
-- `dcli.system.*` - Hostname, distro, kernel, memory
-- `dcli.package.*` - Check installed packages, versions
-- `dcli.file.*` - File operations, read configs
-- `dcli.env.*` - Environment variables, paths
-- `dcli.util.*` - Helper functions, version comparison
+Available APIs:
 
-**Learn More:**
-- 📖 [Lua Host Configuration Guide](docs/LUA-HOSTS.md) - Full host.lua examples
-- 📖 [Lua Module Guide](docs/LUA-MODULES.md) - Dynamic module creation
-- 📖 [Nix Module Guide](docs/NIX-MODULES.md) - Nix-based module creation
-- 📖 [Complete Lua API Reference](docs/DCLI-LUA-API.md) - All available functions
+| Namespace | Examples |
+|---|---|
+| `dcli.hardware` | `cpu_vendor()`, `gpu_vendors()`, `has_nvidia()`, `is_laptop()` |
+| `dcli.system` | `hostname()`, `distro()`, `kernel_version()`, `memory_total_mb()` |
+| `dcli.package` | `is_installed()`, `version()`, `is_available()` |
+| `dcli.file` | `exists()`, `read()`, `read_lines()` |
+| `dcli.env` | `get()`, `home()`, `user()`, `config_dir()` |
+| `dcli.util` | `contains()`, `merge()`, `version_compare()` |
+| `dcli.log` | `info()`, `warn()`, `error()`, `debug()` |
+| `dcli.service` | `is_active()`, `is_enabled()` |
+| `dcli.power` | `on_battery()`, `battery_percent()` |
+| `dcli.security` | `has_secureboot()`, `has_tpm()` |
+| `dcli.desktop` | `environment()`, `is_wayland()` |
+| `dcli.boot` | `bootloader()`, `is_uefi()` |
+| `dcli.network` | `has_wifi()`, `is_connected()` |
+| `dcli.audio` | `has_pipewire()`, `audio_server()` |
+| `dcli.storage` | `has_ssd()`, `root_filesystem()` |
 
-**Current limitations (Lua/Nix configs):**
-- `dcli module enable/disable` (including interactive) cannot edit `.lua` or `.nix` host/config files; update `enabled_modules` manually or use YAML if you want automatic edits.
-- `dcli service enable/disable` cannot write to `.lua` or `.nix` configs; update `enabled_service_profiles` manually or switch to YAML.
-- `dcli edit` does not list `.lua` or `.nix` configs; open and edit your advanced config files directly.
-- Coming soon: safe write support for Lua/Nix configs so these commands can update them automatically.
+Learn more:
 
-**YAML, Lua, and Nix work together:**
-- Modules can be YAML, Lua, or Nix (mix and match)
-- Host files can import all formats
-- Use YAML for simple configs, Lua for complex logic, Nix for Nix ecosystem integration
+- [Lua host configuration](docs/LUA-HOSTS.md)
+- [Lua modules](docs/LUA-MODULES.md)
+- [Complete Lua API reference](docs/DCLI-LUA-API.md)
 
-### Nix Configuration (Advanced)
+Limitations for Lua and Nix configs:
 
-Nix-based host files (and modules) support three package lists:
+- `dcli module enable/disable` cannot edit `.lua` or `.nix` host/config files; edit `enabled_modules` manually.
+- `dcli service enable/disable` cannot write to `.lua` or `.nix` configs; edit `enabled_service_profiles` or the services section manually.
+- `dcli edit` does not list `.lua` or `.nix` configs; open those files directly.
 
-```nix
-nix_packages = [
-  "helix"          # CLI packages installed via nix profile
-];
+### Nix configuration
 
-nix_gui_packages = [
-  "goverlay"       # GUI apps using the Nix graphics stack
-];
+Nix hosts use the `nix` block described in [Nix-based host configuration](#nix-based-host-configuration). Nix modules can use the same package fields as YAML modules, plus `flatpak_packages`, `nix_packages`, `nix_gui_packages`, and `nix_wrapped_packages`.
 
-nix_wrapped_packages = [
-  "ghostty"        # GUI apps wrapped with the host GPU libraries
-];
-```
+See [docs/NIX-MODULES.md](docs/NIX-MODULES.md) for the complete module reference.
 
-All three are installed with `nix profile` during `dcli sync`. For GUI packages,
-dcli also creates `~/.local/bin/<app>` launchers and writes matching `.desktop`
-entries to `~/.local/share/applications/`.
+### Hook behaviors
 
-`nix_gui_packages` uses the Nix-provided graphics stack, which works for most
-apps. `nix_wrapped_packages` instead runs the app against the host GPU
-libraries — the same approach nixGL uses on non-NixOS. Use it when the Nix
-stack cannot create a GL context, a common issue on NVIDIA systems after a
-driver update.
-
-Either list also accepts the object form to override wrapping per package:
-
-```nix
-nix_gui_packages = [
-  { name = "some-app"; wrapper = true; }
-];
-```
-
-`dcli sync --dry-run` previews nix package and wrapper changes without making
-them.
-
----
-
-### Module Format
-
-Modules in `modules/{name}.yaml`:
+Hooks can run before installation, after installation, after a module is disabled, and around system updates.
 
 ```yaml
-description: Gaming packages
-
-packages:
-  - steam
-  - lutris
-  - wine
-
-conflicts:
-  - office-suite  # Can't coexist with this module
-
-post_install_hook: scripts/setup-gaming.sh
-hook_behavior: ask  # ask | always | once | skip
-```
-
-### Directory-Based Modules
-
-For complex modules, use a directory:
-
-```
-modules/
-└── hyprland/
-    ├── module.yaml          # Main module definition
-    ├── packages.yaml        # Package list
-    ├── wayland-tools.yaml   # Additional package lists
-    └── dotfiles/            # Optional: dotfiles to sync
-        ├── hypr/
-        └── waybar/
-```
-
-`module.yaml`:
-```yaml
-description: Hyprland window manager
-post_install_hook: scripts/install-hypr-dotfiles.sh
-
-# Dotfiles configuration (optional)
-dotfiles_sync: true          # Auto-sync dotfiles/ directories to ~/.config/
-dotfiles:                    # Explicit dotfiles for custom paths
-  - source: hyprland.conf
-    target: ~/.hyprland.conf
-```
-
-`packages.yaml`:
-```yaml
-packages:
-  - hyprland
-  - waybar
-  - wofi
-```
-
-#### Dotfiles Management
-
-dcli includes powerful dotfiles management with automatic conflict detection and flexible path mapping.
-
-**Automatic Sync Mode:**
-Enable `dotfiles_sync: true` to automatically sync all directories from `dotfiles/` to `~/.config/`:
-
-```yaml
-# module.yaml
-dotfiles_sync: true
-```
-
-With this structure:
-```
-modules/hyprland/
-├── module.yaml
-└── dotfiles/
-    ├── hypr/      → symlinked to ~/.config/hypr
-    └── waybar/    → symlinked to ~/.config/waybar
-```
-
-**Explicit Sync Mode:**
-Define custom source/target pairs for files outside `~/.config/`:
-
-```yaml
-# module.yaml
-dotfiles:
-  - source: .zshrc
-    target: ~/.zshrc
-  - source: .bashrc
-    target: ~/.bashrc
-  - source: config/starship.toml
-    target: ~/.config/starship.toml
-```
-
-**Hybrid Mode:**
-Use both together - explicit entries override automatic sync for the same target:
-
-```yaml
-# module.yaml
-dotfiles_sync: true          # Auto-sync directories to ~/.config/
-dotfiles:
-  - source: kitty            # Override automatic ~/.config/kitty
-    target: ~/.config/kitty-hypr
-  - source: .zshrc           # Additional file outside .config
-    target: ~/.zshrc
-```
-
-**Features:**
-- ✅ **Conflict Detection** - Errors if multiple modules target the same path
-- ✅ **Automatic Backups** - Backs up existing files before creating symlinks
-- ✅ **Flexible Paths** - Not limited to `~/.config/`, sync anywhere
-- ✅ **Hybrid Mode** - Mix automatic and explicit with precedence rules
-
-**Commands:**
-```bash
-dcli sync                    # Sync dotfiles during normal sync
-dcli sync --force-dotfiles   # Force re-sync even if already synced
-dcli sync --prune            # Remove dotfiles from disabled modules
-```
-
-**Dotfiles-Only Module:**
-Create modules that only manage dotfiles with no packages:
-
-```yaml
-# modules/dotfiles/module.yaml
-description: Personal dotfiles
-dotfiles_sync: true
-```
-
-```
-modules/dotfiles/
-├── module.yaml
-└── dotfiles/
-    ├── nvim/
-    ├── tmux/
-    └── zsh/
-```
-
-### Lua and Nix Modules
-
-For dynamic, conditional configurations, use Lua or Nix instead of YAML:
-
-**Lua example:**
-
-```lua
--- modules/gpu-drivers.lua
-local packages = {}
-
--- Auto-detect CPU and add microcode
-if dcli.hardware.cpu_vendor() == "intel" then
-    table.insert(packages, "intel-ucode")
-elseif dcli.hardware.cpu_vendor() == "amd" then
-    table.insert(packages, "amd-ucode")
-end
-
--- Auto-detect GPU and add drivers
-if dcli.hardware.has_nvidia() then
-    table.insert(packages, "nvidia")
-    table.insert(packages, "nvidia-utils")
-elseif dcli.hardware.has_amd_gpu() then
-    table.insert(packages, "mesa")
-    table.insert(packages, "vulkan-radeon")
-end
-
-return {
-    description = "GPU drivers (auto-detected)",
-    packages = packages,
-}
-```
-
-**Available APIs:**
-
-| Namespace | Functions |
-|-----------|-----------|
-| `dcli.hardware` | `cpu_vendor()`, `gpu_vendors()`, `has_nvidia()`, `has_amd_gpu()`, `has_intel_gpu()`, `is_laptop()`, `has_battery()`, `chassis_type()` |
-| `dcli.system` | `hostname()`, `kernel_version()`, `arch()`, `os()`, `distro()`, `distro_name()`, `distro_version()`, `memory_total_mb()`, `cpu_cores()` |
-| `dcli.file` | `exists(path)`, `is_file(path)`, `is_dir(path)`, `read(path)`, `read_lines(path)` |
-| `dcli.env` | `get(name)`, `home()`, `user()`, `config_dir()`, `data_dir()`, `cache_dir()`, `shell()` |
-| `dcli.package` | `is_installed(name)`, `version(name)`, `is_available(name)`, `repo(name)`, `flatpak_installed(id)`, `aur_available(name)` |
-| `dcli.util` | `contains(t, v)`, `merge(t1, t2)`, `extend(t, s)`, `version_compare(v1, v2)`, `split(s, d)`, `trim(s)` |
-| `dcli.log` | `info(msg)`, `warn(msg)`, `error(msg)`, `debug(msg)` |
-
-**Nix example:**
-
-```nix
-# modules/gpu-drivers.nix
-{ system, pkgs }:
-
-{
-  description = "GPU drivers (auto-detected)";
-
-  packages = if system.hardware.has_nvidia then
-    [ "nvidia" "nvidia-utils" ]
-  else if system.hardware.has_amd_gpu then
-    [ "mesa" "vulkan-radeon" ]
-  else
-    [];
-}
-```
-
-Nix modules have access to the same `system` facts API as Lua (`system.hardware.*`, `system.system.*`, etc.). Nix files are evaluated via `nix-instantiate` and support the same package types as YAML, plus `nix_packages`, `nix_gui_packages`, and `nix_wrapped_packages` with the same semantics as host files.
-
-See [LUA-MODULES.md](LUA-MODULES.md) for complete Lua documentation and examples.
-
-### Hook Behaviors
-
-Control when hooks run with independent behaviors for pre/post install:
-
-```yaml
-# Module hooks with separate behaviors
+# Module hooks
 pre_install_hook: "scripts/pre-setup.sh"
-pre_hook_behavior: "always"    # Runs every sync without asking
+pre_hook_behavior: always
 
 post_install_hook: "scripts/post-setup.sh"
-post_hook_behavior: "ask"      # Prompts user each time
+post_hook_behavior: ask
 
-# Legacy format (still supported)
-hook_behavior: "once"          # Applied to both if new fields not set
+# Legacy single behavior (applies to both unless overridden)
+hook_behavior: once
 
-# Run hooks as user (without sudo) - useful for user-level tools
-# Can be: false (default, uses sudo), true (current user), or "username"
-run_hooks_as_user: "myuser"     # Default: false (runs with sudo as root)
+# Run a hook as the current user or a specific user instead of root
+run_hooks_as_user: true
+# run_hooks_as_user: "myusername"
 ```
 
 | Behavior | Description |
-|----------|-------------|
+|---|---|
 | `ask` | Prompt before running (default) |
-| `always` | Run every sync, no questions |
-| `once` | Run once without prompting |
-| `skip` | Never run this hook |
+| `always` | Run every sync |
+| `once` | Run once, then remember |
+| `skip` | Never run |
 
-**User-Level Hooks:**
-Some tools (like Go programs, user-level package managers) should not run as root. Set `run_hooks_as_user` to run hooks without sudo:
-
-```yaml
-# Module that installs user-level tools
-post_install_hook: "scripts/setup-go-tools.sh"
-run_hooks_as_user: true  # Run as current user without sudo
-
-# Or specify a particular user:
-post_install_hook: "scripts/setup-go-tools.sh"
-run_hooks_as_user: "myusername"  # Run as specific user using sudo -u
-```
-
-**Note:** Backward compatible with the old boolean format (`true`/`false`).
-
-**Update Hooks** - Run scripts before/after system updates:
+Update hooks run before and after `dcli update`:
 
 ```yaml
-# In host configuration
 update_hooks:
-  pre_update: "scripts/pre-update.sh"   # Before yay -Syu
-  post_update: "scripts/post-update.sh" # After flatpak update
-  behavior: ask                          # ask | always | once | skip
-  devel: true                            # Update VCS packages (e.g., yay -Syu --devel)
-  run_as_user: true                      # Run hooks without sudo (default: false)
+  pre_update: "scripts/pre-update.sh"
+  post_update: "scripts/post-update.sh"
+  behavior: ask
+  devel: false
+  run_as_user: false
 ```
 
 ```bash
-dcli update               # Runs hooks (if configured)
-dcli update --no-hooks    # Skip hooks
-dcli update --devel       # Update -git packages (overrides config)
-dcli hooks list           # Shows update hooks too
-dcli hooks reset update_pre    # Reset pre-update hook
-dcli hooks skip update_post    # Skip post-update hook
+dcli update              # runs update hooks if configured
+dcli update --no-hooks   # skip hooks
+dcli update --devel      # update -git packages
+dcli hooks list
+dcli hooks reset update_pre
+dcli hooks skip update_post
 ```
 
-### NVIDIA Driver Protection (Fedora)
-
-On Fedora/dnf systems, `dcli update` can guard NVIDIA driver updates, which are
-a common source of "black screen after kernel update" breakage. Enable it in the
-host configuration:
-
-```yaml
-# NVIDIA driver protection (Fedora / dnf only)
-nvidia:
-  enabled: true           # Check kernel/driver sync before updates
-  driver: auto            # auto | akmod | kmod | dkms | proprietary
-  check_updates: true     # Check the driver repo / nvidia.com for newer versions
-  notify: true            # Desktop notification when a module build finishes
-  # installer_path: ~/Downloads/NVIDIA-Linux-x86_64-*.run  # Only for .run installs
-```
-
-Nix host configurations use the same options as an attribute set:
-
-```nix
-nvidia = {
-  enabled = true;
-  driver = "auto";         # auto | akmod | kmod | dkms | proprietary
-  check_updates = true;
-  notify = true;
-};
-```
-
-What it does during `dcli update`:
-
-1. **Pre-update check** — verifies that the installed NVIDIA driver matches the
-   module built for the running kernel, and that any newer kernel that is
-   already installed also has a matching module. If not, dcli prints the exact
-   remediation command (e.g. `sudo akmods --force --kernels ...`) and asks
-   before continuing.
-2. **Newer driver report** — for RPM packages it queries dnf for a newer
-   driver version; for `.run` installs it checks NVIDIA's download site.
-3. **Post-update build** — builds the kernel modules for any installed kernel
-   that is missing one (akmods, DKMS or the `.run` installer) and sends a
-   desktop notification when the compilation finishes, so it is safe to reboot.
-
-Detection covers RPMFusion `akmod-nvidia`, prebuilt `kmod-nvidia` (EL), DKMS
-packages such as the NVIDIA network repo's `kmod-nvidia-open-dkms`, and the
-proprietary `.run` installer.
+Hook management:
 
 ```bash
-dcli update                # Runs the NVIDIA check when enabled
-dcli update --no-nvidia    # Skip the check and the post-update module build
+dcli hooks list
+dcli hooks run gaming
+dcli hooks run gaming --pre
+dcli hooks reset gaming
+dcli hooks skip gaming
+dcli hooks reset gaming --disable
 ```
 
----
+### Services
 
-## Flatpak Support
-
-### Setup
-
-```bash
-sudo pacman -S flatpak
-flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
-```
-
-### Usage
-
-Ways to declare flatpak packages:
-
-```yaml
-packages:
-  - firefox                          # Regular pacman package
-  - flatpak:com.spotify.Client      # Flatpak (prefix format)
-  - name: org.videolan.VLC           # Flatpak (object format)
-    type: flatpak
-```
-
-### Local `.flatpak` bundles and `.flatpakref` files
-
-Flatpaks do not have to come from flathub. dcli can install from a local
-single-file `.flatpak` bundle or a `.flatpakref` application description. The
-source is detected automatically by the file extension, or can be set
-explicitly with `source`. When `source` is used, `name` is the app ID and is
-used to detect whether the app is already installed (and to uninstall it).
-
-```yaml
-packages:
-  # Installed with: flatpak install -y --user --bundle /path/VLC.flatpak
-  - name: org.videolan.VLC
-    type: flatpak
-    source: /path/to/VLC.flatpak
-
-  # Installed with: flatpak install -y --user --from /path/app.flatpakref
-  - /path/to/app.flatpakref
-
-  # Explicit source + app ID (recommended for pruning/uninstall support)
-  - name: org.gnome.Calculator
-    type: flatpak
-    source: /path/to/Calculator.flatpakref
-```
-
-### Choosing a remote
-
-For app IDs (no `source`), dcli does not hardcode flathub. It uses, in order of
-precedence:
-
-1. The per-package `remote:` field.
-2. The host-level `flatpak_remote` setting.
-3. Flatpak's own configured remotes (no remote is passed).
-
-```yaml
-flatpak_remote: flathub   # optional; omit to let flatpak choose
-
-packages:
-  - name: org.videolan.VLC
-    type: flatpak
-    remote: my-remote     # overrides flatpak_remote for this package
-```
-
-### Languages / locales
-
-Flatpak installs locale extensions according to its `languages` configuration
-key (there is no `--language` flag on `flatpak install`). Set `flatpak_languages`
-to have dcli configure it before installing (and before `dcli update`). Use `*`
-to install **all** available languages:
-
-```yaml
-flatpak_languages:
-  - "*"        # all languages/locales
-  # - en
-  # - de
-```
-
-Per-package `languages` are also supported and are merged with the host-level
-setting for the install run:
-
-```yaml
-packages:
-  - name: org.videolan.VLC
-    type: flatpak
-    languages: ["*"]
-```
-
-> **Note:** Locale data is a separate ref/extension. A `.flatpak` bundle only
-> provides the languages it actually contains — `languages: ["*"]` cannot
-> invent locales that were not built into the bundle. For remote installs,
-> `*` pulls every locale the remote offers.
-
-### Configuration summary
-
-```yaml
-flatpak_scope: user        # "user" (default) or "system"
-flatpak_remote: flathub    # optional default remote for app IDs
-flatpak_languages: ["*"]   # optional; "*" = all languages
-```
-
----
-
-## Services Management
-
-Declaratively manage systemd services:
+Declare systemd services in the host config:
 
 ```yaml
 services:
+  scope: system       # "system" or "user"
   enabled:
-    - bluetooth    # Enable and start
+    - bluetooth
     - sshd
     - docker
   disabled:
-    - cups         # Stop and disable
+    - cups
 ```
 
-**User Services:**
-For systemd user services (run with `--user` flag), set the scope:
+`dcli sync` enables and starts services in `enabled`, and stops and disables services in `disabled`. Service names may be written with or without the `.service` suffix.
 
-```yaml
-services:
-  scope: user      # "system" (default) or "user"
-  enabled:
-    - syncthing    # User service - runs as current user
-    - pipewire
-  disabled:
-    - pulseaudio
-```
-
-Bootstrap from current system:
+Bootstrap from the current system:
 
 ```bash
-dcli merge --services           # Add enabled services to config
-dcli merge --services --dry-run # Preview first
+dcli merge --services --dry-run
+dcli merge --services
+dcli merge --services --user   # user services
 ```
 
-Services sync automatically during `dcli sync`.
+Reusable service profiles live in `~/.config/dcli/services/`:
 
----
+```lua
+-- services/gaming.lua
+return {
+    description = "Gaming services",
+    services = {
+        enabled = { "sunshine.service" },
+        disabled = {},
+    },
+}
+```
 
-## Default Applications
+```bash
+dcli service list
+dcli service enable gaming
+dcli service disable gaming
+dcli service show gaming
+```
 
-Declaratively manage default applications using XDG MIME types:
+See [docs/SERVICES.md](docs/SERVICES.md) for more information.
+
+### Default applications
+
+Declare default applications by category or by MIME type:
 
 ```yaml
-# Default applications configuration
 default_apps:
-  scope: system              # "user" or "system"
+  scope: system
   browser: firefox
   text_editor: code
   file_manager: thunar
   terminal: kitty
-  email: thunderbird
-  video: vlc
-  music: spotify
-  image: gwenview
-  
-  # Custom MIME types
+  video_player: vlc
+  audio_player: spotify
+  image_viewer: gwenview
+  pdf_viewer: okular
   mime_types:
     application/pdf: okular
-    text/html: firefox
     image/svg+xml: inkscape
 ```
 
-### Supported Application Types
+Supported category fields:
 
-| Type | Description | MIME Types |
-|------|-------------|------------|
-| `browser` | Web browser | text/html, x-scheme-handler/http(s) |
-| `text_editor` | Text/code editor | text/plain, text/x-* |
-| `file_manager` | File browser | inode/directory |
-| `terminal` | Terminal emulator | x-scheme-handler/terminal |
-| `email` | Email client | x-scheme-handler/mailto |
-| `video` | Video player | video/* |
-| `music` | Music player | audio/* |
-| `image` | Image viewer | image/* |
+| Field | Typical MIME types |
+|---|---|
+| `browser` | `text/html`, `x-scheme-handler/http(s)` |
+| `text_editor` | `text/plain`, `text/x-*` |
+| `file_manager` | `inode/directory` |
+| `terminal` | `x-scheme-handler/terminal` |
+| `video_player` | `video/*` |
+| `audio_player` | `audio/*` |
+| `image_viewer` | `image/*` |
+| `pdf_viewer` | `application/pdf` |
 
-### Bootstrap from Current System
+Bootstrap from the current system:
 
 ```bash
-dcli merge --defaults           # Add current defaults to config
-dcli merge --defaults --dry-run # Preview first
+dcli merge --defaults --dry-run
+dcli merge --defaults
 ```
 
-### Features
+Requires `xdg-utils` (for `xdg-mime`). Default apps sync automatically during `dcli sync`.
 
-- ✅ **Pre-flight Validation** - Checks all .desktop files exist before applying
-- ✅ **NixOS-style Fail-fast** - Refuses to apply if any app is invalid
-- ✅ **State Tracking** - Only updates changed defaults
-- ✅ **Flexible Format** - Accepts `firefox` or `firefox.desktop`
-- ✅ **Custom MIME Types** - Full control over any MIME type association
+### Theming
 
-**Requirements:**
-- `xdg-utils` package for `xdg-mime` command
-
-Default apps sync automatically during `dcli sync`.
-
----
-
-## Sequential Module Processing
-
-Control module installation order for complex setups like custom repositories:
+Theming can be declared alongside packages:
 
 ```yaml
-# Enable sequential processing (default: parallel)
+theming:
+  scope: user
+  theme: catppuccin-mocha
+  icons: tela-purple-dark
+  dark_or_light: dark
+  cursor:
+    theme: Bibata-Modern-Ice
+    size: 24
+  font:
+    family: JetBrainsMono Nerd Font
+    size: 11
+  gtk:
+    decorations: true
+    primary_button: "menu"
+    enable_animations: true
+  qt:
+    backend: auto       # auto, kde, qt5ct
+    style: kvantum
+    icon_theme: tela-purple-dark
+  env_vars:
+    GTK_THEME: catppuccin-mocha
+```
+
+Theming is applied during `dcli sync` in the default parallel processing mode.
+
+### NVIDIA driver protection
+
+On Fedora/dnf systems, `dcli update` can guard against NVIDIA driver and kernel mismatches, a common cause of a black screen after a kernel update:
+
+```yaml
+nvidia:
+  enabled: true
+  driver: auto          # auto, akmod, kmod, dkms, proprietary
+  check_updates: true   # check for newer driver versions
+  notify: true          # desktop notification when a module build finishes
+  # installer_path: ~/Downloads/NVIDIA-Linux-x86_64-*.run
+```
+
+During `dcli update`, dcli:
+
+1. Checks that the installed driver matches the module built for the running kernel, and checks any newer installed kernel for a matching module. If something is missing, it prints the remediation command and asks before continuing.
+2. Reports newer driver versions from dnf or NVIDIA's download site.
+3. Builds missing kernel modules after the update and sends a notification when compilation finishes.
+
+```bash
+dcli update
+dcli update --no-nvidia   # skip the check and post-update build
+```
+
+Detection covers RPMFusion `akmod-nvidia`, prebuilt `kmod-nvidia`, DKMS packages, and the proprietary `.run` installer.
+
+### Flatpak
+
+Install Flatpak and add Flathub if needed:
+
+```bash
+sudo pacman -S flatpak             # Arch
+sudo apt install flatpak           # Debian/Ubuntu
+sudo dnf install flatpak           # Fedora
+
+flatpak remote-add --if-not-exists --user flathub \
+  https://flathub.org/repo/flathub.flatpakrepo
+```
+
+Declare Flatpak packages with a prefix, an object, or a local file:
+
+```yaml
+packages:
+  - firefox                               # native package
+  - flatpak:com.spotify.Client            # prefix form
+  - name: org.videolan.VLC                # object form
+    type: flatpak
+  - name: org.gnome.Calculator
+    type: flatpak
+    source: /path/to/Calculator.flatpakref
+  - /path/to/app.flatpakref               # inferred from extension
+```
+
+Remote selection order:
+
+1. Per-package `remote:`
+2. Host-level `flatpak_remote`
+3. Flatpak's configured remotes
+
+```yaml
+flatpak_remote: flathub
+
+packages:
+  - name: org.videolan.VLC
+    type: flatpak
+    remote: my-remote
+```
+
+Locale handling:
+
+```yaml
+flatpak_languages:
+  - "*"        # all languages
+  # - en
+  # - de
+```
+
+Per-package `languages` are merged with the host-level setting. A local `.flatpak` bundle can only provide the locales built into it.
+
+### Sequential module processing
+
+Parallel mode (default) collects all packages and installs them together. Sequential mode processes modules in `enabled_modules` order, which is useful for repository setup and dependency ordering:
+
+```yaml
 module_processing: sequential
+strict_package_order: false
 
 enabled_modules:
-  - cachyos-repo    # 1. Adds CachyOS repository
-  - gaming          # 2. Can now install packages from CachyOS
-  - development     # 3. Processes in order
+  - cachyos-repo
+  - gaming
+  - development
 ```
 
-### How It Works
+For each module in sequential mode, dcli runs the pre-install hook, refreshes the package database if a hook ran, installs the module packages, runs the post-install hook, and then moves to the next module. After all modules it syncs dotfiles, services, and default applications.
 
-**Parallel Mode (Default - Fast):**
-- Collects all packages from all modules
-- Installs everything at once
-- Runs hooks after installation
-- Best for most use cases
+`strict_package_order: true` installs packages one at a time in the exact order they appear in the module. This is slower and useful when package order matters or when debugging installs.
 
-**Sequential Mode (Ordered - Controlled):**
-```
-For each module in order:
-  1. Run pre-install hook
-  2. Refresh package database (if hook ran)
-  3. Install module packages
-  4. Run post-install hook
-  
-After all modules:
-  5. Sync dotfiles
-  6. Sync services & defaults
-```
+### Backups
 
-### Strict Package Order
-
-When using sequential module processing, you can enable strict package ordering to install packages one-at-a-time in the exact order they appear in the module:
-
-```yaml
-module_processing: sequential
-strict_package_order: true  # Install packages one at a time (default: false)
-```
-
-**With `strict_package_order: true`:**
-- Packages install one-at-a-time instead of in batches
-- Installation order matches the package order in module files
-- All pacman/AUR packages install first, then all flatpaks
-- Installation continues even if individual packages fail
-- A summary shows which packages succeeded or failed
-- Uses `--noconfirm` flag for non-interactive installation
-
-**Example output:**
-```
-→ Processing module 2/3: gaming
-  → Installing packages sequentially (strict order)...
-  → Installing package 1/5: steam
-  → Installing package 2/5: lutris
-  → Installing package 3/5: wine
-  → Installing package 4/5: proton-ge
-  → Installing package 5/5: gamemode
-  ✓ All 5 packages installed successfully
-```
-
-**When to use:**
-- Package installation order matters (e.g., dependencies between packages)
-- You want visibility into which specific package is installing
-- You need to debug package installation issues
-- Certain packages must install before others in the same module
-
-### Use Cases
-
-**Custom Repository Module:**
-```yaml
-# modules/cachyos-repo/module.yaml
-description: CachyOS repository setup
-
-pre_install_hook: scripts/add-cachyos-repo.sh
-pre_hook_behavior: once
-
-packages:
-  - cachyos-keyring
-  - cachyos-mirrorlist
-```
-
-```bash
-#!/bin/bash
-# scripts/add-cachyos-repo.sh
-echo "Adding CachyOS repository..."
-sudo tee -a /etc/pacman.conf > /dev/null <<EOF
-[cachyos]
-Include = /etc/pacman.d/cachyos-mirrorlist
-EOF
-```
-
-**Then install packages from that repo:**
-```yaml
-# modules/gaming.yaml
-packages:
-  - cachyos-gaming-meta  # From CachyOS repo
-  - steam
-```
-
-### Benefits
-
-- **Repository Setup** - Add repos before installing packages from them
-- **Dependency Control** - Ensure modules install in correct order
-- **Progress Tracking** - See "Module 2/9" during sync
-- **Fail-Fast** - Stops on first error (NixOS-style)
-- **Hook Respect** - Honors behavior settings (once/always/skip)
-
-Set `module_processing: sequential` in your host configuration to enable.
-
----
-
-## Multi-Machine Setup
-
-### First Machine
-
-```bash
-# Initialize config
-dcli init
-
-# Set up git repo
-dcli repo init
-```
-
-### Additional Machines
-
-```bash
-# Clone your config
-dcli repo clone
-
-# Sync packages
-dcli sync
-```
-
-### Workflow
-
-**On desktop:**
-```bash
-dcli module enable gaming
-dcli sync
-dcli repo push
-```
-
-**On laptop:**
-```bash
-dcli repo pull
-dcli module enable gaming  # Shared module, different packages per host
-dcli sync
-```
-
----
-
-## Advanced Features
-
-### Config Import
-
-Share configurations across hosts:
-
-```yaml
-# hosts/laptop.yaml
-import:
-  - hosts/shared/common.yaml
-  - hosts/shared/laptop-base.yaml
-```
-
-### Package Finding
-
-Find where a package is defined:
-
-```bash
-dcli find steam
-# → Module: gaming
-#   File: /home/user/.config/arch-config/modules/gaming.yaml
-```
-
-### Forgetting Packages
-
-Remove a package from dcli tracking without uninstalling it:
-
-```bash
-dcli forget fakeroot
-```
-
-**Use case:** You have packages that were originally installed manually and added via `dcli merge`, but are now transitive dependencies of another package (e.g., `fakeroot` is a dependency of `base-devel`). Use `forget` to stop tracking them:
-
-```bash
-# Before: fakeroot tracked in system-packages, but now it's a dependency of base-devel
-dcli forget fakeroot
-dcli forget make
-
-# Now dcli won't try to:
-# - Re-add them during `dcli merge`
-# - Remove them during `dcli sync --prune`
-```
-
-The command removes the package from:
-- `declared-packages.yaml/.lua` (packages from `dcli install`/`dcli search`)
-- `system-packages-{host}/packages.yaml` (packages from `dcli merge`)
-- `state/installed.yaml` (so a later `sync --prune` does not treat it as a removed package)
-
-If found in other locations (base.yaml, host config, modules), it will warn you to remove manually.
-
-Nix profile pruning is based on the live profile, not on tracking state. To keep
-a manually installed nix package out of `dcli sync --prune`, add its name to
-`exclude` in the host configuration.
-
-### Capturing Installed Packages (Merge)
-
-The `dcli merge` command captures packages already installed on your system and adds them to your dcli configuration:
-
-```bash
-# Capture explicitly installed packages (excludes dependencies)
-dcli merge
-
-# Preview what would be captured
-dcli merge --dry-run
-
-# Capture all packages including dependencies
-dcli merge --include-deps
-```
-
-**What it creates:**
-- `system-packages-{hostname}` module - Contains explicitly installed packages
-- `dependencies-{hostname}` module (with `--include-deps`) - Contains all dependency packages
-
-**Note about dependencies:**
-The `--include-deps` flag creates a separate module containing all packages installed as dependencies. This is useful for:
-- **Complete system documentation** - Track every package on your system
-- **Visibility** - See what dependencies are pulled in
-- **Special cases** - When you need to ensure specific dependency versions
-
-However, in most cases you don't need to enable the dependencies module because:
-- Dependencies are automatically resolved when installing packages
-- It can add significant overhead (thousands of packages)
-- It may cause conflicts on fresh installs
-
-```bash
-# Typical workflow
-dcli merge                    # Capture your explicitly installed packages
-dcli module enable system-packages-myhost
-dcli sync
-
-# Optional: Also track dependencies (usually not needed)
-dcli merge --include-deps
-dcli module enable dependencies-myhost  # Only if you really need this
-```
-
-### Config Backups
-
-Automatic validation and backup before syncing:
+Configuration backups are separate from system snapshots.
 
 ```yaml
 config_backups:
-  enabled: true      # Auto-backup on sync
-  max_backups: 5     # Keep last 5 backups
+  enabled: true
+  max_backups: 5
 ```
 
 ```bash
-dcli save-config       # Manual backup
-dcli restore-config    # Interactive restore
+dcli save-config
+dcli restore-config
+dcli restore-config <backup-name>
 ```
 
-Backups include:
-- Active host configuration
-- All modules and scripts
-- Dotfiles and state
+Configuration backups include the pointer config, active host file, modules, scripts, dotfiles, and state.
 
-### AUR Helper
-
-### Package Manager Configuration
-
-dcli automatically detects your package manager (pacman for Arch, apt for Debian/Ubuntu). You can optionally override this:
+System snapshots use Timeshift or Snapper:
 
 ```yaml
-# Force specific package manager
-package_manager: apt  # or "pacman"
+system_backups:
+  enabled: true
+  backup_on_sync: true
+  backup_on_update: true
+  tool: timeshift
+  snapper_config: root
+  max_backups: 5
 ```
-
-**Arch Linux only** - Configure your preferred AUR helper:
-
-```yaml
-aur_helper: paru  # or "yay"
-```
-
-Auto-detects if not specified (prefers paru → yay).
-
-### JSON Output
-
-All commands support JSON for scripting:
 
 ```bash
-dcli status --json
-dcli module list --json
-dcli find vim --json
+dcli backup
+dcli backup list
+dcli backup check
+dcli backup delete <snapshot>
+dcli restore
+dcli restore <snapshot>
 ```
 
----
+## Command reference
 
-## Migration
-
-Migrate from old structure (`packages/` directory) to new clean structure:
+Global option:
 
 ```bash
-dcli migrate --dry-run  # Preview changes
-dcli migrate            # Perform migration (creates backup)
+dcli --json <command>    # JSON output for supported commands
+dcli -j <command>
 ```
 
-Changes:
-- `packages/modules/` → `modules/`
-- `packages/hosts/` → `hosts/`
-- `packages/base.yaml` → `modules/base.yaml`
-- Converts `config.yaml` to pointer format
-- Creates full host configuration
-
-**Note:** Old structure still works! Migration is optional.
-
----
-
-## Troubleshooting
-
-### dcli not found after installation
+### Initialization and configuration
 
 ```bash
-hash -r  # Refresh shell cache
-# or restart terminal
+dcli init                       # YAML config
+dcli init --adv                 # Lua config
+dcli init --nix                 # Nix config files
+dcli init --nix-init            # Install/link Nix and Home Manager
+dcli init -b                    # Bootstrap from BlackDon's config
+dcli status                     # Show config, sync, and service status
+dcli validate                   # Validate config and modules
+dcli validate --check-packages  # Also check package availability
+dcli find <package>             # Find where a package is declared
+dcli edit                       # Interactive config editor
+dcli tui                        # Interactive TUI
+dcli migrate --dry-run          # Preview legacy migration
+dcli migrate                    # Migrate legacy layout
+dcli self-update                # Update dcli itself
 ```
 
-### Build fails
+### Package commands
 
 ```bash
-source $HOME/.cargo/env  # Load Rust environment
-./install.sh
+dcli install <package>          # Install and add to dcli management
+dcli remove <package>           # Remove and untrack
+dcli forget <package>           # Untrack without uninstalling
+dcli search                     # Interactive package search (fzf)
+dcli update                     # Update native packages, Flatpak, Nix
+dcli update --no-backup
+dcli update --no-hooks
+dcli update --devel             # Update VCS packages
+dcli update --no-nvidia         # Skip NVIDIA checks (Fedora)
+dcli merge                      # Capture explicitly installed packages
+dcli merge --dry-run
+dcli merge --include-deps       # Capture dependencies in a separate module
+dcli merge --services           # Capture enabled services
+dcli merge --services --user    # Capture user services
+dcli merge --defaults           # Capture default applications
 ```
 
-### Sync fails with conflicts
+`dcli install` adds a package to the dcli-managed declared packages. `dcli remove` uninstalls it and removes it from tracking. `dcli forget` stops tracking a package without uninstalling it, which is useful when a package you originally installed manually is now pulled in as a dependency. `dcli merge --include-deps` records dependencies in a separate module; this is optional because package managers already resolve dependencies and the module can be very large.
+
+### Sync and modules
 
 ```bash
-sudo pacman -S <conflicting-package>
-dcli sync
+dcli sync                       # Apply the configuration
+dcli sync --dry-run             # Preview changes
+dcli sync --prune               # Remove packages no longer declared
+dcli sync --force               # Skip confirmation prompts
+dcli sync --no-backup           # Skip automatic config backup
+dcli sync --no-hooks            # Skip post-install hooks
+dcli sync --force-dotfiles      # Recreate dotfile symlinks
+dcli sync --auto-commit         # Commit changes after success
+
+dcli module list
+dcli module enable [name...]
+dcli module enable --skip-sync
+dcli module disable [name]
+dcli module run-hook [name]
+dcli module create <path> [--lua|--nix]
+dcli module upload [name]
+dcli module upload --git
+dcli module download [name] [--category <category>]
 ```
 
-### TUI commands don't work
+### Service commands
 
 ```bash
-sudo pacman -S fzf  # Install fzf for TUI features
+dcli service list
+dcli service enable [name]
+dcli service disable [name]
+dcli service show <name>
 ```
 
-### Backup commands fail
+### Hooks
 
 ```bash
-sudo pacman -S timeshift  # or snapper
+dcli hooks list
+dcli hooks run <module> [--pre|--disable]
+dcli hooks reset <module> [--pre|--disable]
+dcli hooks skip <module> [--pre|--disable]
 ```
 
----
-
-## AUR Package
-
-> 💡 **Tip:** On Arch, the [binary repo](#binary-repo-recommended) is the recommended way to install dcli — no compiling needed. The AUR package below remains available as a from-source alternative.
-
-dcli is available on the AUR as `dcli-arch-git`:
+### Nix
 
 ```bash
-yay -S dcli-arch-git
-# or
-paru -S dcli-arch-git
+dcli nix install                # Install Nix (and Home Manager if enabled)
+dcli nix switch                 # Run home-manager switch (Home Manager mode)
+dcli nix update                 # Update channels/flakes, then switch (Home Manager mode)
+dcli nix search <query>         # Search nixpkgs
+dcli nix status                 # Show Nix/Home Manager status
 ```
 
-**Package Details:**
-- **Name:** dcli-arch-git
-- **Type:** VCS package (builds from latest git)
-- **Maintainer:** Don <theblackdonatello@gmail.com>
-- **URL:** https://aur.archlinux.org/packages/dcli-arch-git
-
----
-
-## Manual Install
-
-If AUR installs fail (e.g., Lua dependency resolution), clone the repo and run the installer directly:
+### Backups and repository
 
 ```bash
-git clone https://gitlab.com/theblackdon/dcli.git
-cd dcli
-./install.sh
+dcli save-config
+dcli restore-config [backup]
+dcli backup
+dcli backup list
+dcli backup check
+dcli backup delete <snapshot>
+dcli restore [snapshot]
+
+dcli repo init
+dcli repo clone
+dcli repo push
+dcli repo pull
+dcli repo status
 ```
 
-This builds from source with the same script used in the AUR package. Requires a Rust toolchain and Lua 5.4 libs.
+### Generation helpers and source builds
 
----
+```bash
+dcli generate hardware [--force]   # Generate hardware.lua
+dcli generate service [--force]    # Generate service.lua
+dcli generate storage [--force]    # Generate storage.lua
+dcli generate util [--force]       # Generate util.lua
+
+dcli source list
+dcli source build [name]
+dcli source rebuild [name]
+dcli source remove <name>
+dcli source status
+```
+
+Source builds are Arch-only and require `base-devel` and `makepkg`. See [docs/SOURCES.md](docs/SOURCES.md).
 
 ## Examples
 
-### Gaming Setup
+### Gaming module
 
 ```yaml
 # modules/gaming.yaml
@@ -1543,7 +1803,7 @@ post_install_hook: scripts/setup-gaming.sh
 hook_behavior: ask
 ```
 
-### Development Environment
+### Development module
 
 ```yaml
 # modules/development.yaml
@@ -1565,7 +1825,7 @@ post_install_hook: scripts/setup-dev-env.sh
 hook_behavior: once
 ```
 
-### Media Production
+### Media module
 
 ```yaml
 # modules/media.yaml
@@ -1577,164 +1837,197 @@ packages:
   - gimp
   - flatpak:com.obsproject.Studio
   - flatpak:org.kde.kdenlive
-  - name: org.blender.Blender
-    type: flatpak
 
 post_install_hook: scripts/setup-media.sh
 ```
 
-### Window Manager with Dotfiles
+### Window manager with dotfiles
 
 ```yaml
 # modules/bdots-niri/module.yaml
-description: "Niri scrollable-tiling Wayland compositor with dotfiles"
+description: Niri compositor with dotfiles
 
-# Conflicts with other desktop environments
 conflicts:
   - bdots-kde
 
-# Auto-sync dotfiles from dotfiles/ to ~/.config/
 dotfiles_sync: true
 
-# Post-install hook for additional setup
-post_install_hook: "scripts/install-niri-dotfiles.sh"
+post_install_hook: scripts/install-niri-dotfiles.sh
 hook_behavior: ask
 
-# Load multiple package files
 package_files:
   - niri-packages.yaml
   - niri-themes.yaml
-  - dependencies.yaml
-  - default-apps.yaml
 ```
 
-```yaml
-# modules/bdots-niri/niri-packages.yaml
-description: Niri scrollable-tiling Wayland compositor core packages
-
-packages:
-  - niri                           # Niri Wayland compositor
-  - xdg-desktop-portal-gnome       # Desktop portal
-  - wl-clipboard                   # Clipboard utilities
-  - cliphist                       # Clipboard history
-  - grim                           # Screenshot tool
-  - slurp                          # Region selector
-  - satty                          # Screenshot annotation
-  - swaybg                         # Background manager
-  - brightnessctl                  # Brightness control
-  - fuzzel                         # Application launcher
-  - mako                           # Notification daemon
-  - waybar                         # Status bar
-```
-
-**Directory Structure:**
-```
+```text
 modules/bdots-niri/
-├── module.yaml                    # Main module config
-├── niri-packages.yaml             # Core packages
-├── niri-themes.yaml               # Theme packages
-├── dependencies.yaml              # Dependencies
-├── default-apps.yaml              # Default applications
+├── module.yaml
+├── niri-packages.yaml
+├── niri-themes.yaml
 ├── scripts/
-│   └── install-niri-dotfiles.sh  # Post-install setup
-└── dotfiles/                      # Auto-synced to ~/.config/
+│   └── install-niri-dotfiles.sh
+└── dotfiles/
     ├── niri/
     ├── waybar/
     ├── mako/
-    ├── kitty/
-    ├── fish/
-    └── gtk-3.0/
+    └── kitty/
 ```
 
-**Usage:**
 ```bash
 dcli module enable bdots-niri
-dcli sync                          # Installs packages & syncs dotfiles
+dcli sync
 ```
 
----
+## Multi-machine setup
 
-## What's New
+On the first machine:
 
-### Latest Features
+```bash
+dcli init
+dcli repo init
+dcli sync
+dcli repo push
+```
 
-**Debian/Ubuntu Support** 🐧
-- Full APT package manager support (in addition to Pacman)
-- Works on Debian, Ubuntu, Linux Mint, Pop!_OS, and other Debian-based distros
-- Use `./install.sh` for manual installation on Debian/Ubuntu
+On another machine:
 
-**Dependency Tracking** 📦
-- New `dcli merge --include-deps` flag captures all dependencies
-- Creates a separate `dependencies-{hostname}` module
-- Perfect for complete system documentation
-- Optional - dependencies are auto-resolved during normal installs
+```bash
+dcli repo clone
+dcli sync
+```
 
-**Default Applications Management** 🎨
-- Declaratively set default apps for browsers, editors, terminals, and more
-- Pre-flight validation ensures .desktop files exist
-- Bootstrap from current system with `dcli merge --defaults`
-- Custom MIME type support for full control
+Typical workflow:
 
-**Sequential Module Processing** 🔄
-- Process modules in order for complex setups
-- Perfect for custom repository workflows (e.g., CachyOS repo)
-- Automatic package database refresh after repo hooks
-- Progress tracking shows "Module 2/9" during sync
-- Fail-fast error handling (NixOS-style)
+```bash
+# On the desktop
+dcli module enable gaming
+dcli sync
+dcli repo push
 
-**Nix Configuration Support** ❄️
-- Full Nix language support for configs and modules alongside YAML and Lua
-- Nix modules access the same `system` facts API for hardware detection
-- Evaluated via `nix-instantiate` for zero runtime dependencies
-- Mix and match Nix, Lua, and YAML modules in the same setup
+# On the laptop
+dcli repo pull
+dcli sync
+```
 
-**Nix GUI Packages & Host-GPU Wrappers** 🖥️
-- `nix_gui_packages` installs GUI apps via nix profile with launcher entries
-- `nix_wrapped_packages` wraps GUI apps to use the host GPU libraries
-  (nixGL-style) so they render correctly on non-NixOS systems
-- Per-entry `{ name = "..."; wrapper = true|false; }` overrides either list
-- `dcli sync --dry-run` previews nix package and wrapper changes
-- Config backups now include Nix/Lua config files
-- `dcli nix install` now works on systems where Nix isn't installed yet
+Host-specific files let each machine keep its own package set while sharing modules. Keep the `host:` field in each host file consistent with the pointer config.
 
-**Enhanced Commands** 📊
-- `dcli status` now shows services, default apps, and module processing mode
-- `dcli validate` checks services and default apps configuration
-- Improved hook behavior tracking (won't re-run completed hooks)
+## Migration
 
----
+Move from the legacy `packages/` layout to the current `hosts/` and `modules/` layout:
+
+```bash
+dcli migrate --dry-run
+dcli migrate
+```
+
+Migration can:
+
+- Move `packages/modules/` to `modules/`
+- Move `packages/hosts/` to `hosts/`
+- Move `packages/base.yaml` to `modules/base.yaml`
+- Convert `config.yaml` to pointer form
+- Create a full host configuration
+- Create a backup before making changes
+
+The old layout still works, so migration is optional.
+
+## Troubleshooting
+
+### `dcli: command not found`
+
+```bash
+hash -r
+# restart the terminal, or check your PATH
+```
+
+### Build fails
+
+```bash
+source "$HOME/.cargo/env"
+./install.sh
+```
+
+If the build still fails, check that the Rust toolchain is current:
+
+```bash
+rustup update
+```
+
+### Sync fails with package conflicts
+
+Resolve the conflicting package with your package manager, then sync again:
+
+```bash
+sudo pacman -S <conflicting-package>   # Arch
+sudo apt install <conflicting-package> # Debian/Ubuntu
+sudo dnf install <conflicting-package> # Fedora
+dcli sync
+```
+
+### TUI commands do not work
+
+Install `fzf`:
+
+```bash
+sudo pacman -S fzf      # Arch
+sudo apt install fzf    # Debian/Ubuntu
+sudo dnf install fzf    # Fedora
+```
+
+### Backup commands fail
+
+Install Timeshift or Snapper:
+
+```bash
+sudo pacman -S timeshift   # Arch
+sudo apt install timeshift # Debian/Ubuntu
+# Fedora: install from your preferred source or use Snapper
+```
+
+Then set `system_backups.tool` in the host config.
+
+### Service operations fail with permissions
+
+System services require root. `dcli sync` will prompt for `sudo` when needed, or run:
+
+```bash
+sudo dcli sync
+```
+
+User services require `services.scope: user` or `dcli merge --services --user`.
+
+### Nix-specific problems
+
+See [Nix troubleshooting](#nix-troubleshooting).
 
 ## Documentation
 
-- **Configuration Guide:** See examples above
-- **Hook System:** Run `dcli hooks list` for overview
-- **Service Management:** [SERVICES.md](SERVICES.md)
-- **Directory Modules:** [DIRECTORY-MODULES.md](DIRECTORY-MODULES.md)
-- **Lua Modules:** [LUA-MODULES.md](LUA-MODULES.md)
-- **Nix Modules:** [NIX-MODULES.md](NIX-MODULES.md)
-- **Dotfiles:** [DOTFILES-SYMLINK-GUIDE.md](DOTFILES-SYMLINK-GUIDE.md)
-
----
+- [Cheat sheet](docs/CHEAT-SHEET.md)
+- [Lua host configuration](docs/LUA-HOSTS.md)
+- [Lua modules](docs/LUA-MODULES.md)
+- [Lua API reference](docs/DCLI-LUA-API.md)
+- [Nix modules](docs/NIX-MODULES.md)
+- [Directory modules](docs/DIRECTORY-MODULES.md)
+- [Services](docs/SERVICES.md)
+- [Building from source](docs/SOURCES.md)
 
 ## Contributing
 
-Contributions welcome! Open an issue or submit a pull request.
+Contributions, bug reports, and feature requests are welcome.
 
 **Repository:** https://gitlab.com/theblackdon/dcli
 
----
-
 ## License
 
-0BSD License - See [LICENSE](LICENSE)
-
----
+0BSD License. See [LICENSE](LICENSE).
 
 ## Credits
 
 Special thanks to:
-- **Alice Alysia** - https://gitlab.com/alicealysia
-- **Ddubs** - https://gitlab.com/dwilliam62
-- **Tyler Kelly** - https://gitlab.com/Zaney
+
+- **Alice Alysia** — https://gitlab.com/alicealysia
+- **Ddubs** — https://gitlab.com/dwilliam62
+- **Tyler Kelly** — https://gitlab.com/Zaney
 
 Built with ❤️ for the Linux community.

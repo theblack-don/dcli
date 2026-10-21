@@ -17,16 +17,154 @@ and integration with existing Nix workflows.
 
 ## Prerequisites
 
-Nix modules require `nix` to be installed with the `nix-command` experimental
-feature enabled:
+Nix modules require the external `nix` binary with the `nix-command`
+experimental feature enabled. Flakes are required for `nix profile` installs
+and flake-based Home Manager setups.
+
+Install Nix through dcli after creating a config (`dcli init` or
+`dcli init --nix`):
 
 ```bash
-# In ~/.config/nix/nix.conf or /etc/nix/nix.conf:
-experimental-features = nix-command flakes
+dcli nix install
 ```
 
-If `nix` is not installed or the feature is disabled, dcli falls back to
-`module.lua` or `module.yaml` automatically.
+Or install it manually:
+
+```bash
+# Arch Linux
+sudo pacman -S --needed nix
+sudo systemctl enable --now nix-daemon
+sudo usermod -aG nix-users "$USER"   # log out/in afterwards
+
+# Fedora
+sudo dnf install nix nix-daemon libgit2
+sudo systemctl enable --now nix-daemon
+
+# Debian/Ubuntu
+curl --proto '=https' --tlsv1.2 -sSf -L https://nixos.org/nix/install | sh -s -- --daemon
+```
+
+Then enable the experimental features and add a `nixpkgs` channel:
+
+```bash
+sudo mkdir -p /etc/nix
+echo 'experimental-features = nix-command flakes' | sudo tee -a /etc/nix/nix.conf
+sudo systemctl restart nix-daemon
+
+nix-channel --add https://nixos.org/channels/nixpkgs-unstable nixpkgs
+nix-channel --update
+```
+
+For a single-user installation, put `experimental-features` in
+`~/.config/nix/nix.conf` instead of `/etc/nix/nix.conf`.
+
+If `nix` is not installed or the feature is disabled, `module.nix` cannot be
+evaluated. dcli falls back to `module.lua` or `module.yaml` when the module
+provides one.
+
+> For a complete setup walkthrough, including standalone `nix profile` mode
+> and Home Manager, see the
+> [README Nix integration section](../README.md#nix-integration).
+
+## Host Configuration (`host.nix`)
+
+Nix host configs live at `~/.config/dcli/hosts/<hostname>.nix` (or
+`~/.config/dcli/hosts/<hostname>/host.nix`). The top-level `config.nix` is a
+pointer to the active host:
+
+```nix
+{ system, pkgs }:
+
+{
+  host = "myhost";
+}
+```
+
+The full host file contains the package lists and the `nix` integration block:
+
+```nix
+{ system, pkgs }:
+
+{
+  host = "myhost";
+  description = "Nix-configured desktop";
+
+  enabled_modules = [ "base" "development" ];
+
+  packages = [
+    "firefox"
+    "git"
+  ];
+
+  flatpak_packages = [
+    "com.spotify.Client"
+  ];
+
+  nix_packages = [
+    "ripgrep"
+    "fd"
+    "bat"
+  ];
+
+  nix_gui_packages = [
+    "goverlay"
+  ];
+
+  nix_wrapped_packages = [
+    "ghostty"
+  ];
+
+  nix = {
+    enabled = true;
+    home_manager_enabled = false;
+    nix_profile_enabled = true;
+    flake_enabled = false;
+    nixpkgs_channel = "nixpkgs-unstable";
+    home_manager_channel = "release-25.05";
+  };
+}
+```
+
+The `nix` block selects how dcli integrates with Nix:
+
+| Field | Default | Description |
+|---|---|---|
+| `enabled` | `false` | Enables Nix integration for update checks. Set to `true` when using Nix. |
+| `home_manager_enabled` | `false` | Uses Home Manager and runs `home-manager switch` during `dcli sync`. |
+| `nix_profile_enabled` | `false` | Installs packages with `nix profile` (standalone mode). Ignored when `home_manager_enabled = true`. |
+| `flake_enabled` | `false` | Uses flake mode (`flake.nix` + `flake.lock`) for Home Manager instead of channels. |
+| `nixpkgs_channel` | `nixpkgs-unstable` | Channel used for channel-mode Home Manager setup. |
+| `home_manager_channel` | `release-25.05` | Home Manager channel used for channel-mode installation. |
+
+For standalone package installation:
+
+```nix
+nix = {
+  enabled = true;
+  home_manager_enabled = false;
+  nix_profile_enabled = true;
+};
+```
+
+For Home Manager:
+
+```nix
+nix = {
+  enabled = true;
+  home_manager_enabled = true;
+  nix_profile_enabled = false;
+  flake_enabled = true;
+};
+```
+
+Create the Nix config files with `dcli init --nix`; set up Home Manager with
+`dcli init --nix-init`. Then validate and apply:
+
+```bash
+dcli validate
+dcli sync --dry-run
+dcli sync
+```
 
 ## Quick Start
 
@@ -35,7 +173,7 @@ If `nix` is not installed or the feature is disabled, dcli falls back to
 Create a file with `.nix` extension in your modules directory:
 
 ```nix
-# ~/.config/arch-config/modules/gaming.nix
+# ~/.config/dcli/modules/gaming.nix
 { pkgs, system }: {
   description = "Gaming packages";
   packages = [
@@ -84,7 +222,7 @@ modules/gaming/
       "gamemode"
     ]
     # Conditionally add NVIDIA drivers
-    ++ pkgs.lib.optionals (system == "x86_64-linux") [
+    ++ pkgs.lib.optionals (system.arch == "x86_64") [
       "nvidia"
       "nvidia-utils"
     ];
@@ -167,8 +305,39 @@ attribute set. The available fields are:
 
 ## System Facts
 
-Nix modules receive system facts via the `system` argument, which matches
-`builtins.currentSystem` (e.g., `"x86_64-linux"`, `"aarch64-linux"`).
+Nix modules receive system facts via the `system` argument. It is an attribute
+set, not the Nix system string:
+
+```nix
+{ system, pkgs }:
+
+{
+  packages =
+    if system.hardware.has_nvidia then
+      [ "nvidia" "nvidia-utils" ]
+    else if system.hardware.is_laptop then
+      [ "tlp" ]
+    else
+      [];
+}
+```
+
+Common facts include:
+
+| Fact | Description |
+|---|---|
+| `system.hostname` | Current hostname |
+| `system.arch` | CPU architecture (e.g. `x86_64`) |
+| `system.distro` | Distribution ID (e.g. `arch`, `fedora`) |
+| `system.kernel_version` | Running kernel version |
+| `system.hardware.cpu_vendor` | `intel`, `amd`, or `unknown` |
+| `system.hardware.gpu_vendors` | List of detected GPU vendors |
+| `system.hardware.has_nvidia` | NVIDIA GPU present |
+| `system.hardware.has_amd_gpu` | AMD GPU present |
+| `system.hardware.is_laptop` | Laptop chassis detected |
+| `system.desktop.is_wayland` | Wayland session |
+| `system.package.installed` | Installed package names |
+| `system.service.enabled` | Enabled systemd services |
 
 The `pkgs` argument is the default `nixpkgs` package set, giving you access
 to all of nixpkgs for package filtering, version checks, and more.
@@ -198,9 +367,9 @@ to all of nixpkgs for package filtering, version checks, and more.
 | **Runtime** | Embedded Lua interpreter | External `nix` binary |
 | **Package access** | dcli API helpers (`dcli.hardware.*`, etc.) | Full `nixpkgs` via `pkgs` argument |
 | **Conditional logic** | Lua `if`/`else`, loops | Nix expressions, `pkgs.lib.optionals`, etc. |
-| **System facts** | dcli-provided API | `system` string + facts JSON internally |
+| **System facts** | dcli-provided API | `system` facts attribute set (`system.hardware.*`, etc.) |
 | **Performance** | Fast (in-process) | Slower (subprocess eval) |
-| **Dependency** | None (vendored Lua) | Requires `nix` with `nix-command` |
+| **Dependency** | None (vendored Lua) | Requires `nix` with `nix-command`; flakes for profile installs |
 
 > **Note:** If `module.nix` exists alongside `module.lua` or `module.yaml` in a
 > directory module, `module.nix` takes precedence (`module.nix` > `module.lua` > `module.yaml`).
