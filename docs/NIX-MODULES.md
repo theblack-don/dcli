@@ -96,6 +96,9 @@ The full host file contains the package lists and the `nix` integration block:
     "git"
   ];
 
+  # Fedora/dnf: enable these COPR repositories before installing packages
+  copr_repos = [ "theblackdon/dcli" ];
+
   flatpak_packages = [
     "com.spotify.Client"
   ];
@@ -275,6 +278,9 @@ attribute set. The available fields are:
   deb_packages = [
     "package.deb"                    # Local .deb packages
   ];
+
+  # Fedora/dnf: enable these COPR repositories before installing packages
+  copr_repos = [ "owner/project" ];
 
   conflicts = [ "other-module" ];
 

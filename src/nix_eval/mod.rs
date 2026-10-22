@@ -44,6 +44,7 @@ pub fn load_nix_module_as_module_structure(path: &Path) -> Result<ModuleStructur
         nix_gui_packages: nix_module.nix_gui_packages,
         nix_wrapped_packages: nix_module.nix_wrapped_packages,
         deb_packages: nix_module.deb_packages,
+        copr_repos: nix_module.copr_repos,
         services: nix_module.services,
         conflicts: nix_module.conflicts,
         pre_install_hook: nix_module.pre_install_hook,

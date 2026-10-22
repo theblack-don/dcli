@@ -746,6 +746,7 @@ fn save_config(paths: &ConfigPaths, config: &crate::config::Config) -> Result<()
                 && pointer_config.packages.is_empty()
                 && pointer_config.exclude.is_empty()
                 && pointer_config.additional_packages.is_empty()
+                && pointer_config.copr_repos.is_empty()
                 && pointer_config.backup_tool.is_none()
                 && pointer_config.description.is_empty()
                 && pointer_config.import.is_empty();

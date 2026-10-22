@@ -84,6 +84,33 @@ impl PkgBackend for DnfBackend {
         Ok(())
     }
 
+    fn enable_copr_repos(&self, repos: &[&str]) -> Result<()> {
+        for repo in repos {
+            let repo = repo.trim();
+            if repo.is_empty() {
+                continue;
+            }
+
+            let status = Command::new("sudo")
+                .args(["dnf", "-y", "copr", "enable", repo])
+                .stdin(std::process::Stdio::inherit())
+                .stdout(std::process::Stdio::inherit())
+                .stderr(std::process::Stdio::inherit())
+                .status()
+                .with_context(|| format!("Failed to enable COPR repository: {}", repo))?;
+
+            if !status.success() {
+                anyhow::bail!(
+                    "Failed to enable COPR repository '{}' (exit code: {})",
+                    repo,
+                    status.code().unwrap_or(-1)
+                );
+            }
+        }
+
+        Ok(())
+    }
+
     fn system_update(&self, _devel: bool) -> Result<bool> {
         let upgrade_status = Command::new("sudo")
             .args(["dnf", "upgrade", "--refresh", "-y"])

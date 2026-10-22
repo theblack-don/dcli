@@ -45,6 +45,7 @@
   - [Default applications](#default-applications)
   - [Theming](#theming)
   - [NVIDIA driver protection](#nvidia-driver-protection)
+  - [COPR repositories](#copr-repositories)
   - [Flatpak](#flatpak)
   - [Sequential module processing](#sequential-module-processing)
   - [Backups](#backups)
@@ -83,6 +84,7 @@ Flatpak and Nix are optional and work alongside the native package manager.
 - **Host-specific configuration** — share modules while keeping per-machine packages
 - **Flatpak support** — app IDs, local `.flatpak` bundles, `.flatpakref` files, remotes, and locales
 - **AUR support** — with `paru` or `yay` on Arch-based systems
+- **COPR support** — declare Fedora COPR repositories and enable them before `dnf install`
 - **Merge and prune** — capture manually installed packages and remove packages no longer declared
 - **Conflict detection** — prevent conflicting modules from being enabled together
 
@@ -1072,6 +1074,10 @@ flatpak_scope: user           # "user" or "system"
 flatpak_remote: flathub       # optional default remote
 flatpak_languages: ["*"]      # optional; "*" installs all locales
 
+# Fedora/dnf COPR repositories to enable before installing packages
+copr_repos:
+  - theblackdon/dcli
+
 # Package and module behavior
 auto_prune: false             # prune removed packages on every sync
 module_processing: parallel   # "parallel" or "sequential"
@@ -1541,6 +1547,35 @@ dcli update --no-nvidia         # skip the check and post-update build
 `--nvidia` explicitly runs the check even when the `nvidia` section is disabled in the host config. It is only supported on Fedora/dnf systems and cannot be combined with `--json`.
 
 Detection covers RPMFusion `akmod-nvidia`, prebuilt `kmod-nvidia`, DKMS packages, and the proprietary `.run` installer.
+
+### COPR repositories
+
+On Fedora/RHEL systems, declare COPR repositories that must be enabled before dcli installs native packages:
+
+```yaml
+# YAML host, module, or package list
+copr_repos:
+  - theblackdon/dcli
+  - owner/project
+```
+
+```lua
+-- Lua host, module, or package file
+copr_repos = { "theblackdon/dcli", "owner/project" },
+```
+
+```nix
+# Nix host or module
+copr_repos = [ "theblackdon/dcli" "owner/project" ];
+```
+
+During `dcli sync`, repositories from the host, package lists, and enabled modules are collected, deduplicated, and enabled with:
+
+```bash
+sudo dnf -y copr enable owner/project
+```
+
+This happens before native package installation, after any pre-install hooks have run. The `dcli install` command also enables declared repositories before it runs `dnf install`. Repositories declared in a config are left enabled if you later remove them; dcli does not automatically run `dnf copr disable`. On non-dnf systems the setting is ignored so shared configurations remain portable.
 
 ### Flatpak
 

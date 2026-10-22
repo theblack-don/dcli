@@ -502,6 +502,7 @@ fn sync_modules_sequential(
 ) -> Result<()> {
     let state_file = paths.state_dir.join("modules-state.yaml");
     let mut modules_state = load_modules_state(&state_file)?;
+    let mut copr_repos_enabled = false;
 
     for (idx, module_name) in config.enabled_modules.iter().enumerate() {
         let module_num = idx + 1;
@@ -620,6 +621,13 @@ fn sync_modules_sequential(
                 .collect();
 
             if !packages_to_install.is_empty() {
+                // Enable declared COPR repositories once, after pre-install
+                // hooks have had a chance to prepare the system.
+                if !copr_repos_enabled {
+                    pkg_manager.enable_declared_copr_repos(config, json)?;
+                    copr_repos_enabled = true;
+                }
+
                 let summary = if config.strict_package_order {
                     // Don't print the old message - the progress display will handle it
                     install_module_packages_strict_order(
@@ -1551,6 +1559,11 @@ pub fn run(
         // Run pre-install hooks before package installation
         if !no_hooks {
             run_pre_install_hooks(paths, &config, json)?;
+        }
+
+        // Enable declared COPR repositories before native package installation.
+        if !to_install.is_empty() {
+            pkg_manager.enable_declared_copr_repos(&config, json)?;
         }
 
         // Execute sync operations (installs first, then prune removals)

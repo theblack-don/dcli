@@ -37,6 +37,13 @@ pub trait PkgBackend {
     /// Refresh the package database
     fn refresh_db(&self) -> Result<()>;
 
+    /// Enable COPR repositories before installing native packages.
+    /// Only dnf-based backends support this; others ignore it so shared
+    /// configurations remain portable.
+    fn enable_copr_repos(&self, _repos: &[&str]) -> Result<()> {
+        Ok(())
+    }
+
     /// Full system update (interactive)
     fn system_update(&self, devel: bool) -> Result<bool>;
 

@@ -17,6 +17,8 @@ pub struct NixModule {
     /// Nix GUI packages wrapped for host GPU libraries
     pub nix_wrapped_packages: Vec<NixGuiPackage>,
     pub deb_packages: Vec<String>,
+    /// COPR repositories to enable before installing native packages
+    pub copr_repos: Vec<String>,
     pub services: ServicesConfig,
     pub conflicts: Vec<String>,
     pub pre_install_hook: Option<String>,
@@ -178,6 +180,8 @@ pub struct NixConfigRaw {
     pub flatpak_remote: Option<String>,
     #[serde(default)]
     pub flatpak_languages: Vec<String>,
+    #[serde(default)]
+    pub copr_repos: Vec<String>,
     #[serde(default)]
     pub update_hooks: Option<NixUpdateHooksRaw>,
     #[serde(default)]
@@ -421,6 +425,8 @@ pub struct NixModuleRaw {
     pub nix_wrapped_packages: Vec<NixGuiPackageEntry>,
     #[serde(default)]
     pub deb_packages: Vec<String>,
+    #[serde(default)]
+    pub copr_repos: Vec<String>,
     #[serde(default)]
     pub conflicts: Vec<String>,
     #[serde(default)]
@@ -835,6 +841,7 @@ impl NixConfigRaw {
             flatpak_scope,
             flatpak_remote: self.flatpak_remote,
             flatpak_languages: self.flatpak_languages,
+            copr_repos: self.copr_repos,
             auto_prune: self.auto_prune,
             module_processing,
             strict_package_order: self.strict_package_order,
@@ -928,6 +935,7 @@ impl NixModuleRaw {
             nix_gui_packages,
             nix_wrapped_packages,
             deb_packages: self.deb_packages,
+            copr_repos: self.copr_repos,
             services,
             conflicts: self.conflicts,
             pre_install_hook: self.pre_install_hook,
@@ -954,6 +962,7 @@ impl NixModuleRaw {
         ModuleManifest {
             description: self.description,
             conflicts: self.conflicts,
+            copr_repos: self.copr_repos,
             pre_install_hook: self.pre_install_hook,
             post_install_hook: self.post_install_hook,
             hook_behavior: self.hook_behavior,
@@ -1005,6 +1014,26 @@ mod tests {
         let opts = entry.flatpak_options();
         assert_eq!(opts.source.as_deref(), Some("/tmp/VLC.flatpak"));
         assert_eq!(opts.languages, vec!["*".to_string()]);
+    }
+
+    #[test]
+    fn test_nix_copr_repos_are_loaded() {
+        let raw: NixModuleRaw = serde_json::from_str(
+            r#"{"copr_repos":["theblackdon/dcli","owner/project"]}"#,
+        )
+        .unwrap();
+        let module = raw.to_nix_module(PathBuf::from("module.nix"));
+        assert_eq!(
+            module.copr_repos,
+            vec!["theblackdon/dcli".to_string(), "owner/project".to_string()]
+        );
+
+        let raw: NixConfigRaw = serde_json::from_str(
+            r#"{"host":"fedora","copr_repos":["theblackdon/dcli"]}"#,
+        )
+        .unwrap();
+        let config = raw.to_config();
+        assert_eq!(config.copr_repos, vec!["theblackdon/dcli".to_string()]);
     }
 
     #[test]

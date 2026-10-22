@@ -1,9 +1,12 @@
 use anyhow::{Context, Result};
+use colored::Colorize;
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
 use crate::backend::PackageUpdate;
-use crate::config::{Config, ConfigPaths, FlatpakOptions, PackageEntry, PackageType};
+use crate::config::{
+    Config, ConfigPaths, FlatpakOptions, PackageEntry, PackageManagerType, PackageType,
+};
 
 /// Represents a package with its metadata
 #[derive(Debug, Clone)]
@@ -419,6 +422,128 @@ impl PackageManager {
         }
 
         Ok(unique_packages.into_values().collect())
+    }
+
+    /// Get all declared COPR repositories from base, system-packages,
+    /// declared-packages, the host config, and enabled modules.
+    ///
+    /// Repositories are deduplicated while preserving declaration order.
+    pub fn get_declared_copr_repos(&self, config: &Config) -> Result<Vec<String>> {
+        let mut repos = Vec::new();
+        let mut seen = HashSet::new();
+
+        {
+            let mut add = |repo: String| {
+                if !repo.is_empty() && seen.insert(repo.clone()) {
+                    repos.push(repo);
+                }
+            };
+
+            // 1. Base packages
+            let base_file = self.paths.base_packages_file();
+            if base_file.exists() {
+                let base_list = crate::config::load_package_list_any(&base_file)?;
+                for repo in base_list.copr_repos {
+                    add(repo);
+                }
+            }
+
+            // 2. declared-packages
+            let (preferred_declared, fallback_declared) =
+                crate::config::declared_packages_paths(&self.paths)?;
+            let declared_packages_file = if preferred_declared.exists() {
+                preferred_declared
+            } else if fallback_declared.exists() {
+                fallback_declared
+            } else {
+                preferred_declared
+            };
+            if declared_packages_file.exists() {
+                let declared_list =
+                    crate::config::load_package_list_any(&declared_packages_file)?;
+                for repo in declared_list.copr_repos {
+                    add(repo);
+                }
+            }
+
+            // 3. system-packages-{host}
+            let system_packages_file = self
+                .paths
+                .config_dir
+                .join(format!("system-packages-{}.yaml", config.host));
+            if system_packages_file.exists() {
+                let system_list = crate::config::load_package_list_any(&system_packages_file)?;
+                for repo in system_list.copr_repos {
+                    add(repo);
+                }
+            }
+
+            // 4. Host config
+            for repo in &config.copr_repos {
+                add(repo.clone());
+            }
+
+            // 5. Enabled modules
+            for module_name in &config.enabled_modules {
+                let module_path = match find_module_path(&self.paths.modules_dir(), module_name) {
+                    Some(path) => path,
+                    None => {
+                        log::warn!("Module '{}' not found", module_name);
+                        continue;
+                    }
+                };
+
+                match crate::config::load_module(&module_path) {
+                    Ok(module) => {
+                        for repo in module.copr_repos() {
+                            add(repo);
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to load module '{}': {}", module_name, e);
+                    }
+                }
+            }
+        }
+
+        Ok(repos)
+    }
+
+    /// Enable all declared COPR repositories before installing native
+    /// packages. This is a no-op on non-dnf systems.
+    pub fn enable_declared_copr_repos(&self, config: &Config, json: bool) -> Result<()> {
+        let repos = self.get_declared_copr_repos(config)?;
+        if repos.is_empty() {
+            return Ok(());
+        }
+
+        if crate::config::resolve_package_manager(config)? != PackageManagerType::Dnf {
+            log::debug!("COPR repositories are only supported on dnf systems");
+            return Ok(());
+        }
+
+        if !json {
+            println!();
+            println!("{}", "Enabling COPR repositories...".blue());
+        }
+
+        let backend = crate::backend::create_backend(config)?;
+        let repo_refs: Vec<&str> = repos.iter().map(|s| s.as_str()).collect();
+        backend.enable_copr_repos(&repo_refs)?;
+
+        if !json {
+            println!(
+                "{}",
+                format!(
+                    "✓ Enabled {} COPR repositor{}",
+                    repos.len(),
+                    if repos.len() == 1 { "y" } else { "ies" }
+                )
+                .green()
+            );
+        }
+
+        Ok(())
     }
 
     /// Get installed native packages with versions (uses the configured backend)

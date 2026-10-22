@@ -15,6 +15,11 @@ pub fn install(package: &str, paths: &ConfigPaths) -> Result<()> {
 
     // Load config and create backend
     let config = load_config(paths)?;
+
+    // Make sure declared COPR repositories exist before dnf install runs.
+    let pkg_manager = PackageManager::new(paths.clone());
+    pkg_manager.enable_declared_copr_repos(&config, false)?;
+
     let backend = crate::backend::create_backend(&config)?;
 
     let success = backend.install_interactive(package)?;
@@ -67,6 +72,7 @@ fn add_package_to_host_config(package: &str, paths: &ConfigPaths) -> Result<()> 
             packages: Vec::new(),
             deb_packages: Vec::new(),
             nix_packages: Vec::new(),
+            copr_repos: Vec::new(),
             exclude: Vec::new(),
             conflicts: Vec::new(),
             pre_install_hook: None,

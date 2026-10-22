@@ -111,6 +111,9 @@ pub struct LuaModule {
     /// Cached deb package filenames
     pub deb_packages: Vec<String>,
 
+    /// COPR repositories to enable before installing native packages
+    pub copr_repos: Vec<String>,
+
     /// Cached services configuration
     #[allow(dead_code)]
     pub services: ServicesConfig,
@@ -554,6 +557,7 @@ fn validate_module_table_detailed(table: &Table, result: &mut LuaValidationResul
     let valid_fields = [
         "description",
         "packages",
+        "copr_repos",
         "conflicts",
         "services",
         "pre_install_hook",
@@ -809,6 +813,12 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
         .map_err(|e| anyhow!("Lua error: {}", e))
         .unwrap_or_default();
 
+    // Extract COPR repositories (optional)
+    let copr_repos: Vec<String> = table
+        .get("copr_repos")
+        .map_err(|e| anyhow!("Lua error: {}", e))
+        .unwrap_or_default();
+
     // Extract services (optional)
     let services = extract_services(table)?;
 
@@ -889,6 +899,7 @@ fn extract_module_config(path: &Path, table: &Table) -> Result<LuaModule> {
         description,
         packages,
         deb_packages,
+        copr_repos,
         services,
         conflicts,
         pre_install_hook,
@@ -1163,6 +1174,9 @@ fn extract_manifest_config(table: &Table) -> Result<ModuleManifest> {
     // Extract conflicts (optional)
     let conflicts: Vec<String> = table.get("conflicts").unwrap_or_default();
 
+    // Extract COPR repositories (optional)
+    let copr_repos: Vec<String> = table.get("copr_repos").unwrap_or_default();
+
     // Extract hooks (optional)
     let pre_install_hook: Option<String> = table.get("pre_install_hook").ok();
     let post_install_hook: Option<String> = table.get("post_install_hook").ok();
@@ -1192,6 +1206,7 @@ fn extract_manifest_config(table: &Table) -> Result<ModuleManifest> {
     Ok(ModuleManifest {
         description,
         conflicts,
+        copr_repos,
         pre_install_hook,
         post_install_hook,
         hook_behavior,
@@ -1421,6 +1436,9 @@ fn extract_config(table: &Table) -> Result<Config> {
     let flatpak_remote: Option<String> = table.get("flatpak_remote").ok();
     let flatpak_languages: Vec<String> = table.get("flatpak_languages").unwrap_or_default();
 
+    // COPR repositories
+    let copr_repos: Vec<String> = table.get("copr_repos").unwrap_or_default();
+
     // Auto prune
     let auto_prune: bool = table.get("auto_prune").unwrap_or(false);
 
@@ -1518,6 +1536,7 @@ fn extract_config(table: &Table) -> Result<Config> {
         flatpak_scope,
         flatpak_remote,
         flatpak_languages,
+        copr_repos,
         auto_prune,
         module_processing,
         strict_package_order,
@@ -2258,6 +2277,7 @@ fn validate_config_table_detailed(table: &Table, result: &mut LuaValidationResul
         "import",
         "enabled_modules",
         "packages",
+        "copr_repos",
         "exclude",
         "additional_packages",
         "backup_tool",

@@ -71,6 +71,10 @@ conflicts:
   - conflicting-module-1
   - conflicting-module-2
 
+# Optional: Fedora/dnf COPR repositories to enable before package installation
+copr_repos:
+  - owner/project
+
 # Optional: Post-install hook script (relative to module directory)
 post_install_hook: scripts/setup.sh
 
@@ -84,6 +88,7 @@ package_files:
 
 - **`description`** (string): Human-readable description of the module
 - **`conflicts`** (array): List of module names that cannot be enabled simultaneously
+- **`copr_repos`** (array): Fedora/dnf COPR repositories (`owner/project`) enabled before native packages from this module are installed
 - **`post_install_hook`** (string): Path to a script that runs after package installation (relative to module root)
 - **`package_files`** (array): Explicit list of package files to load. If empty or omitted, all `*.yaml` files (except `module.yaml`) are auto-discovered
 
@@ -111,6 +116,7 @@ return {
     description = string.format("Dev tools for %s (%d MB RAM)", hostname, memory_mb),
     package_files = package_files,
     conflicts = { "minimal" },
+    copr_repos = { "owner/project" },
     post_install_hook = "scripts/setup.sh",
     hook_behavior = "once",
     dotfiles_sync = (hostname == "workstation"),
@@ -138,6 +144,7 @@ For maximum flexibility, use `module.nix` instead of `module.lua` or `module.yam
     "htop"
   ];
   conflicts = [ "minimal" ];
+  copr_repos = [ "owner/project" ];
   post_install_hook = "scripts/setup.sh";
 }
 ```

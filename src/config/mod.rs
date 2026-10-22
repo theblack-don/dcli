@@ -61,6 +61,12 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flatpak_languages: Vec<String>,
 
+    /// COPR repositories to enable before installing native packages.
+    /// Only used on Fedora/RHEL systems with dnf. Names use the
+    /// `owner/project` form accepted by `dnf copr enable`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copr_repos: Vec<String>,
+
     /// Automatically prune packages during sync (default: false)
     #[serde(default)]
     pub auto_prune: bool,
@@ -327,6 +333,13 @@ impl Config {
         for pkg in other.nix_wrapped_packages {
             if !self.nix_wrapped_packages.contains(&pkg) {
                 self.nix_wrapped_packages.push(pkg);
+            }
+        }
+
+        // Merge COPR repositories (deduplicate)
+        for repo in other.copr_repos {
+            if !self.copr_repos.contains(&repo) {
+                self.copr_repos.push(repo);
             }
         }
         // For scalar values: main file wins (only use import if main is None/default)
@@ -1065,6 +1078,11 @@ pub struct PackageList {
     #[serde(default)]
     pub nix_packages: Vec<String>,
 
+    /// COPR repositories to enable before installing native packages.
+    /// Only used on Fedora/RHEL systems with dnf.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copr_repos: Vec<String>,
+
     /// Packages to exclude (only in host files)
     #[serde(default)]
     pub exclude: Vec<String>,
@@ -1127,6 +1145,7 @@ impl Default for PackageList {
             packages: Vec::new(),
             deb_packages: Vec::new(),
             nix_packages: Vec::new(),
+            copr_repos: Vec::new(),
             exclude: Vec::new(),
             conflicts: Vec::new(),
             pre_install_hook: None,
@@ -1165,6 +1184,8 @@ pub struct DynamicModule {
     /// Nix GUI packages wrapped for host GPU libraries
     pub nix_wrapped_packages: Vec<NixGuiPackage>,
     pub deb_packages: Vec<String>,
+    /// COPR repositories to enable before installing native packages
+    pub copr_repos: Vec<String>,
     pub services: ServicesConfig,
     pub conflicts: Vec<String>,
     pub pre_install_hook: Option<String>,
@@ -1364,6 +1385,22 @@ impl ModuleStructure {
         }
     }
 
+    /// Get all COPR repositories declared by this module (any format).
+    pub fn copr_repos(&self) -> Vec<String> {
+        match self {
+            ModuleStructure::Legacy { content, .. } => content.copr_repos.clone(),
+            ModuleStructure::Directory(dir) => {
+                let mut repos = dir.manifest.copr_repos.clone();
+                for pkg_list in &dir.package_lists {
+                    repos.extend(pkg_list.copr_repos.clone());
+                }
+                repos
+            }
+            ModuleStructure::Lua(lua) => lua.copr_repos.clone(),
+            ModuleStructure::Nix(dyn_mod) => dyn_mod.copr_repos.clone(),
+        }
+    }
+
     /// Get the root directory for this module (for resolving relative paths)
     pub fn root_dir(&self) -> PathBuf {
         match self {
@@ -1515,6 +1552,11 @@ pub struct ModuleManifest {
     /// Conflicting modules
     #[serde(default)]
     pub conflicts: Vec<String>,
+
+    /// COPR repositories to enable before installing native packages.
+    /// Only used on Fedora/RHEL systems with dnf.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copr_repos: Vec<String>,
 
     /// Pre-install hook script path (relative to module directory)
     #[serde(default)]
@@ -2208,6 +2250,7 @@ fn load_package_list_nix(path: &Path) -> Result<PackageList> {
         packages: nix_module.packages,
         deb_packages: nix_module.deb_packages,
         nix_packages: Vec::new(),
+        copr_repos: nix_module.copr_repos,
         exclude: Vec::new(),
         conflicts: nix_module.conflicts,
         pre_install_hook: nix_module.pre_install_hook,
@@ -2256,6 +2299,7 @@ fn load_package_list_lua(path: &Path) -> Result<PackageList> {
         packages: lua_module.packages,
         deb_packages: lua_module.deb_packages,
         nix_packages: Vec::new(),
+        copr_repos: lua_module.copr_repos,
         exclude: Vec::new(),
         conflicts: lua_module.conflicts,
         pre_install_hook: lua_module.pre_install_hook,
@@ -2286,6 +2330,16 @@ fn package_list_to_lua(list: &PackageList) -> String {
         for entry in &list.packages {
             out.push_str("        ");
             out.push_str(&format_package_entry_lua(entry));
+            out.push_str(",\n");
+        }
+        out.push_str("    },\n");
+    }
+
+    if !list.copr_repos.is_empty() {
+        out.push_str("    copr_repos = {\n");
+        for repo in &list.copr_repos {
+            out.push_str("        ");
+            out.push_str(&lua_string(repo));
             out.push_str(",\n");
         }
         out.push_str("    },\n");
@@ -2469,6 +2523,7 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
                 dotfiles: Vec::new(),
                 dotfiles_sync: None,
                 conflicts: Vec::new(),
+                copr_repos: Vec::new(),
                 pre_install_hook: None,
                 post_install_hook: None,
                 hook_behavior: "ask".to_string(),
@@ -2514,6 +2569,7 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
                 packages: inline_packages,
                 deb_packages: inline_deb_packages,
                 nix_packages: Vec::new(),
+                copr_repos: Vec::new(),
                 exclude: Vec::new(),
                 conflicts: Vec::new(),
                 pre_install_hook: None,
@@ -3103,6 +3159,14 @@ pub fn package_list_to_nix(list: &PackageList) -> String {
     }
     out.push_str("  ];\n");
 
+    if !list.copr_repos.is_empty() {
+        out.push_str("  copr_repos = [\n");
+        for repo in &list.copr_repos {
+            out.push_str(&format!("    \"{}\"\n", repo));
+        }
+        out.push_str("  ];\n");
+    }
+
     if !list.exclude.is_empty() {
         out.push_str("  exclude = [\n");
         for e in &list.exclude {
@@ -3287,6 +3351,48 @@ packages:
         // Third entry should be "bat" (Nix)
         assert_eq!(all[2].name(), "bat");
         assert_eq!(all[2].package_type(), PackageType::Nix);
+    }
+
+    #[test]
+    fn test_config_parses_and_merges_copr_repos() {
+        let mut config: Config = serde_yaml::from_str(
+            "host: desktop\ncopr_repos:\n  - owner/project\n  - other/repo\n",
+        )
+        .unwrap();
+        let imported: Config =
+            serde_yaml::from_str("host: imported\ncopr_repos:\n  - other/repo\n  - third/repo\n")
+                .unwrap();
+
+        config.merge(imported);
+
+        assert_eq!(
+            config.copr_repos,
+            vec![
+                "owner/project".to_string(),
+                "other/repo".to_string(),
+                "third/repo".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn test_package_list_copr_repos_round_trip() {
+        let list: PackageList = serde_yaml::from_str(
+            "packages:\n  - foo\ncopr_repos:\n  - owner/project\n",
+        )
+        .unwrap();
+        assert_eq!(list.copr_repos, vec!["owner/project".to_string()]);
+
+        let lua = package_list_to_lua(&list);
+        assert!(lua.contains("copr_repos = {"), "{lua}");
+        assert!(lua.contains("\"owner/project\""), "{lua}");
+
+        let nix = package_list_to_nix(&list);
+        assert!(nix.contains("copr_repos = ["), "{nix}");
+        assert!(nix.contains("\"owner/project\""), "{nix}");
+
+        let yaml = serde_yaml::to_string(&list).unwrap();
+        assert!(yaml.contains("copr_repos:"), "{yaml}");
     }
 
     #[test]

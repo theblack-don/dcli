@@ -222,6 +222,8 @@ exclude:
 
 # Settings
 flatpak_scope: user              # or "system"
+copr_repos:                      # Fedora/dnf only
+  - theblackdon/dcli
 auto_prune: false                # or true
 backup_tool: timeshift           # or "snapper"
 snapper_config: root             # if using snapper
@@ -260,6 +262,8 @@ packages:
   - package2
 conflicts:
   - conflicting-module
+copr_repos:
+  - owner/project
 post_install_hook: scripts/hook.sh
 hook_behavior: ask|once|always|skip
 ```

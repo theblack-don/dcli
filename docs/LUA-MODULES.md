@@ -83,6 +83,9 @@ return {
     -- Optional: Modules that conflict with this one
     conflicts = { "other-module", "another-module" },
     
+    -- Optional: Fedora/dnf COPR repositories enabled before installing packages
+    copr_repos = { "owner/project" },
+
     -- Optional: Services to enable/disable
     services = {
         enabled = { "docker.service", "sshd.service" },
@@ -1409,6 +1412,9 @@ return {
         { name = "app-id", type = "flatpak" },
         { name = "app-id", type = "flatpak", source = "/path/app.flatpak" },
     },
+
+    -- Optional: Fedora/dnf COPR repositories enabled before installing packages
+    copr_repos = { "theblackdon/dcli" },
 
     -- Optional: default remote for flatpak app IDs
     flatpak_remote = "flathub",
