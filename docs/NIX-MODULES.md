@@ -390,7 +390,9 @@ the home directory before the reference is handed to nix.
 
 Prefer `git+file://` over `path:` for a local checkout: the git fetcher honours
 `.gitignore` and includes uncommitted changes to tracked files, while `path:`
-copies the entire tree, build directories included.
+copies the entire tree, build directories included. Omit `?ref=` to build the
+checkout as-is (local edits included); add `&shallow=1` when the clone is
+shallow, otherwise nix refuses to fetch it.
 
 `dcli update` (`nix profile upgrade --all`) re-evaluates these references, so a
 rebuilt branch is picked up on the next update. `dcli sync --prune` matches
