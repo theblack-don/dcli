@@ -656,6 +656,10 @@ During `dcli sync`, packages are installed with:
 nix profile add nixpkgs#<package>
 ```
 
+An entry may also be a full flake installable, which is passed through
+unchanged instead of being prefixed with `nixpkgs#` — see
+[Nix modules → Flake, path and store installables](docs/NIX-MODULES.md#flake-path-and-store-installables).
+
 `dcli update` upgrades the profile with `nix profile upgrade --all`. `dcli sync --prune` compares the live profile against the declared lists and removes packages that are no longer declared.
 
 Useful commands:

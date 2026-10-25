@@ -366,6 +366,38 @@ to all of nixpkgs for package filtering, version checks, and more.
 }
 ```
 
+### Flake, path and store installables
+
+Entries in `nix_packages` normally name nixpkgs attributes, which are
+installed as `nix profile add nixpkgs#<attr>`. A full installable is passed to
+`nix profile add` unchanged instead, so packages can come from any flake:
+
+```nix
+nix_packages = [
+  "helix"                                                    # nixpkgs#helix
+  "git+file:///home/me/src/kineticwe?ref=kineticwe-2.0#kinetic-we"  # local flake
+  "github:owner/repo#package"                                # remote flake
+  "/home/me/src/flake#package"                               # path flake
+];
+```
+
+`nix_gui_packages` / `nix_wrapped_packages` still expect plain nixpkgs
+attribute names: their entries double as desktop-entry and wrapper file names.
+
+Anything containing `:`, `#` or `/` (or a bare `.`/`..`) is treated as an
+installable; everything else keeps the `nixpkgs#` prefix. `~/` is expanded to
+the home directory before the reference is handed to nix.
+
+Prefer `git+file://` over `path:` for a local checkout: the git fetcher honours
+`.gitignore` and includes uncommitted changes to tracked files, while `path:`
+copies the entire tree, build directories included.
+
+`dcli update` (`nix profile upgrade --all`) re-evaluates these references, so a
+rebuilt branch is picked up on the next update. `dcli sync --prune` matches
+declared references against profile element names (a `...#kinetic-we` reference
+matches the `kinetic-we` element), so flake installs are neither re-added on
+every sync nor pruned as undeclared.
+
 ## Differences from Lua Modules
 
 | Feature | Lua Modules | Nix Modules |

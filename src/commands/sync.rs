@@ -841,9 +841,11 @@ impl PrunePlan {
 }
 
 /// Normalize a nix package reference to the name used by `nix profile`.
+///
+/// Shared with `nix::nix_profile_element_name` so a flake reference
+/// (`git+file:///repo#kinetic-we`) matches the profile element it produces.
 fn normalize_nix_package_name(name: &str) -> String {
-    let name = name.rsplit('#').next().unwrap_or(name);
-    crate::nix_eval::types::extract_name_from_store_path(name)
+    crate::nix::nix_profile_element_name(name)
 }
 
 /// Build a prune plan.
@@ -3071,14 +3073,20 @@ fn sync_nix_profile(paths: &ConfigPaths, config: &Config, dry_run: bool, json: b
         }
     }
 
-    // Get currently installed nix profile packages
+    // Get currently installed nix profile packages. Compare element names
+    // rather than raw declarations so a flake reference such as
+    // `git+file:///repo#kinetic-we` is recognized as the installed
+    // `kinetic-we` element instead of being re-added on every sync.
     let installed = crate::nix::get_nix_profile_packages().unwrap_or_default();
-    let installed_set: std::collections::HashSet<String> = installed.into_iter().collect();
+    let installed_set: std::collections::HashSet<String> = installed
+        .iter()
+        .map(|name| normalize_nix_package_name(name))
+        .collect();
 
     // Determine which to install
     let to_install: Vec<&str> = nix_packages
         .iter()
-        .filter(|pkg| !installed_set.contains(*pkg))
+        .filter(|pkg| !installed_set.contains(&normalize_nix_package_name(pkg.as_str())))
         .map(|s| s.as_str())
         .collect();
 
