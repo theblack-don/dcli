@@ -124,6 +124,37 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
                     "check": "config_modules",
                     "status": "ok"
                 }));
+
+                if config.nix.enabled {
+                    match crate::nix::collect_nix_package_specs(&config, paths) {
+                        Ok(specs) => {
+                            if !json && !quiet {
+                                println!(
+                                    "  {} Nix packages and flake inputs resolve ({} package(s))",
+                                    "✓".green(),
+                                    specs.len()
+                                );
+                            }
+                            checks.push(json!({
+                                "check": "nix_packages",
+                                "status": "ok",
+                                "packages": specs.len()
+                            }));
+                        }
+                        Err(e) => {
+                            errors += 1;
+                            if json {
+                                checks.push(json!({
+                                    "check": "nix_packages",
+                                    "status": "error",
+                                    "message": e.to_string()
+                                }));
+                            } else {
+                                println!("  {} Nix package/flake configuration: {}", "✗".red(), e);
+                            }
+                        }
+                    }
+                }
             }
             Err(e) => {
                 errors += 1;

@@ -8,12 +8,14 @@ variables:
   CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
   RUSTFLAGS: "-C link-arg=-fuse-ld=bfd"
   KEEP_BUILDS: "4"   # how many dcli versions to keep in the pacman repo
+  KEEP_DEBS: "4"     # how many dcli versions to keep in the APT repo
 
 # Cache cargo dependencies between builds
 cache:
   key: "${CI_COMMIT_REF_SLUG}"
   paths:
     - .cargo/
+    - .rustup/
     - target/
 
 build-linux-x86_64:
@@ -59,9 +61,10 @@ build-linux-aarch64:
 #   Server = https://theblackdon.gitlab.io/dcli/$arch
 #
 # Triggers:
-#   * tag push ................ release build, pkgver from the tag (vX.Y.Z)
-#   * schedule "weekly-rebuild" pkgrel gets a .YYYYMMDD suffix so pacman
-#                               offers it as an upgrade
+#   * tag push ................ release build, version from the tag (vX.Y.Z)
+#   * schedule "weekly-rebuild" build the checked-out commit; pkgrel gets a
+#                               .YYYYMMDD suffix so pacman offers it as an
+#                               upgrade
 #   * schedule "daily-smoke" ... verify the published package still links
 #                               against current Arch
 #   * manual "Run pipeline" ... on-demand rebuild
@@ -92,19 +95,33 @@ build-package:
       # paths inside the project dir, so point pacman's CacheDir there).
       mkdir -p .pkg-cache
       sed -i "s|^#CacheDir.*|CacheDir = $CI_PROJECT_DIR/.pkg-cache/|" /etc/pacman.conf
+    # Needed to create the source tarball from the checked-out commit.
+    - pacman -S --noconfirm --needed git
     - cp arch/PKGBUILD PKGBUILD
     # Skip the -debug split package: it is not served by the binary repo.
     - echo 'OPTIONS+=( !debug )' >> /etc/makepkg.conf
     - |
-      # On tags pkgver must match the tag (strip leading 'v'). On scheduled or
-      # web rebuilds append a .YYYYMMDD pkgrel suffix so pacman offers it as
-      # an upgrade; the next source release sorts higher.
+      # Build the exact checked-out tree. On tags, pkgver must match the tag
+      # (strip the leading 'v'). On scheduled/web rebuilds, keep the Cargo.toml
+      # version and append a .YYYYMMDD pkgrel suffix so pacman offers it as an
+      # upgrade; the next source release sorts higher.
+      version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
       if [ -n "$CI_COMMIT_TAG" ]; then
-        sed -i "s/^pkgver=.*/pkgver=${CI_COMMIT_TAG#v}/" PKGBUILD
+        version="${CI_COMMIT_TAG#v}"
+        actual="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+        if [ "$version" != "$actual" ]; then
+          echo "Tag ${CI_COMMIT_TAG} does not match Cargo.toml version ${actual}" >&2
+          exit 1
+        fi
       else
         sed -i "s/^pkgrel=.*/&.$(date +%Y%m%d)/" PKGBUILD
       fi
-      grep -E '^(pkgname|pkgver|pkgrel)=' PKGBUILD
+      sed -i "s/^pkgver=.*/pkgver=${version}/" PKGBUILD
+      git archive --format=tar.gz --prefix="dcli-v${version}/" -o "dcli-${version}.tar.gz" HEAD
+      sed -i "s|^source=.*|source=(\"dcli-${version}.tar.gz\")|" PKGBUILD
+      sed -i "s/^sha256sums=.*/sha256sums=('SKIP')/" PKGBUILD
+      echo "$version" > .pkgver
+      grep -E '^(pkgname|pkgver|pkgrel|source|sha256sums)=' PKGBUILD
     - |
       # Install every dependency the PKGBUILD declares (all are in Arch repos
       # for dcli; optdepends are intentionally not installed here).
@@ -119,15 +136,77 @@ build-package:
       done
       pacman -S --noconfirm --needed "${todo[@]}"
     # makepkg refuses to run as root; runuser is in util-linux (base).
-    - useradd -m builder
-    - cp PKGBUILD /home/builder/ && chown -R builder:builder /home/builder
-    - runuser -u builder -- bash -c 'cd /home/builder && makepkg -f --nodeps --noconfirm'
+    - id -u builder >/dev/null 2>&1 || useradd -m builder
+    - |
+      version="$(cat .pkgver)"
+      cp PKGBUILD "dcli-${version}.tar.gz" /home/builder/
+      chown -R builder:builder /home/builder
+    - runuser -u builder -- bash -c 'cd /home/builder && CARGO_HOME=/home/builder/.cargo makepkg -f --nodeps --noconfirm'
+    - rm -rf public/x86_64
     - mkdir -p public/x86_64
     - cp /home/builder/dcli-*.pkg.tar.zst public/x86_64/
     - ci/repo.sh public/x86_64
   artifacts:
     paths:
       - public/
+
+# Debian/Ubuntu binary package, built on Ubuntu 22.04 (glibc 2.35) so it
+# installs on Debian 12/13 and Ubuntu 22.04/24.04+.
+build-deb:
+  stage: build
+  image: ubuntu:22.04
+  variables:
+    RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
+  rules:
+    - if: $CI_COMMIT_TAG
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $REBUILD == "1"
+    - if: $CI_PIPELINE_SOURCE == "web"
+  cache:
+    key: deb-build-cache
+    paths:
+      - .cargo/
+      - .rustup/
+      - target/
+  before_script:
+    - apt-get update
+    - DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential binutils pkg-config curl ca-certificates xz-utils apt-utils
+    - |
+      if [ ! -x "$CI_PROJECT_DIR/.cargo/bin/rustup" ] || [ ! -d "$CI_PROJECT_DIR/.rustup/toolchains" ]; then
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup.sh
+        sh /tmp/rustup.sh -y --profile minimal --default-toolchain stable
+      fi
+      export PATH="$CI_PROJECT_DIR/.cargo/bin:$PATH"
+      rustup toolchain install stable --profile minimal
+      rustup default stable
+  script:
+    - |
+      export PATH="$CI_PROJECT_DIR/.cargo/bin:$PATH"
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        export DEB_REVISION=1
+        expected="${CI_COMMIT_TAG#v}"
+        actual="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+        if [ "$expected" != "$actual" ]; then
+          echo "Tag ${CI_COMMIT_TAG} does not match Cargo.toml version ${actual}" >&2
+          exit 1
+        fi
+      else
+        export DEB_REVISION="1.$(date +%Y%m%d)"
+      fi
+      rm -rf dist
+      ./packaging/debian/build.sh
+      rm -rf public/debian
+      mkdir -p public/debian
+      # Keep the APT repo to one file per version; the alias below is only for
+      # the stable GitLab Release link.
+      deb="$(ls dist/dcli_*_amd64.deb | grep -v '/dcli_amd64.deb$' | head -1)"
+      cp "$deb" public/debian/
+      cp "$deb" dist/dcli_amd64.deb
+      ci/deb-repo.sh public/debian
+  artifacts:
+    paths:
+      - dist/*.deb
+      - public/debian/
+    expire_in: never
 
 smoke-test:
   stage: smoke
@@ -143,14 +222,58 @@ smoke-test:
     - mkdir -p .pkg-cache && sed -i "s|^#CacheDir.*|CacheDir = $CI_PROJECT_DIR/.pkg-cache/|" /etc/pacman.conf
     - ci/smoke.sh "https://theblackdon.gitlab.io/$CI_PROJECT_NAME/x86_64"
 
+smoke-deb:
+  stage: smoke
+  image: debian:12
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SMOKE == "1"
+  script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends curl ca-certificates
+    - ci/smoke-deb.sh "https://theblackdon.gitlab.io/$CI_PROJECT_NAME/debian"
+
+# Install the freshly built packages before deploying them to Pages.
+test-package:
+  stage: smoke
+  image: archlinux:latest
+  needs:
+    - job: build-package
+  rules:
+    - if: $CI_COMMIT_TAG
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $REBUILD == "1"
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    - *arch-sync
+    # The CI-built package is unsigned; allow installing it locally.
+    - sed -i 's/^SigLevel.*/SigLevel = Never/' /etc/pacman.conf
+    - pacman -U --noconfirm public/x86_64/dcli-*.pkg.tar.zst
+    - dcli --version
+
+test-deb:
+  stage: smoke
+  image: debian:12
+  needs:
+    - job: build-deb
+  rules:
+    - if: $CI_COMMIT_TAG
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $REBUILD == "1"
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    - apt-get update
+    - |
+      deb="$(ls dist/dcli_*_amd64.deb | grep -v '/dcli_amd64.deb$' | head -1)"
+      apt-get install -y "./$deb"
+      dcli --version
+
 # Create release on tags
 release:
   stage: release
   image: registry.gitlab.com/gitlab-org/release-cli:latest
   needs:
-    - build-linux-x86_64
+    - job: build-linux-x86_64
     - job: build-linux-aarch64
       optional: true
+    - job: build-deb
   rules:
     - if: $CI_COMMIT_TAG
   script:
@@ -162,9 +285,11 @@ release:
     assets:
       links:
         - name: "dcli-linux-x86_64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/dcli-linux-x86_64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/dcli-linux-x86_64?job=build-linux-x86_64"
         - name: "dcli-linux-aarch64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/dcli-linux-aarch64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/dcli-linux-aarch64?job=build-linux-aarch64"
+        - name: "dcli .deb (amd64)"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/dist/dcli_amd64.deb?job=build-deb"
 
 # Also upload artifacts for every commit on main (for -git package)
 upload-latest:
@@ -186,26 +311,33 @@ upload-latest:
       - dcli-linux-aarch64
     expire_in: 90 days
 
-# Public GitLab Pages site for the binary pacman repo
+# Public GitLab Pages site for the binary pacman and Debian/Ubuntu APT repos
 pages:
   stage: deploy
   image: alpine:latest
-  needs: ["build-package"]
+  needs:
+    - job: build-package
+    - job: build-deb
   rules:
     - if: $CI_COMMIT_TAG
     - if: $CI_PIPELINE_SOURCE == "schedule" && $REBUILD == "1"
     - if: $CI_PIPELINE_SOURCE == "web"
   script:
+    - mkdir -p public
     - |
       cat > public/index.html <<'HTML'
       <!doctype html>
       <meta charset="utf-8">
-      <title>dcli pacman repo</title>
-      <h1>dcli pacman repo</h1>
+      <title>dcli packages</title>
+      <h1>dcli packages</h1>
+      <h2>Arch Linux</h2>
       <p>Add this to <code>/etc/pacman.conf</code>:</p>
       <pre>[dcli]
       SigLevel = Never
       Server = https://theblackdon.gitlab.io/dcli/$arch</pre>
       <p>Then: <code>sudo pacman -Sy dcli</code></p>
+      <h2>Debian / Ubuntu</h2>
+      <pre>deb [trusted=yes] https://theblackdon.gitlab.io/dcli/debian ./</pre>
+      <p>Then: <code>sudo apt update &amp;&amp; sudo apt install dcli</code></p>
       HTML
   publish: public

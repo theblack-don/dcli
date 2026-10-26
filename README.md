@@ -30,6 +30,7 @@
   - [Standalone nix profile mode](#standalone-nix-profile-mode)
   - [Home Manager mode](#home-manager-mode)
   - [Nix package lists](#nix-package-lists)
+  - [Flake inputs](#flake-inputs)
   - [Nix modules](#nix-modules)
   - [Nix troubleshooting](#nix-troubleshooting)
 - [Configuration](#configuration)
@@ -200,17 +201,45 @@ sudo dnf install fzf flatpak xdg-utils git
 
 ### Debian/Ubuntu
 
-The installer builds dcli from source and installs it to `/usr/local/bin`:
+#### APT repository (recommended)
+
+Add the repository and install:
+
+```bash
+echo "deb [trusted=yes] https://theblackdon.gitlab.io/dcli/debian ./" | sudo tee /etc/apt/sources.list.d/dcli.list
+sudo apt update
+sudo apt install dcli
+```
+
+Updates are picked up by normal `apt upgrade`.
+
+The prebuilt package targets Debian 12/13 and Ubuntu 22.04/24.04+.
+
+The repository is currently unsigned, so `trusted=yes` is required. This is
+the Debian equivalent of the Arch repository's `SigLevel = Never`.
+
+#### Direct .deb download
+
+Download the latest `.deb` from the
+[releases page](https://gitlab.com/theblackdon/dcli/-/releases) and install it:
+
+```bash
+sudo apt install ./dcli_*.deb
+```
+
+#### Build from source
 
 ```bash
 sudo apt update
 sudo apt install -y git curl build-essential
 git clone https://gitlab.com/theblackdon/dcli.git
 cd dcli
-./install.sh
+cargo build --release --locked --all-features
+sudo install -Dm755 target/release/dcli /usr/local/bin/dcli
+sudo install -Dm644 _dcli /usr/share/zsh/vendor-completions/_dcli
 ```
 
-If Rust is missing, `install.sh` offers to install it with `rustup`.
+If Rust is missing, install it with `rustup` first.
 
 Optional packages:
 
@@ -218,7 +247,8 @@ Optional packages:
 sudo apt install fzf flatpak xdg-utils git
 ```
 
-> **Note:** The AUR package is Arch-only. Debian/Ubuntu users should use `./install.sh` or build manually.
+> **Note:** The AUR package is Arch-only. Debian/Ubuntu users can use the APT
+> repository, the `.deb`, or build from source.
 
 ### Manual build
 
@@ -354,7 +384,7 @@ Nix support has three independent parts:
 
 | Feature | What it does | Main settings |
 |---|---|---|
-| **Nix as a package source** | Installs packages from nixpkgs using `nix profile` | `nix_packages`, `nix_gui_packages`, `nix_wrapped_packages` |
+| **Nix as a package source** | Installs packages from nixpkgs or named flakes using `nix profile` | `nix_packages`, `nix_flakes`, `nix_gui_packages`, `nix_wrapped_packages` |
 | **Nix-based configuration** | Uses `.nix` files for hosts and modules | `dcli init --nix`, `config.nix`, `hosts/*.nix`, `modules/*.nix` |
 | **Home Manager** | Manages the user environment through Home Manager | `home_manager_enabled`, `dcli init --nix-init` |
 
@@ -657,8 +687,10 @@ nix profile add nixpkgs#<package>
 ```
 
 An entry may also be a full flake installable, which is passed through
-unchanged instead of being prefixed with `nixpkgs#` — see
-[Nix modules → Flake, path and store installables](docs/NIX-MODULES.md#flake-path-and-store-installables).
+unchanged instead of being prefixed with `nixpkgs#`, or a named flake input
+declared in `nix_flakes` — see
+[Nix modules → Flake inputs](docs/NIX-MODULES.md#flake-inputs) and
+[Flake, path and store installables](docs/NIX-MODULES.md#flake-path-and-store-installables).
 
 `dcli update` upgrades the profile with `nix profile upgrade --all`. `dcli sync --prune` compares the live profile against the declared lists and removes packages that are no longer declared.
 
@@ -800,6 +832,66 @@ Notes:
 - Pruning only applies to standalone profile mode. Home Manager owns its own package set.
 - `nix:` prefixes also work in a regular `packages` list, e.g. `"nix:helix"`.
 - YAML host wrapper lists are applied in standalone profile mode. In Home Manager mode, declare GUI apps with `nix:` in `packages` (or use a Nix host config) so they are included in `dcli-packages.nix`.
+
+### Flake inputs
+
+Nix host and module files can declare named flake inputs with `nix_flakes`,
+then install packages from them with `"<input>#<attr>"`:
+
+```nix
+{ system, pkgs }:
+
+{
+  nix_flakes = {
+    helium = {
+      url = "github:amaanq/helium-flake";
+
+      # Optional pin: use one of these, not both.
+      # ref = "main";
+      # rev = "0123456789abcdef0123456789abcdef01234567";
+
+      follows = {
+        nixpkgs = "nixpkgs";
+      };
+    };
+  };
+
+  nix_packages = [
+    "helium#default"
+    # "helium#packages.x86_64-linux.default"
+  ];
+
+  nix_gui_packages = [
+    {
+      name = "helium";        # binary/launcher name
+      flake = "helium";
+      package = "default";    # optional; defaults to "default"
+      wrapper = false;
+    }
+  ];
+}
+```
+
+- **Home Manager flake mode:** `dcli sync` writes the inputs into
+  `~/.config/dcli/home-manager/flake.nix` and generates
+  `inputs.helium.packages.${system}.default` in `dcli-packages.nix`. Enable
+  flakes with `nix.flake_enabled = true`.
+- **Standalone profile mode:** `helium#default` is installed as
+  `github:amaanq/helium-flake#default`. `follows` is passed to `nix profile add`
+  as `--override-input nixpkgs nixpkgs`.
+- Full flake installables such as `github:owner/repo#pkg` still work in
+  standalone mode. In Home Manager mode, declare a named `nix_flakes` input
+  instead.
+- `nix_flakes` can be declared in a `.nix` host or any enabled `.nix` module.
+  Inputs are merged; conflicting definitions for the same name are an error.
+
+`dcli sync` manages a marked block in the Home Manager `flake.nix`. Inputs are
+added/updated by name, but removing an input from `nix_flakes` does not delete
+it automatically, so other hosts sharing the flake keep working. Remove the
+generated line manually if you no longer need it.
+
+See [Nix modules → Flake inputs](docs/NIX-MODULES.md#flake-inputs) for the full
+reference.
 
 ### Nix modules
 

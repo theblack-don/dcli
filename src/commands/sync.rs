@@ -861,6 +861,7 @@ fn build_prune_plan(
     declared: &[Package],
     installed_native: &HashMap<String, String>,
     installed_flatpak: &HashSet<String>,
+    nix_specs: &[crate::nix::ResolvedNixPackage],
 ) -> PrunePlan {
     let declared_names: HashSet<&str> = declared.iter().map(|p| p.name.as_str()).collect();
     let excluded: HashSet<&str> = config.exclude.iter().map(|s| s.as_str()).collect();
@@ -868,11 +869,6 @@ fn build_prune_plan(
     // Nix names can be written as bare attrs, store paths, or flake refs.
     // Normalize them so a declared package is never mistaken for a stale
     // profile entry.
-    let declared_nix_names: HashSet<String> = declared
-        .iter()
-        .filter(|p| p.package_type == PackageType::Nix)
-        .map(|p| normalize_nix_package_name(&p.name))
-        .collect();
     let excluded_nix: HashSet<String> = config
         .exclude
         .iter()
@@ -908,10 +904,13 @@ fn build_prune_plan(
     }
 
     if config.nix.nix_profile_enabled && !config.nix.home_manager_enabled {
-        if let Ok(installed) = crate::nix::get_nix_profile_packages() {
-            for pkg in installed {
-                if !declared_nix_names.contains(&pkg) && !excluded_nix.contains(&pkg) {
-                    plan.nix.push(pkg);
+        if let Ok(elements) = crate::nix::list_nix_profile_elements() {
+            for element in elements {
+                let declared_here = nix_specs
+                    .iter()
+                    .any(|spec| crate::nix::profile_element_matches(&element, spec));
+                if !declared_here && !excluded_nix.contains(&element.name) {
+                    plan.nix.push(element.name);
                 }
             }
         }
@@ -946,12 +945,19 @@ fn compute_prune_plan(paths: &ConfigPaths, config: &Config) -> Result<PrunePlan>
         .into_iter()
         .collect();
 
+    let nix_specs = if config.nix.nix_profile_enabled && !config.nix.home_manager_enabled {
+        crate::nix::collect_nix_package_specs(config, paths)?
+    } else {
+        Vec::new()
+    };
+
     Ok(build_prune_plan(
         paths,
         config,
         &declared,
         &installed_native,
         &installed_flatpak,
+        &nix_specs,
     ))
 }
 
@@ -1355,6 +1361,15 @@ pub fn run(
 
     // Build the prune plan: tracked native/flatpak packages plus nix profile
     // packages that are no longer declared.
+    let nix_specs = if should_prune
+        && config.nix.nix_profile_enabled
+        && !config.nix.home_manager_enabled
+    {
+        crate::nix::collect_nix_package_specs(&config, paths)?
+    } else {
+        Vec::new()
+    };
+
     let prune_plan = if should_prune {
         build_prune_plan(
             paths,
@@ -1362,6 +1377,7 @@ pub fn run(
             &declared,
             &installed_pacman_map,
             &installed_flatpak_set,
+            &nix_specs,
         )
     } else {
         PrunePlan::default()
@@ -3001,8 +3017,37 @@ fn sync_home_manager(paths: &ConfigPaths, config: &Config, json: bool) -> Result
         return Ok(());
     }
 
-    // Collect nix packages from all modules
-    let nix_packages = crate::nix::collect_nix_packages(config, paths)?;
+    // Resolve nix packages and any declared flake inputs.
+    let specs = crate::nix::collect_nix_package_specs(config, paths)?;
+    let flakes = crate::nix::collect_nix_flakes(config, paths)?;
+
+    if config.nix.flake_enabled && !flakes.is_empty() {
+        let changed = crate::nix::update_home_manager_flake_inputs(paths, &flakes)?;
+        if changed {
+            crate::nix::generate_flake_lock(paths)?;
+        }
+    }
+
+    if specs.iter().any(|spec| spec.flake_input.is_some())
+        && !crate::nix::flake_passes_inputs(paths)
+    {
+        anyhow::bail!(
+            "Home Manager flake packages require its flake to pass inputs to modules.\n  Add `inputs = self.inputs;` to `extraSpecialArgs` in {}.",
+            paths.home_manager_dir().join("flake.nix").display()
+        );
+    }
+
+    let nix_packages: Vec<String> = specs
+        .iter()
+        .map(|spec| {
+            spec.home_manager_expression.clone().with_context(|| {
+                format!(
+                    "nix package '{}' cannot be installed through Home Manager",
+                    spec.declared
+                )
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
 
     if !json {
         println!();
@@ -3053,10 +3098,10 @@ fn sync_nix_profile(paths: &ConfigPaths, config: &Config, dry_run: bool, json: b
         return Ok(());
     }
 
-    // Collect nix packages from all modules
-    let nix_packages = crate::nix::collect_nix_packages(config, paths)?;
+    // Resolve nix packages and any declared flake inputs.
+    let specs = crate::nix::collect_nix_package_specs(config, paths)?;
 
-    if nix_packages.is_empty() {
+    if specs.is_empty() {
         if !json {
             println!();
             println!("{}", "=== Nix Profile (no nix packages) ===".blue().bold());
@@ -3067,37 +3112,68 @@ fn sync_nix_profile(paths: &ConfigPaths, config: &Config, dry_run: bool, json: b
     if !json {
         println!();
         println!("{}", "=== Nix Profile Sync ===".blue().bold());
-        println!("  {} {} nix package(s) to manage:", "→".blue(), nix_packages.len());
-        for pkg in &nix_packages {
-            println!("    {}", pkg);
+        println!("  {} {} nix package(s) to manage:", "→".blue(), specs.len());
+        for pkg in &specs {
+            println!("    {}", pkg.declared);
         }
     }
 
-    // Get currently installed nix profile packages. Compare element names
-    // rather than raw declarations so a flake reference such as
-    // `git+file:///repo#kinetic-we` is recognized as the installed
-    // `kinetic-we` element instead of being re-added on every sync.
-    let installed = crate::nix::get_nix_profile_packages().unwrap_or_default();
-    let installed_set: std::collections::HashSet<String> = installed
+    // Compare against the live profile entries, including their flake URL and
+    // attribute path, so flake inputs such as `helium#default` are recognized
+    // as installed instead of being re-added on every sync.
+    let installed = crate::nix::list_nix_profile_elements().unwrap_or_default();
+
+    let to_install: Vec<crate::nix::ResolvedNixPackage> = specs
         .iter()
-        .map(|name| normalize_nix_package_name(name))
+        .filter(|spec| {
+            !installed
+                .iter()
+                .any(|element| crate::nix::profile_element_matches(element, spec))
+        })
+        .cloned()
         .collect();
 
-    // Determine which to install
-    let to_install: Vec<&str> = nix_packages
+    // A changed flake URL/rev or attr path produces a new installable with the
+    // same profile element name. Remove the stale element first so
+    // `nix profile add` does not fail with a duplicate-name error.
+    let mut stale_flake_elements: Vec<String> = to_install
         .iter()
-        .filter(|pkg| !installed_set.contains(&normalize_nix_package_name(pkg.as_str())))
-        .map(|s| s.as_str())
+        .filter(|spec| spec.flake_input.is_some())
+        .filter_map(|spec| {
+            installed
+                .iter()
+                .find(|element| {
+                    let element = *element;
+                    (element.name == spec.element_name
+                        || crate::nix::profile_element_is_same_source(element, spec))
+                        && !crate::nix::profile_element_matches(element, spec)
+                })
+                .map(|element| element.name.clone())
+        })
         .collect();
+    stale_flake_elements.sort();
+    stale_flake_elements.dedup();
+
+    if !dry_run && !stale_flake_elements.is_empty() {
+        let stale_refs: Vec<&str> = stale_flake_elements.iter().map(String::as_str).collect();
+        crate::nix::nix_profile_remove_packages(&stale_refs, json)?;
+    }
 
     if dry_run {
         if !to_install.is_empty() && !json {
-            println!("  {} Would install {} nix package(s): {}", "→".blue(), to_install.len(), to_install.join(", "));
+            println!(
+                "  {} Would install {} nix package(s): {}",
+                "→".blue(),
+                to_install.len(),
+                to_install
+                    .iter()
+                    .map(|pkg| pkg.profile_installable.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
-    } else {
-        if !to_install.is_empty() {
-            crate::nix::nix_profile_install_packages(&to_install, json)?;
-        }
+    } else if !to_install.is_empty() {
+        crate::nix::nix_profile_install_packages(&to_install, json)?;
     }
 
     if to_install.is_empty() && !json {

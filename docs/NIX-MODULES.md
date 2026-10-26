@@ -117,6 +117,14 @@ The full host file contains the package lists and the `nix` integration block:
     "ghostty"
   ];
 
+  # Named flake inputs referenced as "<input>#<attr>" in nix_packages.
+  nix_flakes = {
+    helium = {
+      url = "github:amaanq/helium-flake";
+      follows = { nixpkgs = "nixpkgs"; };
+    };
+  };
+
   nix = {
     enabled = true;
     home_manager_enabled = false;
@@ -275,6 +283,14 @@ attribute set. The available fields are:
     # { name = "some-app"; wrapper = true; }
   ];
 
+  # Named flake inputs (see "Flake inputs" below)
+  nix_flakes = {
+    helium = {
+      url = "github:amaanq/helium-flake";
+      follows = { nixpkgs = "nixpkgs"; };
+    };
+  };
+
   deb_packages = [
     "package.deb"                    # Local .deb packages
   ];
@@ -365,6 +381,92 @@ to all of nixpkgs for package filtering, version checks, and more.
   ];
 }
 ```
+
+### Flake inputs
+
+Declare named flake inputs with `nix_flakes`, then reference packages from them
+as `"<input>#<attr>"`:
+
+```nix
+{ system, pkgs }:
+
+{
+  nix_flakes = {
+    helium = {
+      url = "github:amaanq/helium-flake";
+
+      # Optional: pin a branch or commit. Do not set both.
+      # ref = "main";
+      # rev = "0123456789abcdef0123456789abcdef01234567";
+
+      follows = {
+        nixpkgs = "nixpkgs";
+      };
+    };
+  };
+
+  nix_packages = [
+    "helium#default"
+    # Explicit output paths are also accepted:
+    # "helium#packages.x86_64-linux.default"
+  ];
+}
+```
+
+`nix_flakes` can be declared in a `.nix` host or module. Inputs declared in
+enabled modules are merged with the host's inputs; conflicting definitions for
+the same input name are an error.
+
+Package reference forms:
+
+| Reference | Meaning |
+|---|---|
+| `"helium#default"` | `packages.<system>.default` from the `helium` input |
+| `"helium#helium"` | `packages.<system>.helium` |
+| `"helium#packages.x86_64-linux.helium"` | explicit flake output path |
+| `"helium"` | `packages.<system>.default`, when `helium` is a declared input |
+
+How the declarations are applied depends on the install mode:
+
+- **Home Manager flake mode** (`nix.home_manager_enabled = true` and
+  `nix.flake_enabled = true`): dcli writes the inputs into
+  `~/.config/dcli/home-manager/flake.nix`, renders `follows` as
+  `inputs.helium.inputs.nixpkgs.follows = "nixpkgs";`, and generates
+  `inputs.helium.packages.${system}.default` entries in `dcli-packages.nix`.
+- **Standalone profile mode** (`nix.nix_profile_enabled = true`): `helium#default`
+  becomes `github:amaanq/helium-flake#default`. Each `follows` entry becomes
+  `--override-input <input> <target>`. If the target is another declared input,
+  dcli uses that input's URL; otherwise the target is passed through as a flake
+  reference.
+
+Specific-commit pinning can also be written directly in the URL, for example
+`url = "github:amaanq/helium-flake/0123456789abcdef0123456789abcdef01234567";`.
+Using `rev` is preferred because dcli can keep it separate from the repository
+URL.
+
+GUI packages can come from a flake input too. Use the object form so `name`
+remains the binary/launcher name:
+
+```nix
+nix_gui_packages = [
+  {
+    name = "helium";
+    flake = "helium";
+    package = "default";   # optional; defaults to "default"
+    wrapper = false;
+  }
+];
+```
+
+Flake inputs require flakes to be enabled for Home Manager. If flakes are
+disabled, declaring a flake-backed package is an error with instructions to
+either enable `nix.flake_enabled` or use standalone profile mode.
+
+> `dcli sync` manages a `# BEGIN dcli-flake-inputs` block in the Home Manager
+> `flake.nix`. Entries are added or updated by name, but removing an input from
+> `nix_flakes` does not delete it automatically. This avoids breaking other
+> hosts that share the same Home Manager flake; remove the line manually (or use
+> a shared imported config) if you no longer need it.
 
 ### Flake, path and store installables
 

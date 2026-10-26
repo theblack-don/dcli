@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Main configuration structure for dcli
@@ -140,6 +141,12 @@ pub struct Config {
     #[serde(default)]
     pub nix_wrapped_packages: Vec<NixGuiPackage>,
 
+    /// Named flake inputs referenced by `nix_packages` entries such as
+    /// `"helium#default"`. Home Manager flake mode writes these into
+    /// `flake.nix`; standalone profile mode resolves them to flake installables.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub nix_flakes: BTreeMap<String, NixFlakeInput>,
+
     /// Nix package manager and home-manager integration
     #[serde(default)]
     pub nix: NixConfig,
@@ -149,10 +156,67 @@ pub struct Config {
     pub nvidia: NvidiaConfig,
 }
 
+/// A named flake input declared in dcli's Nix config.
+///
+/// This mirrors the useful parts of a flake input declaration:
+///
+/// ```nix
+/// nix_flakes = {
+///   helium = {
+///     url = "github:amaanq/helium-flake";
+///     rev = "0123456789abcdef0123456789abcdef01234567";
+///     follows = { nixpkgs = "nixpkgs"; };
+///   };
+/// };
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NixFlakeInput {
+    /// Flake URL without a `#` package fragment, e.g.
+    /// `github:amaanq/helium-flake` or `git+https://example.com/flake`.
+    pub url: String,
+
+    /// Optional branch or tag. Mutually exclusive with `rev`.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub r#ref: Option<String>,
+
+    /// Optional commit revision. Takes precedence over `ref` when both are set;
+    /// validation rejects declaring both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<String>,
+
+    /// Inputs that should follow another input. In Home Manager flake mode this
+    /// is written as `inputs.<name>.inputs.<key>.follows = "<value>";`. In
+    /// standalone profile mode it becomes `--override-input <key> <value>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub follows: BTreeMap<String, String>,
+}
+
+impl NixFlakeInput {
+    /// URL with `ref`/`rev` applied as flake query parameters.
+    pub fn resolved_url(&self) -> String {
+        let url = self.url.trim();
+        let (key, value) = if let Some(rev) = self.rev.as_deref() {
+            ("rev", rev)
+        } else if let Some(reference) = self.r#ref.as_deref() {
+            ("ref", reference)
+        } else {
+            return url.to_string();
+        };
+
+        if value.is_empty() {
+            return url.to_string();
+        }
+
+        let separator = if url.contains('?') { '&' } else { '?' };
+        format!("{}{}{}={}", url, separator, key, value)
+    }
+}
+
 /// A GUI nix package, optionally opting out of the host-library wrapper.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NixGuiPackage {
-    /// Package attribute name (e.g. "ghostty")
+    /// Binary/launcher name used for the wrapper and desktop-entry lookup.
+    /// For plain nixpkgs packages this is also the package attribute name.
     pub name: String,
 
     /// Wrap the app so it uses the host GPU libraries (default: true).
@@ -160,6 +224,31 @@ pub struct NixGuiPackage {
     /// some older toolkits (e.g. GTK2) abort when host libraries are mixed in.
     #[serde(default = "default_gui_wrapper")]
     pub wrapper: bool,
+
+    /// Optional declared flake input to install this package from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flake: Option<String>,
+
+    /// Flake output attribute path when `flake` is set. Defaults to `default`.
+    /// A full path such as `packages.x86_64-linux.default` is also accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+}
+
+impl NixGuiPackage {
+    /// Package reference used by the install path. Flake-backed GUI entries
+    /// become `"<input>#<attr>"` so the normal Nix package resolver can handle
+    /// them while `name` remains the wrapper/launcher name.
+    pub fn install_reference(&self) -> String {
+        match &self.flake {
+            Some(flake) => format!(
+                "{}#{}",
+                flake,
+                self.package.as_deref().unwrap_or("default")
+            ),
+            None => self.name.clone(),
+        }
+    }
 }
 
 fn default_gui_wrapper() -> bool {
@@ -334,6 +423,12 @@ impl Config {
             if !self.nix_wrapped_packages.contains(&pkg) {
                 self.nix_wrapped_packages.push(pkg);
             }
+        }
+
+        // Merge flake inputs. Values from the main config take precedence over
+        // imported configs for the same input name.
+        for (name, input) in other.nix_flakes {
+            self.nix_flakes.entry(name).or_insert(input);
         }
 
         // Merge COPR repositories (deduplicate)
@@ -1183,6 +1278,8 @@ pub struct DynamicModule {
     pub nix_gui_packages: Vec<NixGuiPackage>,
     /// Nix GUI packages wrapped for host GPU libraries
     pub nix_wrapped_packages: Vec<NixGuiPackage>,
+    /// Named flake inputs referenced by nix package entries
+    pub nix_flakes: BTreeMap<String, NixFlakeInput>,
     pub deb_packages: Vec<String>,
     /// COPR repositories to enable before installing native packages
     pub copr_repos: Vec<String>,
@@ -1366,6 +1463,15 @@ impl ModuleStructure {
         match self {
             ModuleStructure::Nix(dyn_mod) => &dyn_mod.nix_wrapped_packages,
             _ => &[],
+        }
+    }
+
+    /// Get flake inputs declared by this module, when it supports them.
+    pub fn nix_flakes(&self) -> Option<&BTreeMap<String, NixFlakeInput>> {
+        match self {
+            ModuleStructure::Nix(dyn_mod) => Some(&dyn_mod.nix_flakes),
+            ModuleStructure::Directory(dir) => Some(&dir.manifest.nix_flakes),
+            _ => None,
         }
     }
 
@@ -1557,6 +1663,10 @@ pub struct ModuleManifest {
     /// Only used on Fedora/RHEL systems with dnf.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copr_repos: Vec<String>,
+
+    /// Named flake inputs referenced by nix package entries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub nix_flakes: BTreeMap<String, NixFlakeInput>,
 
     /// Pre-install hook script path (relative to module directory)
     #[serde(default)]
@@ -2524,6 +2634,7 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
                 dotfiles_sync: None,
                 conflicts: Vec::new(),
                 copr_repos: Vec::new(),
+                nix_flakes: BTreeMap::new(),
                 pre_install_hook: None,
                 post_install_hook: None,
                 hook_behavior: "ask".to_string(),

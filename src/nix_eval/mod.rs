@@ -43,6 +43,7 @@ pub fn load_nix_module_as_module_structure(path: &Path) -> Result<ModuleStructur
         packages: nix_module.packages,
         nix_gui_packages: nix_module.nix_gui_packages,
         nix_wrapped_packages: nix_module.nix_wrapped_packages,
+        nix_flakes: nix_module.nix_flakes,
         deb_packages: nix_module.deb_packages,
         copr_repos: nix_module.copr_repos,
         services: nix_module.services,
@@ -87,13 +88,11 @@ pub fn load_nix_directory_module(
     }
     for gp in &raw.nix_gui_packages {
         // GUI packages install like other nix packages
-        let name = crate::nix_eval::types::extract_name_from_store_path(gp.name());
-        packages.push(PackageEntry::with_type(name, PackageType::Nix));
+        packages.push(PackageEntry::with_type(gp.install_reference(), PackageType::Nix));
     }
     for gp in &raw.nix_wrapped_packages {
         // Wrapped GUI packages install the same way
-        let name = crate::nix_eval::types::extract_name_from_store_path(gp.name());
-        packages.push(PackageEntry::with_type(name, PackageType::Nix));
+        packages.push(PackageEntry::with_type(gp.install_reference(), PackageType::Nix));
     }
 
     Ok((manifest, packages, raw.deb_packages))
@@ -149,7 +148,17 @@ pub fn generate_config_nix(hostname: &str, package_manager: &str) -> String {
     # "ripgrep"
     # "fd"
     # "bat"
+    # "helium#default"   # package from a named flake input
   ];
+
+  # Named flake inputs referenced by nix_packages as "<input>#<attr>".
+  # nix_flakes = {{
+  #   helium = {{
+  #     url = "github:amaanq/helium-flake";
+  #     # rev = "0123456789abcdef0123456789abcdef01234567";
+  #     follows = {{ nixpkgs = "nixpkgs"; }};
+  #   }};
+  # }};
 
   # GUI nix packages (installed via nix profile; nix graphics stack)
   nix_gui_packages = [
@@ -228,7 +237,17 @@ pub fn generate_module_nix(name: &str) -> String {
     # "ripgrep"
     # "fd"
     # "bat"
+    # "helium#default"   # package from a named flake input
   ];
+
+  # Named flake inputs referenced by nix_packages as "<input>#<attr>".
+  # nix_flakes = {{
+  #   helium = {{
+  #     url = "github:amaanq/helium-flake";
+  #     # rev = "0123456789abcdef0123456789abcdef01234567";
+  #     follows = {{ nixpkgs = "nixpkgs"; }};
+  #   }};
+  # }};
 
   # GUI nix packages (installed via nix profile; nix graphics stack)
   nix_gui_packages = [

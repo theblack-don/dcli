@@ -1,11 +1,13 @@
 use anyhow::{Context, Result};
 use colored::*;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
 
-use crate::config::{Config, ConfigPaths, NixGuiPackage, PackageManagerType, PackageType};
+use crate::config::{
+    Config, ConfigPaths, NixFlakeInput, NixGuiPackage, PackageManagerType, PackageType,
+};
 
 /// Check if nix is installed
 pub fn is_nix_installed() -> bool {
@@ -356,6 +358,398 @@ pub fn collect_nix_packages(config: &Config, paths: &ConfigPaths) -> Result<Vec<
     }
 
     Ok(packages)
+}
+
+/// A nix package declaration resolved into the forms needed by both install
+/// modes. `home_manager_expression` is `None` for installables that cannot be
+/// represented in `home.packages` (full flake URLs, store paths, etc.).
+#[derive(Debug, Clone)]
+pub struct ResolvedNixPackage {
+    /// Original config entry.
+    pub declared: String,
+    /// Expression for `home.packages` in `dcli-packages.nix`.
+    pub home_manager_expression: Option<String>,
+    /// Installable passed to `nix profile add`.
+    pub profile_installable: String,
+    /// Extra arguments passed to `nix profile add` (for `--override-input`).
+    pub profile_extra_args: Vec<String>,
+    /// Profile element name fallback used when matching installed packages.
+    pub element_name: String,
+    /// Flake URL/base without the `#` fragment, when known.
+    pub profile_url: Option<String>,
+    /// Flake attribute path after `#`, when known.
+    pub profile_attr: Option<String>,
+    /// Declared `nix_flakes` input name, when this entry references one.
+    pub flake_input: Option<String>,
+}
+
+/// Collect named flake inputs declared by the host and enabled modules.
+pub fn collect_nix_flakes(
+    config: &Config,
+    paths: &ConfigPaths,
+) -> Result<BTreeMap<String, NixFlakeInput>> {
+    let mut flakes = config.nix_flakes.clone();
+
+    for module_name in &config.enabled_modules {
+        let Some(module_path) = crate::package::find_module_path(&paths.modules_dir(), module_name)
+        else {
+            continue;
+        };
+
+        match crate::config::load_module(&module_path) {
+            Ok(module) => {
+                let Some(module_flakes) = module.nix_flakes() else {
+                    continue;
+                };
+                for (name, input) in module_flakes {
+                    if let Some(existing) = flakes.get(name) {
+                        if existing != input {
+                            anyhow::bail!(
+                                "Conflicting nix_flakes input '{}' declared by the host config and module '{}'",
+                                name,
+                                module_name
+                            );
+                        }
+                    } else {
+                        flakes.insert(name.clone(), input.clone());
+                    }
+                }
+            }
+            Err(e) => log::warn!(
+                "Failed to load module '{}' while collecting nix_flakes: {}",
+                module_name,
+                e
+            ),
+        }
+    }
+
+    validate_nix_flakes(&flakes)?;
+    Ok(flakes)
+}
+
+/// Validate flake input declarations independently of package resolution.
+pub fn validate_nix_flakes(flakes: &BTreeMap<String, NixFlakeInput>) -> Result<()> {
+    for (name, input) in flakes {
+        if name.trim().is_empty() {
+            anyhow::bail!("nix_flakes contains an empty input name");
+        }
+        if matches!(name.as_str(), "nixpkgs" | "home-manager" | "self") {
+            anyhow::bail!(
+                "nix_flakes.{} uses a reserved input name; choose another name",
+                name
+            );
+        }
+        if input.url.trim().is_empty() {
+            anyhow::bail!("nix_flakes.{} has an empty url", name);
+        }
+        if input.url.contains('#') {
+            anyhow::bail!(
+                "nix_flakes.{} url must not contain a '#' package fragment; reference packages as \"{}#<attr>\" in nix_packages",
+                name,
+                name
+            );
+        }
+        if input.r#ref.is_some() && input.rev.is_some() {
+            anyhow::bail!("nix_flakes.{} sets both ref and rev; choose one", name);
+        }
+        if input
+            .follows
+            .iter()
+            .any(|(key, value)| key.trim().is_empty() || value.trim().is_empty())
+        {
+            anyhow::bail!(
+                "nix_flakes.{} contains an empty follows key or value",
+                name
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Collect and resolve all declared nix packages for the current config.
+pub fn collect_nix_package_specs(
+    config: &Config,
+    paths: &ConfigPaths,
+) -> Result<Vec<ResolvedNixPackage>> {
+    let flakes = collect_nix_flakes(config, paths)?;
+    let packages = collect_nix_packages(config, paths)?;
+
+    let specs = packages
+        .iter()
+        .map(|package| resolve_nix_package(&flakes, package))
+        .collect::<Result<Vec<_>>>()?;
+
+    validate_nix_package_specs(config, &specs)?;
+    Ok(specs)
+}
+
+/// Check that resolved package entries are valid for the selected install mode.
+pub fn validate_nix_package_specs(config: &Config, specs: &[ResolvedNixPackage]) -> Result<()> {
+    if config.nix.home_manager_enabled && !config.nix.flake_enabled {
+        for spec in specs {
+            if spec.flake_input.is_some() {
+                anyhow::bail!(
+                    "nix package '{}' uses flake input '{}' but Home Manager flake mode is disabled.\n  Set nix.flake_enabled = true or use standalone nix_profile_enabled instead.",
+                    spec.declared,
+                    spec.flake_input.as_deref().unwrap_or("unknown")
+                );
+            }
+        }
+    }
+
+    if config.nix.home_manager_enabled {
+        for spec in specs {
+            if spec.home_manager_expression.is_none() {
+                anyhow::bail!(
+                    "nix package '{}' is a full flake installable, which cannot be used in Home Manager mode.\n  Declare a named input in nix_flakes and reference it as \"<input>#<attr>\" instead.",
+                    spec.declared
+                );
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Resolve a declared nix package entry for Home Manager and nix profile.
+pub fn resolve_nix_package(
+    flakes: &BTreeMap<String, NixFlakeInput>,
+    package: &str,
+) -> Result<ResolvedNixPackage> {
+    let declared = package.trim().to_string();
+
+    if let Some((input_name, attr)) = parse_flake_input_reference(flakes, &declared) {
+        let input = flakes
+            .get(&input_name)
+            .context("flake input disappeared during package resolution")?;
+        let url = input.resolved_url();
+        let attr = if attr.trim().is_empty() {
+            "default".to_string()
+        } else {
+            attr.trim().to_string()
+        };
+        let home_manager_expression = Some(format!(
+            "inputs.{}.{}",
+            nix_attr_name(&input_name),
+            flake_home_manager_attr(&attr)
+        ));
+
+        let mut profile_extra_args = Vec::new();
+        for (follow_input, target) in &input.follows {
+            let target_url = flakes
+                .get(target)
+                .map(|target_input| target_input.resolved_url())
+                .unwrap_or_else(|| target.clone());
+            profile_extra_args.push("--override-input".to_string());
+            profile_extra_args.push(follow_input.clone());
+            profile_extra_args.push(target_url);
+        }
+
+        return Ok(ResolvedNixPackage {
+            declared,
+            home_manager_expression,
+            profile_installable: format!("{}#{}", url, attr),
+            profile_extra_args,
+            element_name: attr.rsplit('.').next().unwrap_or(&attr).to_string(),
+            profile_url: Some(url),
+            profile_attr: Some(attr),
+            flake_input: Some(input_name),
+        });
+    }
+
+    let profile_installable = nix_profile_installable(&declared);
+    let (profile_url, profile_attr) = split_profile_installable(&profile_installable);
+    let home_manager_expression = if is_nix_installable(&declared) {
+        None
+    } else {
+        Some(declared.clone())
+    };
+
+    Ok(ResolvedNixPackage {
+        declared,
+        home_manager_expression,
+        profile_installable,
+        profile_extra_args: Vec::new(),
+        element_name: nix_profile_element_name(package),
+        profile_url,
+        profile_attr,
+        flake_input: None,
+    })
+}
+
+fn parse_flake_input_reference(
+    flakes: &BTreeMap<String, NixFlakeInput>,
+    package: &str,
+) -> Option<(String, String)> {
+    if let Some((prefix, attr)) = package.split_once('#') {
+        if flakes.contains_key(prefix) {
+            return Some((prefix.to_string(), attr.to_string()));
+        }
+    }
+    if flakes.contains_key(package) {
+        return Some((package.to_string(), "default".to_string()));
+    }
+    None
+}
+
+/// Attribute path used inside a Home Manager module. Bare package names are
+/// expanded to `packages.<system>.<name>`; explicit output paths pass through.
+fn flake_home_manager_attr(attr: &str) -> String {
+    if attr.starts_with("packages.")
+        || attr.starts_with("legacyPackages.")
+        || attr.starts_with("defaultPackage.")
+    {
+        attr.to_string()
+    } else {
+        format!("packages.${{pkgs.stdenv.hostPlatform.system}}.{}", attr)
+    }
+}
+
+/// Render a Nix attribute name, quoting names that are not simple identifiers.
+fn nix_attr_name(name: &str) -> String {
+    let mut chars = name.chars();
+    let valid_start = matches!(
+        chars.next(),
+        Some(c) if c.is_ascii_alphabetic() || c == '_'
+    );
+    let valid_rest = chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '\'');
+    if valid_start && valid_rest {
+        name.to_string()
+    } else {
+        format!("\"{}\"", escape_nix_string(name))
+    }
+}
+
+fn escape_nix_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '$' if chars.peek() == Some(&'{') => out.push_str("\\$"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn split_profile_installable(installable: &str) -> (Option<String>, Option<String>) {
+    if let Some((url, attr)) = installable.split_once('#') {
+        if !url.is_empty() && !attr.is_empty() {
+            return (Some(url.to_string()), Some(attr.to_string()));
+        }
+    }
+    (None, None)
+}
+
+fn normalize_flake_url(url: &str) -> String {
+    let url = url.trim();
+    let url = url.strip_prefix("flake:").unwrap_or(url);
+    let url = url
+        .split(|c| c == '?' || c == '#')
+        .next()
+        .unwrap_or(url);
+    url.trim_end_matches('/').to_string()
+}
+
+fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        if key == name {
+            Some(value)
+        } else {
+            None
+        }
+    })
+}
+
+/// Compare two flake URLs, taking `ref`/`rev` query parameters into account
+/// when both sides expose them. Nix may omit the query from `originalUrl` for
+/// older profile entries, so the base URL is still accepted.
+fn flake_urls_match(declared: &str, actual: &str) -> bool {
+    if normalize_flake_url(actual) != normalize_flake_url(declared) {
+        return false;
+    }
+
+    let declared_query = declared.split_once('?').map(|(_, query)| query).unwrap_or("");
+    let actual_query = actual.split_once('?').map(|(_, query)| query).unwrap_or("");
+    if declared_query.is_empty() || actual_query.is_empty() {
+        return true;
+    }
+
+    for key in ["rev", "ref"] {
+        if let (Some(declared_value), Some(actual_value)) = (
+            query_param(declared_query, key),
+            query_param(actual_query, key),
+        ) {
+            if declared_value != actual_value {
+                return false;
+            }
+        }
+    }
+
+    true
+}
+
+fn flake_attr_matches(declared: &str, actual: &str) -> bool {
+    declared == actual
+        || actual.ends_with(&format!(".{}", declared))
+        || declared.ends_with(&format!(".{}", actual))
+}
+
+/// Whether a live profile element refers to the same flake source/attribute,
+/// even if its locked revision differs.
+pub fn profile_element_is_same_source(
+    element: &NixProfileElement,
+    spec: &ResolvedNixPackage,
+) -> bool {
+    let (Some(declared_url), Some(declared_attr)) = (&spec.profile_url, &spec.profile_attr)
+    else {
+        return false;
+    };
+    let (Some(actual_url), Some(actual_attr)) = (
+        element.original_url.as_deref(),
+        element.attr_path.as_deref(),
+    ) else {
+        return false;
+    };
+
+    normalize_flake_url(actual_url) == normalize_flake_url(declared_url)
+        && flake_attr_matches(declared_attr, actual_attr)
+}
+
+/// Whether a live `nix profile` element satisfies a resolved declaration.
+pub fn profile_element_matches(
+    element: &NixProfileElement,
+    spec: &ResolvedNixPackage,
+) -> bool {
+    if let (Some(declared_url), Some(declared_attr)) = (&spec.profile_url, &spec.profile_attr) {
+        if let Some(actual_url) = element.original_url.as_deref() {
+            if flake_urls_match(declared_url, actual_url) {
+                if let Some(actual_attr) = element.attr_path.as_deref() {
+                    if flake_attr_matches(declared_attr, actual_attr) {
+                        return true;
+                    }
+                }
+                if element.name == spec.element_name {
+                    return true;
+                }
+            }
+        }
+
+        // A non-nixpkgs URL that did not match must not fall back to a bare
+        // name comparison; that could match an unrelated package.
+        if normalize_flake_url(declared_url) != "nixpkgs" {
+            return false;
+        }
+    }
+
+    element.name == spec.element_name
+        || nix_profile_element_name(&element.name) == nix_profile_element_name(&spec.declared)
 }
 
 /// Collect GUI nix packages from the host config and enabled modules
@@ -719,7 +1113,8 @@ pub fn sync_nix_gui_integration(
 
 /// Generate dcli-packages.nix file
 pub fn generate_dcli_packages_nix(packages: &[String], output_path: &Path) -> Result<()> {
-    let mut content = String::from("{ pkgs, ... }:\n{\n  home.packages = with pkgs; [\n");
+    let mut content =
+        String::from("{ pkgs, inputs ? {}, ... }:\n{\n  home.packages = with pkgs; [\n");
 
     for pkg in packages {
         content.push_str(&format!("    {}\n", pkg));
@@ -816,6 +1211,8 @@ pub fn generate_per_host_flake_nix(system_arch: &str, output_path: &Path) -> Res
   nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
   home-manager.url = "github:nix-community/home-manager";
   home-manager.inputs.nixpkgs.follows = "nixpkgs";
+  # BEGIN dcli-flake-inputs
+  # END dcli-flake-inputs
 }}; outputs = {{ self, nixpkgs, home-manager, ... }}:
   let
     system = "{system_arch}";
@@ -826,7 +1223,7 @@ pub fn generate_per_host_flake_nix(system_arch: &str, output_path: &Path) -> Res
     hosts = builtins.readDir ./hosts;
     mkHost = hostname: home-manager.lib.homeManagerConfiguration {{
       inherit pkgs;
-      extraSpecialArgs = {{ inherit hostname; }};
+      extraSpecialArgs = {{ inherit hostname; inputs = self.inputs; }};
       modules = [ ./home.nix ];
     }};
   in {{
@@ -850,6 +1247,8 @@ pub fn generate_flake_nix(username: &str, system_arch: &str, output_path: &Path)
   nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
   home-manager.url = "github:nix-community/home-manager";
   home-manager.inputs.nixpkgs.follows = "nixpkgs";
+  # BEGIN dcli-flake-inputs
+  # END dcli-flake-inputs
 }}; outputs = {{ self, nixpkgs, home-manager, ... }}:
   let
     system = "{system_arch}";
@@ -860,6 +1259,7 @@ pub fn generate_flake_nix(username: &str, system_arch: &str, output_path: &Path)
   in {{
     homeConfigurations."{username}" = home-manager.lib.homeManagerConfiguration {{
       inherit pkgs;
+      extraSpecialArgs = {{ inputs = self.inputs; }};
       modules = [ ./home.nix ];
     }};
   }}; }}
@@ -901,6 +1301,171 @@ pub fn generate_flake_lock(paths: &ConfigPaths) -> Result<()> {
     println!("  {} Generated flake.lock", "✓".green());
 
     Ok(())
+}
+
+const FLAKE_INPUTS_BEGIN: &str = "# BEGIN dcli-flake-inputs";
+const FLAKE_INPUTS_END: &str = "# END dcli-flake-inputs";
+
+/// Update the dcli-managed input block inside the Home Manager `flake.nix`.
+///
+/// Entries are upserted rather than replaced wholesale, so syncing a host that
+/// declares no inputs does not remove inputs used by another host sharing the
+/// same Home Manager flake.
+pub fn update_home_manager_flake_inputs(
+    paths: &ConfigPaths,
+    flakes: &BTreeMap<String, NixFlakeInput>,
+) -> Result<bool> {
+    if flakes.is_empty() {
+        return Ok(false);
+    }
+
+    let flake_path = paths.home_manager_dir().join("flake.nix");
+    let mut content = std::fs::read_to_string(&flake_path)
+        .with_context(|| format!("Failed to read {}", flake_path.display()))?;
+    let original = content.clone();
+
+    let mut managed_lines: Vec<String> = Vec::new();
+    let block_start = content.find(FLAKE_INPUTS_BEGIN);
+    let block_end_marker = content.find(FLAKE_INPUTS_END);
+    if block_start.is_some() != block_end_marker.is_some() {
+        anyhow::bail!(
+            "Malformed dcli flake input block in {}: expected both begin and end markers",
+            flake_path.display()
+        );
+    }
+
+    if let (Some(start), Some(end)) = (block_start, block_end_marker) {
+        if end < start {
+            anyhow::bail!(
+                "Malformed dcli flake input block in {}",
+                flake_path.display()
+            );
+        }
+
+        let block_end = content[end..]
+            .find('\n')
+            .map(|offset| end + offset + 1)
+            .unwrap_or(content.len());
+        let existing = content[start..block_end].to_string();
+        let new_names: HashSet<&str> = flakes.keys().map(String::as_str).collect();
+
+        for line in existing.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some(name) = flake_input_name_from_line(trimmed) else {
+                continue;
+            };
+            if !new_names.contains(name) {
+                managed_lines.push(format!("  {}", trimmed));
+            }
+        }
+
+        let start_line = content[..start].rfind('\n').map(|i| i + 1).unwrap_or(start);
+        content.replace_range(start_line..block_end, "");
+    }
+
+    for name in flakes.keys() {
+        if content
+            .lines()
+            .any(|line| flake_input_name_from_line(line.trim()) == Some(name.as_str()))
+        {
+            anyhow::bail!(
+                "{} already declares flake input '{}' outside the dcli-managed block; remove it or rename the nix_flakes input",
+                flake_path.display(),
+                name
+            );
+        }
+    }
+
+    for (name, input) in flakes {
+        managed_lines.extend(flake_input_lines(name, input));
+    }
+
+    let mut block = String::new();
+    block.push_str(FLAKE_INPUTS_BEGIN);
+    block.push('\n');
+    for line in &managed_lines {
+        block.push_str(line);
+        block.push('\n');
+    }
+    block.push_str(FLAKE_INPUTS_END);
+    block.push('\n');
+
+    if let Some(inputs_pos) = content.find("inputs = {") {
+        let insert_at = inputs_pos + "inputs = {".len();
+        content.insert_str(insert_at, &format!("\n{}", block));
+    } else {
+        anyhow::bail!(
+            "Could not find an `inputs = {{ ... }}` block in {}.\n  Add the dcli flake input block manually or recreate the flake with `dcli init --nix-init`.",
+            flake_path.display()
+        );
+    }
+
+    // Make flake inputs available to Home Manager modules.
+    if content.contains("extraSpecialArgs = { inherit hostname; };") {
+        content = content.replace(
+            "extraSpecialArgs = { inherit hostname; };",
+            "extraSpecialArgs = { inherit hostname; inputs = self.inputs; };",
+        );
+    } else if !content.contains("inputs = self.inputs")
+        && !content.contains("inherit (self) inputs")
+    {
+        log::warn!(
+            "Could not wire flake inputs into {}. Add `inputs = self.inputs;` to extraSpecialArgs in the Home Manager configuration.",
+            flake_path.display()
+        );
+    }
+
+    if content != original {
+        std::fs::write(&flake_path, &content)
+            .with_context(|| format!("Failed to write {}", flake_path.display()))?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+/// Whether `flake.nix` passes its inputs to Home Manager modules.
+pub fn flake_passes_inputs(paths: &ConfigPaths) -> bool {
+    std::fs::read_to_string(paths.home_manager_dir().join("flake.nix"))
+        .map(|content| {
+            content.contains("inputs = self.inputs")
+                || content.contains("inherit (self) inputs")
+                || content.contains("inherit inputs")
+        })
+        .unwrap_or(false)
+}
+
+fn flake_input_name_from_line(line: &str) -> Option<&str> {
+    let (lhs, _) = line.split_once('=')?;
+    let lhs = lhs.trim();
+    if let Some(rest) = lhs.strip_prefix('"') {
+        let end = rest.find('"')?;
+        return Some(&rest[..end]);
+    }
+    let (name, _) = lhs.split_once('.')?;
+    Some(name)
+}
+
+fn flake_input_lines(name: &str, input: &NixFlakeInput) -> Vec<String> {
+    let mut lines = vec![format!(
+        "  {}.url = \"{}\";",
+        nix_attr_name(name),
+        escape_nix_string(&input.resolved_url())
+    )];
+
+    for (follow_input, target) in &input.follows {
+        lines.push(format!(
+            "  {}.inputs.{}.follows = \"{}\";",
+            nix_attr_name(name),
+            nix_attr_name(follow_input),
+            escape_nix_string(target)
+        ));
+    }
+
+    lines
 }
 
 /// Run home-manager switch
@@ -1279,20 +1844,24 @@ pub fn is_nix_profile_package_installed(pkg: &str) -> bool {
 }
 
 /// Install nix packages via nix profile (standalone, no home-manager)
-pub fn nix_profile_install_packages(packages: &[&str], json: bool) -> Result<Vec<String>> {
+pub fn nix_profile_install_packages(
+    packages: &[ResolvedNixPackage],
+    json: bool,
+) -> Result<Vec<String>> {
     let mut installed = Vec::new();
     let mut failed = Vec::new();
 
     for pkg in packages {
-        let installable = nix_profile_installable(pkg);
+        let installable = &pkg.profile_installable;
         if !json {
             println!("  {} Installing nix package: {}", "→".blue(), installable);
         }
 
-        let status = Command::new("nix")
-            .arg("profile")
-            .arg("add")
-            .arg(&installable)
+        let mut command = Command::new("nix");
+        command.arg("profile").arg("add");
+        command.args(&pkg.profile_extra_args);
+        let status = command
+            .arg(installable)
             .stdin(std::process::Stdio::inherit())
             .stdout(std::process::Stdio::inherit())
             .stderr(std::process::Stdio::inherit())
@@ -1300,12 +1869,12 @@ pub fn nix_profile_install_packages(packages: &[&str], json: bool) -> Result<Vec
             .context(format!("Failed to run nix profile add for {}", installable))?;
 
         if status.success() {
-            installed.push(pkg.to_string());
+            installed.push(pkg.declared.clone());
             if !json {
                 println!("  {} Installed {}", "✓".green(), installable);
             }
         } else {
-            failed.push(pkg.to_string());
+            failed.push(pkg.declared.clone());
             if !json {
                 println!("  {} Failed to install {}", "!".yellow(), installable);
             }
@@ -1540,6 +2109,127 @@ mod tests {
         assert_eq!(
             nix_profile_element_name("/nix/store/0123456789abcdef0123456789abcdef-kinetic-we-1.0"),
             "kinetic-we"
+        );
+    }
+
+    fn helium_input() -> NixFlakeInput {
+        NixFlakeInput {
+            url: "github:amaanq/helium-flake".to_string(),
+            r#ref: None,
+            rev: Some("abc123".to_string()),
+            follows: BTreeMap::from([("nixpkgs".to_string(), "nixpkgs".to_string())]),
+        }
+    }
+
+    #[test]
+    fn resolves_named_flake_input_for_both_modes() {
+        let flakes = BTreeMap::from([("helium".to_string(), helium_input())]);
+        let spec = resolve_nix_package(&flakes, "helium#default").unwrap();
+
+        assert_eq!(
+            spec.profile_installable,
+            "github:amaanq/helium-flake?rev=abc123#default"
+        );
+        assert_eq!(
+            spec.home_manager_expression.as_deref(),
+            Some("inputs.helium.packages.${pkgs.stdenv.hostPlatform.system}.default")
+        );
+        assert_eq!(
+            spec.profile_extra_args,
+            vec![
+                "--override-input".to_string(),
+                "nixpkgs".to_string(),
+                "nixpkgs".to_string()
+            ]
+        );
+        assert_eq!(
+            spec.profile_url.as_deref(),
+            Some("github:amaanq/helium-flake?rev=abc123")
+        );
+        assert_eq!(spec.profile_attr.as_deref(), Some("default"));
+        assert_eq!(spec.flake_input.as_deref(), Some("helium"));
+    }
+
+    #[test]
+    fn bare_declared_input_means_default_package() {
+        let flakes = BTreeMap::from([("helium".to_string(), helium_input())]);
+        let spec = resolve_nix_package(&flakes, "helium").unwrap();
+        assert_eq!(spec.profile_attr.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn explicit_flake_output_path_is_preserved() {
+        let flakes = BTreeMap::from([("helium".to_string(), helium_input())]);
+        let spec =
+            resolve_nix_package(&flakes, "helium#packages.x86_64-linux.helium").unwrap();
+
+        assert_eq!(
+            spec.profile_installable,
+            "github:amaanq/helium-flake?rev=abc123#packages.x86_64-linux.helium"
+        );
+        assert_eq!(
+            spec.home_manager_expression.as_deref(),
+            Some("inputs.helium.packages.x86_64-linux.helium")
+        );
+        assert_eq!(spec.element_name, "helium");
+    }
+
+    #[test]
+    fn full_flake_urls_pass_through_in_profile_mode() {
+        let spec = resolve_nix_package(&BTreeMap::new(), "github:owner/repo#pkg").unwrap();
+        assert_eq!(spec.profile_installable, "github:owner/repo#pkg");
+        assert!(spec.home_manager_expression.is_none());
+        assert!(spec.flake_input.is_none());
+    }
+
+    #[test]
+    fn profile_elements_match_flake_urls_and_attrs() {
+        let flakes = BTreeMap::from([("helium".to_string(), helium_input())]);
+        let spec = resolve_nix_package(&flakes, "helium#default").unwrap();
+        let element = NixProfileElement {
+            name: "default".to_string(),
+            attr_path: Some("packages.x86_64-linux.default".to_string()),
+            original_url: Some("github:amaanq/helium-flake".to_string()),
+            store_paths: Vec::new(),
+        };
+
+        assert!(profile_element_matches(&element, &spec));
+    }
+
+    #[test]
+    fn changed_flake_revision_is_not_considered_installed() {
+        let flakes = BTreeMap::from([("helium".to_string(), helium_input())]);
+        let spec = resolve_nix_package(&flakes, "helium#default").unwrap();
+        let element = NixProfileElement {
+            name: "default".to_string(),
+            attr_path: Some("packages.x86_64-linux.default".to_string()),
+            original_url: Some("github:amaanq/helium-flake?rev=older".to_string()),
+            store_paths: Vec::new(),
+        };
+
+        assert!(!profile_element_matches(&element, &spec));
+        assert!(profile_element_is_same_source(&element, &spec));
+    }
+
+    #[test]
+    fn renders_flake_input_block_lines() {
+        let lines = flake_input_lines("helium", &helium_input());
+        assert_eq!(
+            lines,
+            vec![
+                "  helium.url = \"github:amaanq/helium-flake?rev=abc123\";".to_string(),
+                "  helium.inputs.nixpkgs.follows = \"nixpkgs\";".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn quotes_non_identifier_attr_names() {
+        assert_eq!(nix_attr_name("helium"), "helium");
+        assert_eq!(nix_attr_name("foo.bar"), "\"foo.bar\"");
+        assert_eq!(
+            escape_nix_string("hello ${name}"),
+            "hello \\${name}"
         );
     }
 }

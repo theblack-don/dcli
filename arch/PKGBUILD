@@ -10,7 +10,7 @@
 # suffix so pacman offers them as upgrades.
 
 pkgname=dcli
-pkgver=0.2.3
+pkgver=0.2.10
 pkgrel=1
 pkgdesc="A declarative package management CLI tool for Arch Linux, inspired by NixOS"
 arch=('x86_64')
@@ -35,7 +35,8 @@ optdepends=(
 # named exactly 'dcli').
 provides=('dcli')
 conflicts=('dcli-arch-git' 'dcli-bin' 'dcli-git')
-# GitLab archives extract to "<project>-<ref>" (note the 'v': dcli-v0.2.3).
+# GitLab archives extract to "<project>-<ref>" (note the 'v': dcli-v<version>).
+# CI rewrites this to a local tarball built from the checked-out commit.
 source=("https://gitlab.com/theblackdon/dcli/-/archive/v${pkgver}/dcli-v${pkgver}.tar.gz")
 sha256sums=('SKIP')
 

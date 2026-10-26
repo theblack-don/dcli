@@ -1161,11 +1161,20 @@ fn generate_nix_template() -> String {
   #   "com.spotify.Client"
   # ];
 
-  # Optional: Nix packages (requires home-manager)
-  # nix_packages = with pkgs; [
-  #   ripgrep
-  #   fd
+  # Optional: Nix packages (installed via nix profile or home-manager)
+  # nix_packages = [
+  #   "ripgrep"
+  #   "fd"
+  #   "helium#default"
   # ];
+
+  # Optional: Named flake inputs referenced as "<input>#<attr>"
+  # nix_flakes = {
+  #   helium = {
+  #     url = "github:amaanq/helium-flake";
+  #     follows = { nixpkgs = "nixpkgs"; };
+  #   };
+  # };
 
   # Optional: System services to enable/disable
   # services = {

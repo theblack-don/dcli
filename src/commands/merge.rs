@@ -682,6 +682,7 @@ fn create_dependencies_module(
         ),
         conflicts: Vec::new(),
         copr_repos: Vec::new(),
+        nix_flakes: std::collections::BTreeMap::new(),
         pre_install_hook: None,
         post_install_hook: None,
         hook_behavior: "ask".to_string(),
@@ -902,6 +903,7 @@ fn run_services_merge(paths: &ConfigPaths, dry_run: bool, user_scope: bool) -> R
             additional_packages: Vec::new(),
             nix_gui_packages: Vec::new(),
             nix_wrapped_packages: Vec::new(),
+            nix_flakes: std::collections::BTreeMap::new(),
             #[allow(deprecated)]
             backup_tool: None,
             #[allow(deprecated)]
@@ -1256,6 +1258,7 @@ fn run_defaults_merge(paths: &ConfigPaths, dry_run: bool) -> Result<()> {
             additional_packages: Vec::new(),
             nix_gui_packages: Vec::new(),
             nix_wrapped_packages: Vec::new(),
+            nix_flakes: std::collections::BTreeMap::new(),
             #[allow(deprecated)]
             backup_tool: None,
             #[allow(deprecated)]

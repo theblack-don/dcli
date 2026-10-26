@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::Deserialize;
 
 use crate::config::{
-    Config, DotfileEntry, FlatpakScope, ModuleManifest, ModuleProcessing, NixGuiPackage,
-    PackageEntry, PackageType, RunHooksAsUser, ServiceScope, ServicesConfig,
+    Config, DotfileEntry, FlatpakScope, ModuleManifest, ModuleProcessing, NixFlakeInput,
+    NixGuiPackage, PackageEntry, PackageType, RunHooksAsUser, ServiceScope, ServicesConfig,
 };
 
 #[derive(Debug, Clone)]
@@ -16,6 +17,8 @@ pub struct NixModule {
     pub nix_gui_packages: Vec<NixGuiPackage>,
     /// Nix GUI packages wrapped for host GPU libraries
     pub nix_wrapped_packages: Vec<NixGuiPackage>,
+    /// Named flake inputs referenced by nix package entries
+    pub nix_flakes: BTreeMap<String, NixFlakeInput>,
     pub deb_packages: Vec<String>,
     /// COPR repositories to enable before installing native packages
     pub copr_repos: Vec<String>,
@@ -115,6 +118,10 @@ pub enum NixGuiPackageEntry {
         name: String,
         #[serde(default)]
         wrapper: Option<bool>,
+        #[serde(default)]
+        flake: Option<String>,
+        #[serde(default)]
+        package: Option<String>,
     },
 }
 
@@ -124,18 +131,41 @@ impl NixGuiPackageEntry {
             NixGuiPackageEntry::Name(name) => NixGuiPackage {
                 name,
                 wrapper: default_wrapper,
+                flake: None,
+                package: None,
             },
-            NixGuiPackageEntry::Detailed { name, wrapper } => NixGuiPackage {
+            NixGuiPackageEntry::Detailed {
+                name,
+                wrapper,
+                flake,
+                package,
+            } => NixGuiPackage {
                 name,
                 wrapper: wrapper.unwrap_or(default_wrapper),
+                flake,
+                package,
             },
         }
     }
 
-    pub fn name(&self) -> &str {
+    /// Package reference used by the install path. Flake-backed entries become
+    /// `"<input>#<attr>"`, which the normal Nix package resolver understands.
+    pub fn install_reference(&self) -> String {
         match self {
-            NixGuiPackageEntry::Name(name) => name,
-            NixGuiPackageEntry::Detailed { name, .. } => name,
+            NixGuiPackageEntry::Name(name) => extract_name_from_store_path(name),
+            NixGuiPackageEntry::Detailed {
+                name,
+                flake,
+                package,
+                ..
+            } => match flake {
+                Some(flake) => format!(
+                    "{}#{}",
+                    flake,
+                    package.as_deref().unwrap_or("default")
+                ),
+                None => extract_name_from_store_path(name),
+            },
         }
     }
 }
@@ -160,6 +190,8 @@ pub struct NixConfigRaw {
     pub nix_gui_packages: Vec<NixGuiPackageEntry>,
     #[serde(default)]
     pub nix_wrapped_packages: Vec<NixGuiPackageEntry>,
+    #[serde(default)]
+    pub nix_flakes: BTreeMap<String, NixFlakeInput>,
     #[serde(default)]
     pub exclude: Vec<String>,
     #[serde(default)]
@@ -424,6 +456,8 @@ pub struct NixModuleRaw {
     #[serde(default)]
     pub nix_wrapped_packages: Vec<NixGuiPackageEntry>,
     #[serde(default)]
+    pub nix_flakes: BTreeMap<String, NixFlakeInput>,
+    #[serde(default)]
     pub deb_packages: Vec<String>,
     #[serde(default)]
     pub copr_repos: Vec<String>,
@@ -581,7 +615,17 @@ fn parse_run_hooks_as_user(value: &Option<serde_json::Value>) -> RunHooksAsUser 
 /// - plain name (e.g. `btop`) -> `btop` (unchanged)
 pub fn extract_name_from_store_path(path: &str) -> String {
     let trimmed = path.trim();
-    
+
+    // Flake refs and installables are not package names; preserve them so
+    // resolution can still see the input/URL and attribute path. In particular
+    // do not strip a trailing "-<digits>" from an attr such as "foo-2".
+    if trimmed.contains(':')
+        || trimmed.contains('#')
+        || (trimmed.contains('/') && !trimmed.starts_with("/nix/store/"))
+    {
+        return trimmed.to_string();
+    }
+
     // Check if it looks like a nix store path
     if trimmed.starts_with("/nix/store/") {
         // Get the basename: <hash>-<name>-<version> or <hash>-<name>
@@ -641,8 +685,14 @@ impl NixConfigRaw {
             .map(|entry| {
                 let pkg = entry.into_gui_package(false);
                 NixGuiPackage {
-                    name: extract_name_from_store_path(&pkg.name),
+                    name: if pkg.flake.is_some() {
+                        pkg.name
+                    } else {
+                        extract_name_from_store_path(&pkg.name)
+                    },
                     wrapper: pkg.wrapper,
+                    flake: pkg.flake,
+                    package: pkg.package,
                 }
             })
             .collect();
@@ -654,14 +704,23 @@ impl NixConfigRaw {
             .map(|entry| {
                 let pkg = entry.into_gui_package(true);
                 NixGuiPackage {
-                    name: extract_name_from_store_path(&pkg.name),
+                    name: if pkg.flake.is_some() {
+                        pkg.name
+                    } else {
+                        extract_name_from_store_path(&pkg.name)
+                    },
                     wrapper: pkg.wrapper,
+                    flake: pkg.flake,
+                    package: pkg.package,
                 }
             })
             .collect();
 
         for gp in nix_gui_packages.iter().chain(nix_wrapped_packages.iter()) {
-            packages.push(PackageEntry::with_type(gp.name.clone(), PackageType::Nix));
+            packages.push(PackageEntry::with_type(
+                gp.install_reference(),
+                PackageType::Nix,
+            ));
         }
 
         let module_processing = match self.module_processing.as_str() {
@@ -836,6 +895,7 @@ impl NixConfigRaw {
             additional_packages,
             nix_gui_packages,
             nix_wrapped_packages,
+            nix_flakes: self.nix_flakes,
             backup_tool: None,
             snapper_config: system_backups.snapper_config.clone(),
             flatpak_scope,
@@ -890,8 +950,14 @@ impl NixModuleRaw {
             .map(|entry| {
                 let pkg = entry.into_gui_package(false);
                 NixGuiPackage {
-                    name: extract_name_from_store_path(&pkg.name),
+                    name: if pkg.flake.is_some() {
+                        pkg.name
+                    } else {
+                        extract_name_from_store_path(&pkg.name)
+                    },
                     wrapper: pkg.wrapper,
+                    flake: pkg.flake,
+                    package: pkg.package,
                 }
             })
             .collect();
@@ -903,14 +969,23 @@ impl NixModuleRaw {
             .map(|entry| {
                 let pkg = entry.into_gui_package(true);
                 NixGuiPackage {
-                    name: extract_name_from_store_path(&pkg.name),
+                    name: if pkg.flake.is_some() {
+                        pkg.name
+                    } else {
+                        extract_name_from_store_path(&pkg.name)
+                    },
                     wrapper: pkg.wrapper,
+                    flake: pkg.flake,
+                    package: pkg.package,
                 }
             })
             .collect();
 
         for gp in nix_gui_packages.iter().chain(nix_wrapped_packages.iter()) {
-            packages.push(PackageEntry::with_type(gp.name.clone(), PackageType::Nix));
+            packages.push(PackageEntry::with_type(
+                gp.install_reference(),
+                PackageType::Nix,
+            ));
         }
 
         let services = if let Some(s) = self.services {
@@ -934,6 +1009,7 @@ impl NixModuleRaw {
             packages,
             nix_gui_packages,
             nix_wrapped_packages,
+            nix_flakes: self.nix_flakes,
             deb_packages: self.deb_packages,
             copr_repos: self.copr_repos,
             services,
@@ -963,6 +1039,7 @@ impl NixModuleRaw {
             description: self.description,
             conflicts: self.conflicts,
             copr_repos: self.copr_repos,
+            nix_flakes: self.nix_flakes,
             pre_install_hook: self.pre_install_hook,
             post_install_hook: self.post_install_hook,
             hook_behavior: self.hook_behavior,
@@ -1047,5 +1124,57 @@ mod tests {
         let opts = entry.flatpak_options();
         assert_eq!(opts.remote.as_deref(), Some("myrepo"));
         assert_eq!(opts.languages, vec!["en".to_string()]);
+    }
+
+    #[test]
+    fn test_nix_flakes_and_gui_flake_entries_are_loaded() {
+        let raw: NixModuleRaw = serde_json::from_str(
+            r#"{
+                "nix_flakes": {
+                    "helium": {
+                        "url": "github:amaanq/helium-flake",
+                        "rev": "abc123",
+                        "follows": {"nixpkgs": "nixpkgs"}
+                    }
+                },
+                "nix_packages": ["helium#default"],
+                "nix_gui_packages": [
+                    {"name": "helium", "flake": "helium", "package": "default", "wrapper": false}
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let module = raw.to_nix_module(PathBuf::from("module.nix"));
+        assert_eq!(module.nix_flakes["helium"].rev.as_deref(), Some("abc123"));
+        assert_eq!(
+            module.nix_flakes["helium"].follows.get("nixpkgs").map(String::as_str),
+            Some("nixpkgs")
+        );
+        assert!(module
+            .packages
+            .iter()
+            .any(|pkg| pkg.name() == "helium#default"));
+        assert_eq!(module.nix_gui_packages[0].flake.as_deref(), Some("helium"));
+        assert_eq!(module.nix_gui_packages[0].name, "helium");
+    }
+
+    #[test]
+    fn test_nix_config_flakes_are_loaded() {
+        let raw: NixConfigRaw = serde_json::from_str(
+            r#"{
+                "host": "fedora",
+                "nix_flakes": {
+                    "helium": {"url": "github:amaanq/helium-flake"}
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let config = raw.to_config();
+        assert_eq!(
+            config.nix_flakes["helium"].url,
+            "github:amaanq/helium-flake"
+        );
     }
 }
