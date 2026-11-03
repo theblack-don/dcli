@@ -1,5 +1,6 @@
 mod backend;
 mod commands;
+mod completions;
 mod config;
 mod defaults;
 mod dotfiles;
@@ -58,12 +59,14 @@ enum Commands {
     /// Install a package and add to dcli management
     Install {
         /// Package name
+        #[arg(value_hint = clap::ValueHint::Other)]
         package: String,
     },
 
     /// Remove a package and untrack from dcli
     Remove {
         /// Package name
+        #[arg(value_hint = clap::ValueHint::Other)]
         package: String,
     },
 
@@ -176,12 +179,14 @@ enum Commands {
     /// Find where a package is defined in your dcli config
     Find {
         /// Package name to search for
+        #[arg(value_hint = clap::ValueHint::Other)]
         package: String,
     },
 
     /// Remove a package from dcli tracking without uninstalling it
     Forget {
         /// Package name to forget
+        #[arg(value_hint = clap::ValueHint::Other)]
         package: String,
     },
 
@@ -198,6 +203,7 @@ enum Commands {
     /// Restore configuration from a backup
     RestoreConfig {
         /// Optional backup name (will prompt interactively if not provided)
+        #[arg(value_hint = clap::ValueHint::Other)]
         backup: Option<String>,
     },
 
@@ -222,6 +228,7 @@ enum Commands {
     /// Restore from backup snapshot
     Restore {
         /// Snapshot ID/name
+        #[arg(value_hint = clap::ValueHint::Other)]
         snapshot: Option<String>,
     },
 
@@ -264,6 +271,7 @@ enum BackupAction {
     /// Delete a snapshot
     Delete {
         /// Snapshot ID/name
+        #[arg(value_hint = clap::ValueHint::Other)]
         snapshot: String,
     },
 
@@ -279,6 +287,7 @@ enum HooksAction {
     /// Reset a hook to "not run" state (will run on next sync)
     Reset {
         /// Module name
+        #[arg(value_hint = clap::ValueHint::Other)]
         module: String,
         /// Reset the pre-install hook instead of post-install
         #[arg(long)]
@@ -291,6 +300,7 @@ enum HooksAction {
     /// Skip a hook permanently (mark as "don't run")
     Skip {
         /// Module name
+        #[arg(value_hint = clap::ValueHint::Other)]
         module: String,
         /// Skip the pre-install hook instead of post-install
         #[arg(long)]
@@ -303,6 +313,7 @@ enum HooksAction {
     /// Manually run a module's hook
     Run {
         /// Module name
+        #[arg(value_hint = clap::ValueHint::Other)]
         module: String,
         /// Run the pre-install hook instead of post-install
         #[arg(long)]
@@ -339,6 +350,7 @@ enum ModuleAction {
     /// Enable a module
     Enable {
         /// Module name(s) or path(s)
+        #[arg(value_hint = clap::ValueHint::Other)]
         module_names: Vec<String>,
 
         /// Enable modules without prompting to run sync afterward
@@ -349,18 +361,21 @@ enum ModuleAction {
     /// Disable a module
     Disable {
         /// Module name or path
+        #[arg(value_hint = clap::ValueHint::Other)]
         name: Option<String>,
     },
 
     /// Run a module's post-install hook
     RunHook {
         /// Module name or path (if not provided, shows interactive list)
+        #[arg(value_hint = clap::ValueHint::Other)]
         name: Option<String>,
     },
 
     /// Upload module(s) to the community repository
     Upload {
         /// Module name (if not provided, shows interactive TUI)
+        #[arg(value_hint = clap::ValueHint::Other)]
         name: Option<String>,
 
         /// Set up Git credentials for module uploads
@@ -371,6 +386,7 @@ enum ModuleAction {
     /// Download module(s) from the community repository
     Download {
         /// Module name (if not provided, shows interactive TUI)
+        #[arg(value_hint = clap::ValueHint::Other)]
         name: Option<String>,
 
         /// Filter by category
@@ -381,6 +397,7 @@ enum ModuleAction {
     /// Create a new module with template
     Create {
         /// Module path (e.g., "sddm" or "login-managers/sddm")
+        #[arg(value_hint = clap::ValueHint::Other)]
         path: String,
 
         /// Force Lua format even if using YAML config
@@ -401,24 +418,32 @@ enum ServiceAction {
     /// Enable a service profile
     Enable {
         /// Service profile name
+        #[arg(value_hint = clap::ValueHint::Other)]
         name: Option<String>,
     },
 
     /// Disable a service profile
     Disable {
         /// Service profile name
+        #[arg(value_hint = clap::ValueHint::Other)]
         name: Option<String>,
     },
 
     /// Show details of a service profile
     Show {
         /// Service profile name
+        #[arg(value_hint = clap::ValueHint::Other)]
         name: String,
     },
 }
 
 #[derive(Subcommand)]
 enum GenerateAction {
+    /// Generate a shell completion script
+    Completions {
+        #[arg(value_enum)]
+        shell: completions::Shell,
+    },
     /// Generate hardware.lua module with auto-detection
     Hardware {
         /// Overwrite existing hardware.lua if it exists
@@ -459,6 +484,7 @@ enum NixAction {
     /// Search Nixpkgs for packages
     Search {
         /// Search query
+        #[arg(value_hint = clap::ValueHint::Other)]
         query: String,
     },
 
@@ -474,18 +500,21 @@ enum SourceAction {
     /// Build and install sources (all by default, or a specific one by name)
     Build {
         /// Source name to build (builds all if not specified)
+        #[arg(value_hint = clap::ValueHint::Other)]
         name: Option<String>,
     },
 
     /// Force clean rebuild of sources (all by default, or a specific one by name)
     Rebuild {
         /// Source name to rebuild (rebuilds all if not specified)
+        #[arg(value_hint = clap::ValueHint::Other)]
         name: Option<String>,
     },
 
     /// Uninstall a source-built package via pacman
     Remove {
         /// Source package name to remove
+        #[arg(value_hint = clap::ValueHint::Other)]
         name: String,
     },
 
@@ -494,14 +523,33 @@ enum SourceAction {
 }
 
 fn main() -> Result<()> {
-    // Initialize logger
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-
+    // Private shell transport is separate from the public clap command tree.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "__complete") {
+        let words = args.get(1..).unwrap_or_default();
+        completions::complete(words.strip_prefix(&["--".to_owned()]).unwrap_or(words));
+        return Ok(());
+    }
     let cli = Cli::parse();
+    // Completion must work before configuration resolution or system management.
+    match &cli.command {
+        Commands::Generate {
+            action: GenerateAction::Completions { shell },
+        } => {
+            return completions::generate(*shell);
+        }
+        _ => {}
+    }
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let paths = ConfigPaths::new()?;
 
     match cli.command {
-        Commands::Init { bd, adv, nix, nix_init } => {
+        Commands::Init {
+            bd,
+            adv,
+            nix,
+            nix_init,
+        } => {
             commands::init::run(&paths, bd, adv, nix, nix_init)?;
         }
         Commands::Install { package } => {
@@ -731,7 +779,7 @@ fn main() -> Result<()> {
             NixAction::Status => {
                 commands::nix::status(&paths, cli.json)?;
             }
-        }
+        },
         Commands::Search => {
             commands::search::run(&paths)?;
         }
@@ -745,6 +793,7 @@ fn main() -> Result<()> {
             result?;
         }
         Commands::Generate { action } => match action {
+            GenerateAction::Completions { .. } => unreachable!(),
             GenerateAction::Hardware { force } => {
                 commands::generate::hardware(&paths, force)?;
             }
@@ -762,7 +811,9 @@ fn main() -> Result<()> {
             // Source builds require pacman (makepkg/PKGBUILD)
             if let Ok(config) = config::load_config(&paths) {
                 let pm = config::resolve_package_manager(&config).ok();
-                if pm == Some(config::PackageManagerType::Apt) || pm == Some(config::PackageManagerType::Dnf) {
+                if pm == Some(config::PackageManagerType::Apt)
+                    || pm == Some(config::PackageManagerType::Dnf)
+                {
                     eprintln!(
                         "{}",
                         "Error: Source builds (makepkg/PKGBUILD) are only supported on Arch-based systems."

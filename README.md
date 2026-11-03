@@ -2180,6 +2180,26 @@ See [Nix troubleshooting](#nix-troubleshooting).
 - [Services](docs/SERVICES.md)
 - [Building from source](docs/SOURCES.md)
 
+## Shell completions
+
+Generate completions for your shell on demand:
+
+```bash
+# Bash
+eval "$(dcli generate completions bash)"
+# or save to a file:
+# dcli generate completions bash > ~/.local/share/bash-completion/completions/dcli
+
+# Zsh
+dcli generate completions zsh > ~/.zfunc/_dcli
+
+# Fish
+dcli generate completions fish > ~/.config/fish/completions/dcli.fish
+```
+
+Fish, Bash and Zsh also dynamically suggest local modules, service profiles and package names.
+See [Shell completions documentation](docs/COMPLETIONS.md) for details.
+
 ## Contributing
 
 Contributions, bug reports, and feature requests are welcome.

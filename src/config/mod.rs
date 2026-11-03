@@ -2180,7 +2180,7 @@ fn read_pointer_package_manager(paths: &ConfigPaths) -> Option<PackageManagerTyp
 
 /// Check if a config file is a "pointer" config by examining raw YAML content
 /// A pointer config only has the "host" field (and optionally "package_manager")
-fn is_pointer_config_raw(yaml_content: &str) -> bool {
+pub(crate) fn is_pointer_config_raw(yaml_content: &str) -> bool {
     // Parse as a raw YAML value to check field count
     let value: serde_yaml::Value = match serde_yaml::from_str(yaml_content) {
         Ok(v) => v,
