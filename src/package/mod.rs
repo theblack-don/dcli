@@ -583,7 +583,7 @@ impl PackageManager {
     /// Get installed flatpak packages
     pub fn get_installed_flatpaks(&self, scope: &str) -> Result<Vec<String>> {
         let output = Command::new("flatpak")
-            .args(["list", "--columns=application", scope])
+            .args(["list", "--app", "--columns=application", scope])
             .output();
 
         match output {
