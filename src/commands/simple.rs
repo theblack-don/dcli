@@ -10,11 +10,25 @@ use crate::config::{
 use crate::package::PackageManager;
 
 /// Install a package using the configured package manager and add to host config
-pub fn install(package: &str, paths: &ConfigPaths) -> Result<()> {
+pub fn install(package: &str, paths: &ConfigPaths, system: bool) -> Result<()> {
     println!("{} Installing package: {}", "→".blue(), package.green());
 
     // Load config and create backend
     let config = load_config(paths)?;
+
+    // On NixOS there is no native package manager: user packages go to the
+    // nix profile, system packages to the generated configuration.nix module.
+    if crate::nix::nixos::is_nixos() {
+        return install_nixos(package, paths, &config, system);
+    }
+
+    if system {
+        anyhow::bail!(
+            "--system is only supported on NixOS.\n  \
+             This host uses a native package manager; use 'dcli install {}' instead.",
+            package
+        );
+    }
 
     // Make sure declared COPR repositories exist before dnf install runs.
     let pkg_manager = PackageManager::new(paths.clone());
@@ -39,6 +53,103 @@ pub fn install(package: &str, paths: &ConfigPaths) -> Result<()> {
     } else {
         anyhow::bail!("Failed to install package: {}", package);
     }
+}
+
+/// NixOS install path: user packages go to nix profile, system packages to
+/// the managed `nixos/system-packages.yaml` list (rendered into the generated
+/// NixOS module by `dcli sync`).
+fn install_nixos(
+    package: &str,
+    paths: &ConfigPaths,
+    config: &crate::config::Config,
+    system: bool,
+) -> Result<()> {
+    if system {
+        if !config.nix.nixos_enabled {
+            anyhow::bail!(
+                "NixOS system management is not enabled.\n  \
+                 Set nix.nixos_enabled = true in the host config first."
+            );
+        }
+        let added = crate::nix::nixos::add_extra_system_package(paths, package)?;
+        if added {
+            println!(
+                "  {} Added {} to {}",
+                "✓".green(),
+                package,
+                paths.nixos_system_packages_file().display()
+            );
+        } else {
+            println!("  {} {} is already declared", "✓".green(), package);
+        }
+        println!();
+        println!("Apply it with: {}", "dcli sync".cyan());
+        println!("(or rebuild the system only with 'dcli build switch')");
+        return Ok(());
+    }
+
+    let spec = crate::nix::resolve_nix_package(&std::collections::BTreeMap::new(), package)?;
+    let installed = crate::nix::nix_profile_install_packages(&[spec], false)?;
+    if installed.is_empty() {
+        anyhow::bail!("Failed to install nix package: {}", package);
+    }
+
+    println!();
+    println!(
+        "{}",
+        "Installed via nix profile (imperative). To keep it managed by dcli, \
+         declare it in nix_packages and run 'dcli sync'."
+            .green()
+    );
+    Ok(())
+}
+
+/// NixOS remove path mirroring [`install_nixos`].
+fn remove_nixos(
+    package: &str,
+    paths: &ConfigPaths,
+    config: &crate::config::Config,
+    system: bool,
+) -> Result<()> {
+    if system {
+        if !config.nix.nixos_enabled {
+            anyhow::bail!(
+                "NixOS system management is not enabled.\n  \
+                 Set nix.nixos_enabled = true in the host config first."
+            );
+        }
+        let removed = crate::nix::nixos::remove_extra_system_package(paths, package)?;
+        if removed {
+            println!(
+                "  {} Removed {} from {}",
+                "✓".green(),
+                package,
+                paths.nixos_system_packages_file().display()
+            );
+            println!();
+            println!("Apply it with: {}", "dcli sync".cyan());
+        } else {
+            println!(
+                "  {} {} is not in the managed system package list",
+                "→".blue(),
+                package
+            );
+        }
+        return Ok(());
+    }
+
+    let installable = crate::nix::nix_profile_installable(package);
+    let element = crate::nix::nix_profile_element_name(&installable);
+    crate::nix::nix_profile_remove_packages(&[element.as_str()], false)?;
+
+    println!();
+    println!(
+        "{}",
+        "Removed from the nix profile. If it is still declared in nix_packages, \
+         the next 'dcli sync' will reinstall it."
+            .green()
+    );
+    Ok(())
 }
 
 /// Add a package to the declared-packages file
@@ -124,11 +235,24 @@ fn add_package_to_host_config(package: &str, paths: &ConfigPaths) -> Result<()> 
 }
 
 /// Remove a package using the configured package manager and remove from host config
-pub fn remove(package: &str, paths: &ConfigPaths) -> Result<()> {
+pub fn remove(package: &str, paths: &ConfigPaths, system: bool) -> Result<()> {
     println!("{} Removing package: {}", "→".blue(), package.yellow());
 
     // Load config and create backend
     let config = load_config(paths)?;
+
+    if crate::nix::nixos::is_nixos() {
+        return remove_nixos(package, paths, &config, system);
+    }
+
+    if system {
+        anyhow::bail!(
+            "--system is only supported on NixOS.\n  \
+             This host uses a native package manager; use 'dcli remove {}' instead.",
+            package
+        );
+    }
+
     let backend = crate::backend::create_backend(&config)?;
 
     let success = backend.remove_interactive(package)?;

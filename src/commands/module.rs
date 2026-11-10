@@ -388,7 +388,7 @@ fn prompt_for_sync(paths: &ConfigPaths) -> Result<()> {
     if input.is_empty() || input == "y" || input == "yes" {
         println!();
         crate::commands::sync::run(
-            paths, false, false, false, false, false, false, false, false,
+            paths, false, false, false, false, false, false, false, false, false,
         )?;
     } else {
         println!("Skipped sync. Run 'dcli sync' later to install packages.");

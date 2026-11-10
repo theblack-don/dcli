@@ -155,6 +155,78 @@ fn run_internal(paths: &ConfigPaths, check_packages: bool, json: bool, quiet: bo
                         }
                     }
                 }
+
+                if config.nix.nixos_enabled {
+                    if !crate::nix::nixos::is_nixos() {
+                        warnings += 1;
+                        if !json && !quiet {
+                            println!(
+                                "  {} nix.nixos_enabled is set but this does not look like NixOS",
+                                "⚠".yellow()
+                            );
+                        }
+                    }
+
+                    if !config.packages.is_empty() {
+                        warnings += 1;
+                        if json {
+                            checks.push(json!({
+                                "check": "nixos_native_packages",
+                                "status": "warning",
+                                "message": "native 'packages' are not installed on NixOS; use nixos.system_packages or nix_packages"
+                            }));
+                        } else if !quiet {
+                            println!(
+                                "  {} {} native package(s) declared in 'packages' will be ignored on NixOS",
+                                "⚠".yellow(),
+                                config.packages.len()
+                            );
+                            println!(
+                                "    Use nixos.system_packages (system) or nix_packages (nix profile)"
+                            );
+                        }
+                    }
+
+                    match crate::nix::nixos::collect_system_inputs(&config, paths) {
+                        Ok(inputs) => {
+                            if !json && !quiet {
+                                println!(
+                                    "  {} NixOS system inputs resolve ({} flake module(s))",
+                                    "✓".green(),
+                                    inputs.len()
+                                );
+                            }
+                            checks.push(json!({
+                                "check": "nixos_inputs",
+                                "status": "ok",
+                                "inputs": inputs.len()
+                            }));
+                        }
+                        Err(e) => {
+                            errors += 1;
+                            if json {
+                                checks.push(json!({
+                                    "check": "nixos_inputs",
+                                    "status": "error",
+                                    "message": e.to_string()
+                                }));
+                            } else {
+                                println!("  {} NixOS flake inputs: {}", "✗".red(), e);
+                            }
+                        }
+                    }
+
+                    if !paths.nixos_system_file().exists() {
+                        warnings += 1;
+                        if !json && !quiet {
+                            println!(
+                                "  {} {} does not exist yet - run 'dcli init --nixos'",
+                                "⚠".yellow(),
+                                paths.nixos_system_file().display()
+                            );
+                        }
+                    }
+                }
             }
             Err(e) => {
                 errors += 1;

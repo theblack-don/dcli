@@ -23,6 +23,39 @@ pub fn run(
 
     // Load config and create backend
     let config = load_config(paths)?;
+
+    // NixOS: no native package manager. `dcli update` upgrades the nix profile,
+    // regenerates the system module, and runs nixos-rebuild switch --upgrade
+    // when `nix.nixos_enabled` is set.
+    if crate::nix::nixos::is_nixos() {
+        if check {
+            println!();
+            println!(
+                "{}",
+                "NixOS updates are applied with 'dcli update' (nix profile + nixos-rebuild --upgrade)."
+                    .blue()
+            );
+            println!("Run 'dcli update' to apply them.");
+            return Ok(());
+        }
+
+        if config.nix.enabled
+            && config.nix.nix_profile_enabled
+            && !config.nix.home_manager_enabled
+        {
+            crate::nix::nix_profile_upgrade(json)?;
+        }
+
+        if config.nix.nixos_enabled {
+            return crate::commands::build::run(
+                paths,
+                crate::nix::nixos::RebuildAction::Update,
+                json,
+            );
+        }
+        return Ok(());
+    }
+
     let backend = crate::backend::create_backend(&config)?;
 
     let mut nvidia_checked = false;

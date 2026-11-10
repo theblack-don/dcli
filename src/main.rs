@@ -50,6 +50,10 @@ enum Commands {
         #[arg(long = "nix")]
         nix: bool,
 
+        /// Add NixOS system integration to an existing config (adopt mode)
+        #[arg(long = "nixos")]
+        nixos: bool,
+
         /// Install Nix and set up Home Manager integration
         #[arg(long = "nix-init")]
         nix_init: bool,
@@ -59,12 +63,20 @@ enum Commands {
     Install {
         /// Package name
         package: String,
+
+        /// Install system-wide (configuration.nix / environment.systemPackages)
+        #[arg(long)]
+        system: bool,
     },
 
     /// Remove a package and untrack from dcli
     Remove {
         /// Package name
         package: String,
+
+        /// Remove a system-wide package (nixos.system_packages)
+        #[arg(long)]
+        system: bool,
     },
 
     /// Show current configuration and sync status
@@ -99,6 +111,10 @@ enum Commands {
         /// Automatically commit changes to git after successful sync
         #[arg(long)]
         auto_commit: bool,
+
+        /// Skip the final nixos-rebuild switch (NixOS systems only)
+        #[arg(long)]
+        no_system: bool,
     },
 
     /// Module management commands
@@ -232,6 +248,12 @@ enum Commands {
     Nix {
         #[command(subcommand)]
         action: NixAction,
+    },
+
+    /// NixOS system commands (regenerate the dcli module and run nixos-rebuild)
+    Build {
+        #[command(subcommand)]
+        action: Option<BuildAction>,
     },
 
     /// Search for packages with interactive TUI
@@ -446,6 +468,33 @@ enum GenerateAction {
 }
 
 #[derive(Subcommand)]
+enum BuildAction {
+    /// Regenerate the dcli module and run `nixos-rebuild switch` (default)
+    Switch,
+
+    /// Build the system and make it the boot default (no activation)
+    Boot,
+
+    /// Build and activate the system for this boot only
+    Test,
+
+    /// Build the system without activating it
+    Build,
+
+    /// Evaluate and build without creating a result link
+    Dry,
+
+    /// Roll back to the previous system generation
+    Rollback,
+
+    /// Upgrade nixpkgs and switch (nixos-rebuild switch --upgrade)
+    Update,
+
+    /// Show NixOS integration status and drift
+    Status,
+}
+
+#[derive(Subcommand)]
 enum NixAction {
     /// Install Nix and Home Manager
     Install,
@@ -501,14 +550,14 @@ fn main() -> Result<()> {
     let paths = ConfigPaths::new()?;
 
     match cli.command {
-        Commands::Init { bd, adv, nix, nix_init } => {
-            commands::init::run(&paths, bd, adv, nix, nix_init)?;
+        Commands::Init { bd, adv, nix, nixos, nix_init } => {
+            commands::init::run(&paths, bd, adv, nix, nixos, nix_init)?;
         }
-        Commands::Install { package } => {
-            commands::simple::install(&package, &paths)?;
+        Commands::Install { package, system } => {
+            commands::simple::install(&package, &paths, system)?;
         }
-        Commands::Remove { package } => {
-            commands::simple::remove(&package, &paths)?;
+        Commands::Remove { package, system } => {
+            commands::simple::remove(&package, &paths, system)?;
         }
         Commands::Status => {
             commands::status::run(&paths, cli.json)?;
@@ -630,6 +679,7 @@ fn main() -> Result<()> {
             no_hooks,
             force_dotfiles,
             auto_commit,
+            no_system,
         } => {
             commands::sync::run(
                 &paths,
@@ -641,6 +691,7 @@ fn main() -> Result<()> {
                 force_dotfiles,
                 cli.json,
                 auto_commit,
+                no_system,
             )?;
         }
         Commands::Validate { check_packages } => {
@@ -731,6 +782,22 @@ fn main() -> Result<()> {
             NixAction::Status => {
                 commands::nix::status(&paths, cli.json)?;
             }
+        }
+        Commands::Build { action } => {
+            let action = match action.unwrap_or(BuildAction::Switch) {
+                BuildAction::Switch => crate::nix::nixos::RebuildAction::Switch,
+                BuildAction::Boot => crate::nix::nixos::RebuildAction::Boot,
+                BuildAction::Test => crate::nix::nixos::RebuildAction::Test,
+                BuildAction::Build => crate::nix::nixos::RebuildAction::Build,
+                BuildAction::Dry => crate::nix::nixos::RebuildAction::DryBuild,
+                BuildAction::Rollback => crate::nix::nixos::RebuildAction::Rollback,
+                BuildAction::Update => crate::nix::nixos::RebuildAction::Update,
+                BuildAction::Status => {
+                    commands::build::status(&paths, cli.json)?;
+                    return Ok(());
+                }
+            };
+            commands::build::run(&paths, action, cli.json)?;
         }
         Commands::Search => {
             commands::search::run(&paths)?;

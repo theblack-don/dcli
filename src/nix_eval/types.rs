@@ -5,7 +5,8 @@ use serde::Deserialize;
 
 use crate::config::{
     Config, DotfileEntry, FlatpakScope, ModuleManifest, ModuleProcessing, NixFlakeInput,
-    NixGuiPackage, PackageEntry, PackageType, RunHooksAsUser, ServiceScope, ServicesConfig,
+    NixGuiPackage, NixosConfig, PackageEntry, PackageType, RunHooksAsUser, ServiceScope,
+    ServicesConfig,
 };
 
 #[derive(Debug, Clone)]
@@ -19,6 +20,8 @@ pub struct NixModule {
     pub nix_wrapped_packages: Vec<NixGuiPackage>,
     /// Named flake inputs referenced by nix package entries
     pub nix_flakes: BTreeMap<String, NixFlakeInput>,
+    /// NixOS system-side configuration contributed by this module
+    pub nixos: NixosConfig,
     pub deb_packages: Vec<String>,
     /// COPR repositories to enable before installing native packages
     pub copr_repos: Vec<String>,
@@ -192,6 +195,8 @@ pub struct NixConfigRaw {
     pub nix_wrapped_packages: Vec<NixGuiPackageEntry>,
     #[serde(default)]
     pub nix_flakes: BTreeMap<String, NixFlakeInput>,
+    #[serde(default)]
+    pub nixos: Option<NixNixosConfigRaw>,
     #[serde(default)]
     pub exclude: Vec<String>,
     #[serde(default)]
@@ -381,11 +386,31 @@ pub struct NixNixConfigRaw {
     #[serde(default)]
     pub nix_profile_enabled: bool,
     #[serde(default)]
+    pub nixos_enabled: bool,
+    #[serde(default)]
     pub flake_enabled: bool,
     #[serde(default)]
     pub nixpkgs_channel: Option<String>,
     #[serde(default)]
     pub home_manager_channel: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct NixNixosConfigRaw {
+    #[serde(default)]
+    pub system_packages: Vec<String>,
+    #[serde(default)]
+    pub config: Option<String>,
+}
+
+impl NixNixosConfigRaw {
+    fn into_config(self) -> NixosConfig {
+        NixosConfig {
+            system_packages: self.system_packages,
+            config: self.config,
+        }
+    }
 }
 
 /// NVIDIA driver update protection (Fedora/dnf only)
@@ -457,6 +482,8 @@ pub struct NixModuleRaw {
     pub nix_wrapped_packages: Vec<NixGuiPackageEntry>,
     #[serde(default)]
     pub nix_flakes: BTreeMap<String, NixFlakeInput>,
+    #[serde(default)]
+    pub nixos: Option<NixNixosConfigRaw>,
     #[serde(default)]
     pub deb_packages: Vec<String>,
     #[serde(default)]
@@ -842,6 +869,7 @@ impl NixConfigRaw {
                 enabled: n.enabled,
                 home_manager_enabled: n.home_manager_enabled,
                 nix_profile_enabled: n.nix_profile_enabled,
+                nixos_enabled: n.nixos_enabled,
                 flake_enabled: n.flake_enabled,
                 nixpkgs_channel: n
                     .nixpkgs_channel
@@ -853,6 +881,11 @@ impl NixConfigRaw {
         } else {
             crate::config::NixConfig::default()
         };
+
+        let nixos = self
+            .nixos
+            .map(NixNixosConfigRaw::into_config)
+            .unwrap_or_default();
 
         let nvidia = if let Some(n) = self.nvidia {
             crate::config::NvidiaConfig {
@@ -918,6 +951,7 @@ impl NixConfigRaw {
             sync_sudo: self.sync_sudo,
             auto_commit: self.auto_commit,
             nix,
+            nixos,
             nvidia,
         }
     }
@@ -1002,6 +1036,10 @@ impl NixModuleRaw {
         };
 
         let run_hooks_as_user = parse_run_hooks_as_user(&self.run_hooks_as_user);
+        let nixos = self
+            .nixos
+            .map(NixNixosConfigRaw::into_config)
+            .unwrap_or_default();
 
         NixModule {
             path,
@@ -1010,6 +1048,7 @@ impl NixModuleRaw {
             nix_gui_packages,
             nix_wrapped_packages,
             nix_flakes: self.nix_flakes,
+            nixos,
             deb_packages: self.deb_packages,
             copr_repos: self.copr_repos,
             services,
@@ -1034,12 +1073,17 @@ impl NixModuleRaw {
 
     pub fn to_module_manifest(self) -> ModuleManifest {
         let run_hooks_as_user = parse_run_hooks_as_user(&self.run_hooks_as_user);
+        let nixos = self
+            .nixos
+            .map(NixNixosConfigRaw::into_config)
+            .unwrap_or_default();
 
         ModuleManifest {
             description: self.description,
             conflicts: self.conflicts,
             copr_repos: self.copr_repos,
             nix_flakes: self.nix_flakes,
+            nixos,
             pre_install_hook: self.pre_install_hook,
             post_install_hook: self.post_install_hook,
             hook_behavior: self.hook_behavior,

@@ -396,9 +396,8 @@ fn install_module_packages_strict_order(
         .iter()
         .partition(|p| matches!(p.package_type, PackageType::Native));
 
-    // Create backend once
+    // Load config once
     let config = load_config(paths)?;
-    let backend = crate::backend::create_backend(&config)?;
 
     let total_packages = packages.len() as u64;
 
@@ -408,28 +407,31 @@ fn install_module_packages_strict_order(
         DetailedProgress::new(module_name, module_num, total_modules, total_packages);
 
     // Install native packages one at a time
-    for pkg in native_pkgs.iter() {
-        progress.set_current_package(&pkg.name);
+    if !native_pkgs.is_empty() {
+        let backend = crate::backend::create_backend(&config)?;
+        for pkg in native_pkgs.iter() {
+            progress.set_current_package(&pkg.name);
 
-        let start = std::time::Instant::now();
-        let result = backend.install_packages_batch(&[&pkg.name]);
+            let start = std::time::Instant::now();
+            let result = backend.install_packages_batch(&[&pkg.name]);
 
-        let duration = start.elapsed().as_secs_f64();
+            let duration = start.elapsed().as_secs_f64();
 
-        match result {
-            Ok(true) => {
-                progress.package_completed(&pkg.name, duration, true);
-                summary.succeeded.push(pkg.name.clone());
-            }
-            Ok(false) => {
-                progress.package_completed(&pkg.name, duration, false);
-                let error_msg = "Installation failed".to_string();
-                summary.failed.push((pkg.name.clone(), error_msg));
-            }
-            Err(e) => {
-                progress.package_completed(&pkg.name, duration, false);
-                let error_msg = format!("Failed to execute installer: {}", e);
-                summary.failed.push((pkg.name.clone(), error_msg));
+            match result {
+                Ok(true) => {
+                    progress.package_completed(&pkg.name, duration, true);
+                    summary.succeeded.push(pkg.name.clone());
+                }
+                Ok(false) => {
+                    progress.package_completed(&pkg.name, duration, false);
+                    let error_msg = "Installation failed".to_string();
+                    summary.failed.push((pkg.name.clone(), error_msg));
+                }
+                Err(e) => {
+                    progress.package_completed(&pkg.name, duration, false);
+                    let error_msg = format!("Failed to execute installer: {}", e);
+                    summary.failed.push((pkg.name.clone(), error_msg));
+                }
             }
         }
     }
@@ -594,11 +596,25 @@ fn sync_modules_sequential(
             .map(|entry| Package::from(entry))
             .collect();
 
-        if !module_packages.is_empty() {
+        let has_system_packages = module_packages.iter().any(|pkg| {
+            matches!(
+                pkg.package_type,
+                PackageType::Native | PackageType::Flatpak | PackageType::Deb
+            )
+        });
+
+        if has_system_packages {
             // Check which packages need to be installed
             let total_packages = module_packages.len();
             let pkg_manager = PackageManager::new(paths.clone());
-            let installed_pacman = pkg_manager.get_installed_native_packages(&config)?;
+            let has_native_packages = module_packages
+                .iter()
+                .any(|pkg| matches!(pkg.package_type, PackageType::Native));
+            let installed_pacman = if has_native_packages {
+                pkg_manager.get_installed_native_packages(&config)?
+            } else {
+                HashMap::new()
+            };
             let installed_pacman_map: HashMap<String, String> =
                 installed_pacman.into_iter().collect();
 
@@ -931,10 +947,19 @@ fn compute_prune_plan(paths: &ConfigPaths, config: &Config) -> Result<PrunePlan>
     let pkg_manager = PackageManager::new(paths.clone());
     let declared = pkg_manager.get_declared_packages(config)?;
 
-    let installed_native: HashMap<String, String> = pkg_manager
-        .get_installed_native_packages(config)?
-        .into_iter()
-        .collect();
+    let installed_native: HashMap<String, String> =
+        match pkg_manager.get_installed_native_packages(config) {
+            Ok(packages) => packages.into_iter().collect(),
+            Err(e)
+                if !declared
+                    .iter()
+                    .any(|pkg| matches!(pkg.package_type, PackageType::Native)) =>
+            {
+                log::debug!("Skipping native package state: {}", e);
+                HashMap::new()
+            }
+            Err(e) => return Err(e),
+        };
 
     let flatpak_scope = match config.flatpak_scope {
         FlatpakScope::User => "--user",
@@ -1053,6 +1078,7 @@ pub fn run(
     force_dotfiles: bool,
     json: bool,
     auto_commit: bool,
+    no_system: bool,
 ) -> Result<()> {
     // Pre-flight validation check (similar to NixOS rebuild)
     if !json {
@@ -1186,6 +1212,15 @@ pub fn run(
                         sync_nix_profile(paths, &config, true, json)?;
                     }
 
+                    if config.nix.nixos_enabled {
+                        println!();
+                        println!(
+                            "{} would regenerate {} and run nixos-rebuild switch",
+                            "→".blue(),
+                            paths.nixos_system_file().display()
+                        );
+                    }
+
                     println!();
                     println!("{}", "Dry run - no changes made".blue());
                 }
@@ -1220,6 +1255,13 @@ pub fn run(
             // Sync Nix Profile (standalone, no home-manager)
             if !dry_run && config.nix.nix_profile_enabled && !config.nix.home_manager_enabled {
                 sync_nix_profile(paths, &config, dry_run, json)?;
+            }
+
+            // NixOS: regenerate the dcli system module and run nixos-rebuild.
+            // Runs after module hooks so one-time setup (e.g. the KineticWE
+            // greeter marker) is visible to the generated module.
+            if !dry_run && !no_system && config.nix.nixos_enabled {
+                crate::commands::build::sync_system(paths, &config, json)?;
             }
 
             // Prune packages that were removed from the config or disabled
@@ -1313,7 +1355,14 @@ pub fn run(
     }
 
     // Get installed packages
-    let installed_pacman = pkg_manager.get_installed_native_packages(&config)?;
+    let has_native_packages = declared
+        .iter()
+        .any(|pkg| matches!(pkg.package_type, PackageType::Native));
+    let installed_pacman = if has_native_packages {
+        pkg_manager.get_installed_native_packages(&config)?
+    } else {
+        HashMap::new()
+    };
     let flatpak_scope = match config.flatpak_scope {
         FlatpakScope::User => "--user",
         FlatpakScope::System => "--system",
@@ -1509,6 +1558,16 @@ pub fn run(
                 sync_nix_profile(paths, &config, true, json)?;
             }
 
+            // Preview NixOS system changes
+            if config.nix.nixos_enabled {
+                println!();
+                println!(
+                    "{} would regenerate {} and run nixos-rebuild switch",
+                    "→".blue(),
+                    paths.nixos_system_file().display()
+                );
+            }
+
             println!();
             println!("{}", "Dry run - no changes made".blue());
             // Still run dotfiles sync in dry-run to show what would happen
@@ -1638,6 +1697,13 @@ pub fn run(
     // Run post-install hooks
     if !no_hooks {
         run_post_install_hooks(paths, &config, json)?;
+    }
+
+    // NixOS: regenerate the dcli system module and run nixos-rebuild switch.
+    // Runs after hooks so one-time setup markers (e.g. the KineticWE greeter)
+    // are visible to the generated module. --no-system skips this step.
+    if !dry_run && !no_system && config.nix.nixos_enabled {
+        crate::commands::build::sync_system(paths, &config, json)?;
     }
 
     // Update state file
@@ -1784,12 +1850,12 @@ fn execute_sync(
     flatpak_to_remove: &[String],
     json: bool,
 ) -> Result<()> {
-    // Load config and create backend
+    // Load config
     let config = load_config(paths)?;
-    let backend = crate::backend::create_backend(&config)?;
 
     // Install native packages
     if !to_install.is_empty() {
+        let backend = crate::backend::create_backend(&config)?;
         let pkg_refs: Vec<&str> = to_install.iter().map(|s| s.as_str()).collect();
 
         if !json {
@@ -1835,6 +1901,8 @@ fn execute_sync(
 
     // Remove native packages
     if !to_remove.is_empty() {
+        let backend = crate::backend::create_backend(&config)?;
+
         if !json {
             println!();
             println!("{}", "Removing packages...".blue());

@@ -22,9 +22,29 @@ Sync packages to match configuration
 
 ### `dcli install <package>`
 Install package with pacman and add to host config
+- `--system` - NixOS only: add to `nixos.system_packages` (apply with `dcli sync`)
 
 ### `dcli remove <package>`
 Remove package with pacman (doesn't remove from config)
+- `--system` - NixOS only: remove from the managed system package list
+
+### `dcli build` (NixOS only)
+Regenerate `~/.config/dcli/nixos/dcli-system.nix` and run `nixos-rebuild`
+- `dcli build` / `dcli build switch` - Regenerate + `nixos-rebuild switch`
+- `dcli build boot|test|build|dry` - Other nixos-rebuild actions
+- `dcli build rollback` - Previous system generation
+- `dcli build update` - `nixos-rebuild switch --upgrade`
+- `dcli build status` - Integration status, flake pins, drift
+
+### `dcli init --nixos`
+Adopt an existing dcli config on NixOS (never overwrites host files).
+Generates `~/.config/dcli/nixos/{dcli-inputs,dcli-system}.nix` and prints the
+one `imports = [ … ]` line for `/etc/nixos/configuration.nix`.
+
+### `dcli sync` on NixOS
+With `nix.nixos_enabled = true`, sync runs nix profile packages, module hooks,
+regenerates the NixOS module, then `nixos-rebuild switch`.
+- `--no-system` - Skip the nixos-rebuild switch step
 
 ### `dcli status`
 Show current configuration and sync status

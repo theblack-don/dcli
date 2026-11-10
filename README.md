@@ -272,7 +272,7 @@ Build requirements:
 
 ### Developer build with distrobox
 
-For local development, `build.sh` builds inside a Fedora distrobox container and installs to `~/.local/bin`, so no host Rust toolchain is required:
+For local development, `build.sh` builds inside a distrobox container (Fedora by default) and installs to `~/.local/bin`, so no host Rust toolchain is required. The script works from Fedora, Debian/Ubuntu, and Arch hosts, and supports Debian/Ubuntu-based container images via `DCLI_BUILD_IMAGE`:
 
 ```bash
 ./build.sh              # build, then prompt to install
@@ -280,7 +280,7 @@ For local development, `build.sh` builds inside a Fedora distrobox container and
 ./build.sh --system     # install to /usr/local/bin with sudo
 ```
 
-Override the container with `DCLI_BUILD_IMAGE` and `DCLI_BUILD_CONTAINER`. Because `~/.local/bin` usually takes precedence over `/usr/bin`, a development build shadows a system or COPR installation.
+Override the container with `DCLI_BUILD_IMAGE` and `DCLI_BUILD_CONTAINER`. If you change the image, remove the old container first (`distrobox rm dcli-builder`). Because `~/.local/bin` usually takes precedence over `/usr/bin`, a development build shadows a system or COPR installation.
 
 ### Verify the installation
 
@@ -386,9 +386,46 @@ Nix support has three independent parts:
 |---|---|---|
 | **Nix as a package source** | Installs packages from nixpkgs or named flakes using `nix profile` | `nix_packages`, `nix_flakes`, `nix_gui_packages`, `nix_wrapped_packages` |
 | **Nix-based configuration** | Uses `.nix` files for hosts and modules | `dcli init --nix`, `config.nix`, `hosts/*.nix`, `modules/*.nix` |
+| **NixOS system** | Generates a NixOS module for system packages/services and runs `nixos-rebuild` | `nix.nixos_enabled`, `nixos.system_packages`, `nixos.config`, `dcli build` |
 | **Home Manager** | Manages the user environment through Home Manager | `home_manager_enabled`, `dcli init --nix-init` |
 
 You can use Nix packages without Home Manager, or use Home Manager for a fully declarative user profile. Nix-based host files can be used with either package mode.
+
+### NixOS without Home Manager
+
+dcli can manage a NixOS system directly: system packages, services and flake
+NixOS modules are written to a generated module
+(`~/.config/dcli/nixos/dcli-system.nix`) that `/etc/nixos/configuration.nix`
+imports with one line, while user applications stay on `nix profile`.
+
+```nix
+nix = {
+  enabled = true;
+  nixos_enabled = true;
+  nix_profile_enabled = true;
+  home_manager_enabled = false;
+};
+
+nixos = {
+  system_packages = [ "wireguard-tools" ];
+  config = ''
+    { pkgs, ... }: { services.printing.enable = true; }
+  '';
+};
+```
+
+`dcli sync` then reconciles the nix profile, regenerates the module and runs
+`nixos-rebuild switch`. `dcli build switch|boot|test|dry|rollback|update|status`
+wraps `nixos-rebuild`; `dcli init --nixos` scaffolds/adopts the integration.
+When `nom` (nix-output-monitor) is on `PATH` and the output is a terminal,
+dcli pipes the build through it for a live build tree
+(add `"nix-output-monitor"` to `nix_packages`). dcli refreshes sudo
+credentials first, so nom's redraw cannot hide the password prompt; if sudo
+still needs to prompt, it falls back to plain `nixos-rebuild` output.
+
+See [docs/NIXOS.md](docs/NIXOS.md) for the full reference and
+[docs/NIXOS-MIGRATION.md](docs/NIXOS-MIGRATION.md) for reusing an existing
+`/home` partition on a fresh NixOS install.
 
 > **Nix is optional.** dcli works normally without Nix; when `config.nix` exists but `nix` is not installed, dcli falls back to `config.yaml`.
 
@@ -806,7 +843,9 @@ How you declare nix packages depends on the config format:
 | `nix_gui_packages` | GUI apps intended for the Nix-provided graphics stack | Nix files: `false`; YAML: set `wrapper: false` explicitly |
 | `nix_wrapped_packages` | GUI apps wrapped to use the host GPU libraries (nixGL-style) | `true` |
 
-In standalone profile mode, dcli also creates launcher scripts in `~/.local/bin/` and desktop entries in `~/.local/share/applications/` for GUI packages. For wrapped packages, host graphics libraries are symlinked into `~/.local/share/dcli/nix-gui-libs/`.
+In standalone profile mode, dcli also creates launcher scripts in `~/.local/bin/` and desktop entries in `~/.local/share/applications/` for GUI packages. For wrapped packages, host graphics libraries are symlinked into `~/.local/share/dcli/nix-gui-libs/`. When the current host's nix profile does not contain a wrapped package — for example, when the same home directory is shared with a non-nix distro — the launcher falls back to the distro-provided binary on `PATH`.
+
+Wrapped launchers are GPU-vendor aware. Each time the app starts, the wrapper detects the installed GPU from the PCI display controllers: AMD/Intel systems pin the Mesa EGL vendor plus the radeon/intel Vulkan ICD, while single-GPU NVIDIA systems use the proprietary driver. Detection happens at launch rather than at sync time, so a home directory shared between machines with different GPUs keeps working without re-syncing. NVIDIA-only libraries are still linked when present; the vendor override prevents them from being selected on AMD/Intel.
 
 Choose `nix_wrapped_packages` when the Nix graphics stack cannot create a GL context, which is common on NVIDIA systems after a driver update. Use `nix_gui_packages` for apps that work with the Nix stack.
 

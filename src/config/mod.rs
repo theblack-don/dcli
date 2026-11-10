@@ -151,6 +151,10 @@ pub struct Config {
     #[serde(default)]
     pub nix: NixConfig,
 
+    /// NixOS system configuration generated into configuration.nix
+    #[serde(default)]
+    pub nixos: NixosConfig,
+
     /// NVIDIA driver update protection (Fedora/dnf only)
     #[serde(default)]
     pub nvidia: NvidiaConfig,
@@ -187,8 +191,19 @@ pub struct NixFlakeInput {
     /// Inputs that should follow another input. In Home Manager flake mode this
     /// is written as `inputs.<name>.inputs.<key>.follows = "<value>";`. In
     /// standalone profile mode it becomes `--override-input <key> <value>`.
+    /// Not supported for NixOS system modules (getFlake has no override).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub follows: BTreeMap<String, String>,
+
+    /// Import this flake's `nixosModules.default` into the generated NixOS
+    /// system module (and expose it as a `getFlake` binding in
+    /// `dcli-inputs.nix`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nixos_module: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl NixFlakeInput {
@@ -286,6 +301,12 @@ pub struct NixConfig {
     #[serde(default)]
     pub nix_profile_enabled: bool,
 
+    /// Manage this NixOS system through a generated NixOS module that
+    /// `configuration.nix` imports. `dcli sync` regenerates the module and
+    /// runs `nixos-rebuild switch`.
+    #[serde(default)]
+    pub nixos_enabled: bool,
+
     /// Use flakes instead of channels
     #[serde(default)]
     pub flake_enabled: bool,
@@ -305,11 +326,34 @@ impl Default for NixConfig {
             enabled: false,
             home_manager_enabled: false,
             nix_profile_enabled: false,
+            nixos_enabled: false,
             flake_enabled: false,
             nixpkgs_channel: default_nixpkgs_channel(),
             home_manager_channel: default_hm_channel(),
         }
     }
+}
+
+/// NixOS system-side configuration generated into the dcli-managed NixOS
+/// module. The generated module is imported once from configuration.nix:
+///
+/// ```nix
+/// imports = [ /home/<user>/.config/dcli/nixos/dcli-system.nix ];
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NixosConfig {
+    /// Packages installed declaratively into `environment.systemPackages`.
+    /// Use this for software that needs system-level configuration; normal
+    /// user applications belong in `nix_packages` (nix profile).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system_packages: Vec<String>,
+
+    /// Raw NixOS module text contributed to the generated system module.
+    /// Must be a NixOS module: either a function (`{ pkgs, ... }: { ... }`)
+    /// or an attribute set. Use it for services, programs.*, systemd units,
+    /// xdg.portal, virtualisation, and anything else NixOS configures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<String>,
 }
 
 /// NVIDIA driver update protection (Fedora/dnf systems)
@@ -1280,6 +1324,8 @@ pub struct DynamicModule {
     pub nix_wrapped_packages: Vec<NixGuiPackage>,
     /// Named flake inputs referenced by nix package entries
     pub nix_flakes: BTreeMap<String, NixFlakeInput>,
+    /// NixOS system-side configuration contributed by this module
+    pub nixos: NixosConfig,
     pub deb_packages: Vec<String>,
     /// COPR repositories to enable before installing native packages
     pub copr_repos: Vec<String>,
@@ -1471,6 +1517,15 @@ impl ModuleStructure {
         match self {
             ModuleStructure::Nix(dyn_mod) => Some(&dyn_mod.nix_flakes),
             ModuleStructure::Directory(dir) => Some(&dir.manifest.nix_flakes),
+            _ => None,
+        }
+    }
+
+    /// Get NixOS system-side configuration contributed by this module.
+    pub fn nixos(&self) -> Option<&NixosConfig> {
+        match self {
+            ModuleStructure::Nix(dyn_mod) => Some(&dyn_mod.nixos),
+            ModuleStructure::Directory(dir) => Some(&dir.manifest.nixos),
             _ => None,
         }
     }
@@ -1668,6 +1723,10 @@ pub struct ModuleManifest {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub nix_flakes: BTreeMap<String, NixFlakeInput>,
 
+    /// NixOS system-side configuration contributed by this module.
+    #[serde(default)]
+    pub nixos: NixosConfig,
+
     /// Pre-install hook script path (relative to module directory)
     #[serde(default)]
     pub pre_install_hook: Option<String>,
@@ -1826,13 +1885,29 @@ impl ConfigPaths {
 
         let config_file = config_dir.join("config.yaml");
         let packages_dir = config_dir.join("packages");
-        let state_dir = config_dir.join("state");
+        let state_root = config_dir.join("state");
+
+        // State is per-host: a shared home directory may be used by several
+        // machines (piknix, fednix, nixnix, ...), and installed-package state
+        // from one machine must never drive sync decisions on another.
+        //
+        // Legacy global state files (state/*.yaml) are intentionally NOT
+        // migrated: they may describe a different machine sharing this home
+        // directory. They stay on disk untouched; delete them once verified.
+        let hostname = hostname::get()
+            .ok()
+            .and_then(|h| h.into_string().ok())
+            .filter(|h| !h.trim().is_empty())
+            .unwrap_or_else(|| "unknown".to_string());
+        let state_dir = state_root.join("hosts").join(&hostname);
+
         let state_file = state_dir.join("installed.yaml");
         let hooks_state_file = state_dir.join("hooks-executed.yaml");
         let services_state_file = state_dir.join("services-state.yaml");
         let defaults_state_file = state_dir.join("defaults-state.yaml");
         let theming_state_file = state_dir.join("theming-state.yaml");
-        let config_backups_dir = state_dir.join("config-backups");
+        // Config backups are host-independent snapshots of the config dir.
+        let config_backups_dir = state_root.join("config-backups");
 
         Ok(Self {
             config_dir,
@@ -1883,6 +1958,28 @@ impl ConfigPaths {
     /// Get the home-manager directory
     pub fn home_manager_dir(&self) -> PathBuf {
         self.config_dir.join("home-manager")
+    }
+
+    /// Get the directory holding dcli-generated NixOS files.
+    /// `configuration.nix` imports `<nixos_dir>/dcli-system.nix` once.
+    pub fn nixos_dir(&self) -> PathBuf {
+        self.config_dir.join("nixos")
+    }
+
+    /// Generated NixOS module imported by configuration.nix.
+    pub fn nixos_system_file(&self) -> PathBuf {
+        self.nixos_dir().join("dcli-system.nix")
+    }
+
+    /// Generated `builtins.getFlake` bindings imported by the system module.
+    pub fn nixos_inputs_file(&self) -> PathBuf {
+        self.nixos_dir().join("dcli-inputs.nix")
+    }
+
+    /// Extra system packages added imperatively with `dcli install --system`
+    /// (merged into `nixos.system_packages` when the module is generated).
+    pub fn nixos_system_packages_file(&self) -> PathBuf {
+        self.nixos_dir().join("system-packages.yaml")
     }
 
     /// Get the base packages file (supports both old and new structure)
@@ -2635,6 +2732,7 @@ pub fn load_module<P: AsRef<Path>>(path: P) -> Result<ModuleStructure> {
                 conflicts: Vec::new(),
                 copr_repos: Vec::new(),
                 nix_flakes: BTreeMap::new(),
+                nixos: Default::default(),
                 pre_install_hook: None,
                 post_install_hook: None,
                 hook_behavior: "ask".to_string(),
