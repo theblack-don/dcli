@@ -3241,7 +3241,7 @@ fn sync_nix_profile(paths: &ConfigPaths, config: &Config, dry_run: bool, json: b
             );
         }
     } else if !to_install.is_empty() {
-        crate::nix::nix_profile_install_packages(&to_install, json)?;
+        crate::nix::nix_profile_install_packages(&to_install, json, config.nix.allow_unfree)?;
     }
 
     if to_install.is_empty() && !json {

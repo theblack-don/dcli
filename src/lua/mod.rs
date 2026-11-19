@@ -1499,6 +1499,7 @@ fn extract_config(table: &Table) -> Result<Config> {
         let enabled: bool = nix_table.get("enabled").unwrap_or(false);
         let home_manager_enabled: bool = nix_table.get("home_manager_enabled").unwrap_or(false);
         let nix_profile_enabled: bool = nix_table.get("nix_profile_enabled").unwrap_or(false);
+        let allow_unfree: bool = nix_table.get("allow_unfree").unwrap_or(false);
         let nixos_enabled: bool = nix_table.get("nixos_enabled").unwrap_or(false);
         let flake_enabled: bool = nix_table.get("flake_enabled").unwrap_or(false);
         let nixpkgs_channel: String = nix_table.get("nixpkgs_channel").unwrap_or_else(|_| "nixpkgs-unstable".to_string());
@@ -1507,6 +1508,7 @@ fn extract_config(table: &Table) -> Result<Config> {
             enabled,
             home_manager_enabled,
             nix_profile_enabled,
+            allow_unfree,
             nixos_enabled,
             flake_enabled,
             nixpkgs_channel,

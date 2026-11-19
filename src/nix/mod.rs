@@ -1964,6 +1964,7 @@ pub fn is_nix_profile_package_installed(pkg: &str) -> bool {
 pub fn nix_profile_install_packages(
     packages: &[ResolvedNixPackage],
     json: bool,
+    allow_unfree: bool,
 ) -> Result<Vec<String>> {
     let mut installed = Vec::new();
     let mut failed = Vec::new();
@@ -1977,6 +1978,10 @@ pub fn nix_profile_install_packages(
         let mut command = Command::new("nix");
         command.arg("profile").arg("add");
         command.args(&pkg.profile_extra_args);
+        if allow_unfree {
+            command.arg("--impure");
+            command.env("NIXPKGS_ALLOW_UNFREE", "1");
+        }
         let status = command
             .arg(installable)
             .stdin(std::process::Stdio::inherit())
@@ -2035,14 +2040,19 @@ pub fn nix_profile_remove_packages(packages: &[&str], json: bool) -> Result<()> 
 }
 
 /// Upgrade all nix profile packages
-pub fn nix_profile_upgrade(json: bool) -> Result<bool> {
+pub fn nix_profile_upgrade(json: bool, allow_unfree: bool) -> Result<bool> {
     if !json {
         println!("  {} Upgrading nix profile packages...", "→".blue());
     }
 
     // Use --all to upgrade all packages in the profile (not just the default set)
-    let status = Command::new("nix")
-        .args(["profile", "upgrade", "--all"])
+    let mut command = Command::new("nix");
+    command.args(["profile", "upgrade", "--all"]);
+    if allow_unfree {
+        command.arg("--impure");
+        command.env("NIXPKGS_ALLOW_UNFREE", "1");
+    }
+    let status = command
         .stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::inherit())
         .stderr(std::process::Stdio::inherit())

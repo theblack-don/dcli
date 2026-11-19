@@ -653,6 +653,7 @@ The `nix` block controls how dcli uses Nix. It is separate from the package list
 | `enabled` | `false` | Marks Nix as enabled for update checks and integration. Set to `true` when using Nix. |
 | `home_manager_enabled` | `false` | Runs `home-manager switch` during `dcli sync` and uses Home Manager to install nix packages. |
 | `nix_profile_enabled` | `false` | Installs packages with `nix profile` (standalone mode, no Home Manager). Ignored when `home_manager_enabled = true`. |
+| `allow_unfree` | `false` | Adds `--impure` and `NIXPKGS_ALLOW_UNFREE=1` to `nix profile add/upgrade` so the profile can install unfree packages. Ignored for system packages and Home Manager mode. |
 | `flake_enabled` | `false` | Uses flake mode for Home Manager (`flake.nix` + `flake.lock`) instead of channels. |
 | `nixpkgs_channel` | `nixpkgs-unstable` | Channel used when Home Manager is installed in channel mode. |
 | `home_manager_channel` | `release-25.05` | Home Manager channel used when installing Home Manager in channel mode. |

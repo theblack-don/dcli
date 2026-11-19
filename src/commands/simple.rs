@@ -89,7 +89,8 @@ fn install_nixos(
     }
 
     let spec = crate::nix::resolve_nix_package(&std::collections::BTreeMap::new(), package)?;
-    let installed = crate::nix::nix_profile_install_packages(&[spec], false)?;
+    let installed =
+        crate::nix::nix_profile_install_packages(&[spec], false, config.nix.allow_unfree)?;
     if installed.is_empty() {
         anyhow::bail!("Failed to install nix package: {}", package);
     }

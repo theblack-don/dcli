@@ -301,6 +301,12 @@ pub struct NixConfig {
     #[serde(default)]
     pub nix_profile_enabled: bool,
 
+    /// Allow unfree packages in standalone `nix profile` installs/upgrades by
+    /// passing `--impure` and `NIXPKGS_ALLOW_UNFREE=1`. Does not affect system
+    /// packages, which follow the NixOS nixpkgs config.
+    #[serde(default)]
+    pub allow_unfree: bool,
+
     /// Manage this NixOS system through a generated NixOS module that
     /// `configuration.nix` imports. `dcli sync` regenerates the module and
     /// runs `nixos-rebuild switch`.
@@ -326,6 +332,7 @@ impl Default for NixConfig {
             enabled: false,
             home_manager_enabled: false,
             nix_profile_enabled: false,
+            allow_unfree: false,
             nixos_enabled: false,
             flake_enabled: false,
             nixpkgs_channel: default_nixpkgs_channel(),

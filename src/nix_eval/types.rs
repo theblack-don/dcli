@@ -386,6 +386,8 @@ pub struct NixNixConfigRaw {
     #[serde(default)]
     pub nix_profile_enabled: bool,
     #[serde(default)]
+    pub allow_unfree: bool,
+    #[serde(default)]
     pub nixos_enabled: bool,
     #[serde(default)]
     pub flake_enabled: bool,
@@ -869,6 +871,7 @@ impl NixConfigRaw {
                 enabled: n.enabled,
                 home_manager_enabled: n.home_manager_enabled,
                 nix_profile_enabled: n.nix_profile_enabled,
+                allow_unfree: n.allow_unfree,
                 nixos_enabled: n.nixos_enabled,
                 flake_enabled: n.flake_enabled,
                 nixpkgs_channel: n
@@ -1220,5 +1223,37 @@ mod tests {
             config.nix_flakes["helium"].url,
             "github:amaanq/helium-flake"
         );
+    }
+
+    #[test]
+    fn test_nix_config_allow_unfree_is_loaded() {
+        let raw: NixConfigRaw = serde_json::from_str(
+            r#"{
+                "host": "fedora",
+                "nix": {
+                    "enabled": true,
+                    "nix_profile_enabled": true,
+                    "allow_unfree": true
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let config = raw.to_config();
+        assert!(config.nix.allow_unfree);
+
+        let raw: NixConfigRaw = serde_json::from_str(
+            r#"{
+                "host": "fedora",
+                "nix": {
+                    "enabled": true,
+                    "nix_profile_enabled": true
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let config = raw.to_config();
+        assert!(!config.nix.allow_unfree);
     }
 }

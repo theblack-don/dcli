@@ -43,7 +43,7 @@ pub fn run(
             && config.nix.nix_profile_enabled
             && !config.nix.home_manager_enabled
         {
-            crate::nix::nix_profile_upgrade(json)?;
+            crate::nix::nix_profile_upgrade(json, config.nix.allow_unfree)?;
         }
 
         if config.nix.nixos_enabled {
@@ -256,7 +256,7 @@ pub fn run(
                 println!();
             }
 
-            match nix::nix_profile_upgrade(false) {
+            match nix::nix_profile_upgrade(false, config.nix.allow_unfree) {
                 Ok(true) => {
                     println!();
                     println!("{}", "✓ Nix Profile update complete!".green());
