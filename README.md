@@ -17,11 +17,13 @@
   - [Arch Linux](#arch-linux)
   - [Fedora](#fedora)
   - [Debian/Ubuntu](#debianubuntu)
+  - [NixOS](#nixos)
   - [Manual build](#manual-build)
   - [Developer build with distrobox](#developer-build-with-distrobox)
 - [Quick start](#quick-start)
 - [Nix integration](#nix-integration)
   - [How dcli uses Nix](#how-dcli-uses-nix)
+  - [NixOS without Home Manager](#nixos-without-home-manager)
   - [Install Nix](#install-nix)
   - [Enable the required Nix features](#enable-the-required-nix-features)
   - [Add a nixpkgs channel](#add-a-nixpkgs-channel)
@@ -250,6 +252,99 @@ sudo apt install fzf flatpak xdg-utils git
 > **Note:** The AUR package is Arch-only. Debian/Ubuntu users can use the APT
 > repository, the `.deb`, or build from source.
 
+### NixOS
+
+dcli ships a flake, so no host Rust toolchain is needed to install or build it on NixOS.
+
+#### Nix profile
+
+Enable flakes in `/etc/nixos/configuration.nix`:
+
+```nix
+nix.settings.experimental-features = [ "nix-command" "flakes" ];
+```
+
+Rebuild once to apply the setting (`sudo nixos-rebuild switch`). For a non-NixOS Nix installation, use the equivalent in `/etc/nix/nix.conf`:
+
+```ini
+experimental-features = nix-command flakes
+```
+
+Install dcli and check the version:
+
+```bash
+nix profile install gitlab:theblackdon/dcli
+dcli --version
+```
+
+Update or remove it:
+
+```bash
+nix profile upgrade --all
+nix profile remove dcli
+```
+
+To build from a local checkout instead:
+
+```bash
+git clone https://gitlab.com/theblackdon/dcli.git
+cd dcli
+nix build
+./result/bin/dcli --version
+nix profile install .
+```
+
+`./build-nix.sh` is a nix-shell alternative that builds the release binary and installs it to `~/.local/bin`.
+
+#### NixOS system build
+
+Add the flake as an input and install its package from `environment.systemPackages`:
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    dcli.url = "gitlab:theblackdon/dcli";
+    dcli.inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs = { self, nixpkgs, dcli }: {
+    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ./configuration.nix
+        ({ pkgs, ... }: {
+          environment.systemPackages = [
+            dcli.packages.${pkgs.stdenv.hostPlatform.system}.default
+          ];
+        })
+      ];
+    };
+  };
+}
+```
+
+With a traditional `/etc/nixos/configuration.nix`, fetch the flake directly:
+
+```nix
+{ config, pkgs, ... }:
+
+let
+  dcli = builtins.getFlake "gitlab:theblackdon/dcli";
+in
+{
+  nix.settings.experimental-features = [ "nix-command" "flakes" ];
+
+  environment.systemPackages = [
+    dcli.packages.${pkgs.stdenv.hostPlatform.system}.default
+  ];
+}
+```
+
+Installing the dcli binary is separate from enabling NixOS system management.
+See [NixOS without Home Manager](#nixos-without-home-manager) for declaratively
+managing system packages and services.
+
 ### Manual build
 
 Build from source on any supported distribution:
@@ -398,6 +493,8 @@ NixOS modules are written to a generated module
 (`~/.config/dcli/nixos/dcli-system.nix`) that `/etc/nixos/configuration.nix`
 imports with one line, while user applications stay on `nix profile`.
 
+A host config enabling NixOS integration looks like this:
+
 ```nix
 nix = {
   enabled = true;
@@ -414,14 +511,69 @@ nixos = {
 };
 ```
 
+#### Setup
+
+1. Enable flakes in `/etc/nixos/configuration.nix`, then rebuild once (`sudo nixos-rebuild switch`) so the setting takes effect:
+
+   ```nix
+   nix.settings.experimental-features = [ "nix-command" "flakes" ];
+   ```
+
+2. Run `dcli init --nixos`. It requires `/etc/NIXOS`, creates `config.nix` and `hosts/<hostname>.nix` if they are missing, and never overwrites existing files. This mode requires Nix config files; convert an existing YAML or Lua config first.
+
+3. Add the printed line to `/etc/nixos/configuration.nix`:
+
+   ```nix
+   imports = [ /home/<user>/.config/dcli/nixos/dcli-system.nix ];
+   ```
+
+4. Validate and apply the configuration:
+
+   ```bash
+   dcli validate
+   dcli sync --dry-run
+   dcli sync
+   ```
+
 `dcli sync` then reconciles the nix profile, regenerates the module and runs
-`nixos-rebuild switch`. `dcli build switch|boot|test|dry|rollback|update|status`
-wraps `nixos-rebuild`; `dcli init --nixos` scaffolds/adopts the integration.
+`nixos-rebuild switch`; `dcli sync --no-system` skips the rebuild.
 When `nom` (nix-output-monitor) is on `PATH` and the output is a terminal,
 dcli pipes the build through it for a live build tree
 (add `"nix-output-monitor"` to `nix_packages`). dcli refreshes sudo
 credentials first, so nom's redraw cannot hide the password prompt; if sudo
 still needs to prompt, it falls back to plain `nixos-rebuild` output.
+
+#### Build commands
+
+| Command | Runs |
+|---|---|
+| `dcli build` | `nixos-rebuild switch` |
+| `dcli build switch` | `nixos-rebuild switch` |
+| `dcli build boot` | `nixos-rebuild boot` |
+| `dcli build test` | `nixos-rebuild test` |
+| `dcli build build` | `nixos-rebuild build` |
+| `dcli build dry` | `nixos-rebuild dry-build` |
+| `dcli build rollback` | `nixos-rebuild switch --rollback` |
+| `dcli build update` | `nixos-rebuild switch --upgrade` |
+| `dcli build status` | Integration status, pins, and drift |
+
+Each build command regenerates the NixOS module first; `dcli build rollback`
+switches straight to the previous generation. `dcli build` only exists on
+NixOS and requires `nix.nixos_enabled = true`.
+
+#### Imperative system packages
+
+```bash
+dcli install --system wireguard-tools   # tracked in ~/.config/dcli/nixos/system-packages.yaml
+dcli remove --system wireguard-tools
+```
+
+`dcli install --system` adds the package to the managed list, which is applied
+on the next `dcli sync`; `dcli remove --system` removes it from that list.
+
+> The generated files must be readable by root during evaluation. Keep
+> `~/.config` world-readable (the default), or move the generated files under
+> `/etc/nixos/` and adjust the import path.
 
 See [docs/NIXOS.md](docs/NIXOS.md) for the full reference and
 [docs/NIXOS-MIGRATION.md](docs/NIXOS-MIGRATION.md) for reusing an existing
@@ -687,6 +839,9 @@ Nix config files are evaluated with the external `nix` binary. Commands that nee
 ### Standalone nix profile mode
 
 Use this mode when you want packages from nixpkgs without adopting Home Manager.
+
+This mode also works alongside NixOS system management (`nix.nixos_enabled =
+true`); `dcli sync --no-system` skips the final `nixos-rebuild switch`.
 
 Set these values in the host config:
 
