@@ -1530,13 +1530,39 @@ modules/hyprland/
 dotfiles:
   - source: .zshrc
     target: ~/.zshrc
-  - source: .bashrc
-    target: ~/.bashrc
   - source: config/starship.toml
     target: ~/.config/starship.toml
 ```
 
-**Hybrid mode** — use both. Explicit entries take precedence for the same target:
+Each entry supports optional `mode`, `ignore`, and `on_conflict` fields:
+
+```yaml
+dotfiles:
+  # Link one file (default)
+  - source: .zshrc
+    target: ~/.zshrc
+
+  # Create real directories and link only the files inside them
+  - source: trees/nvim
+    target: ~/.config/nvim
+    mode: tree
+    ignore:
+      - "plugin/**"
+      - "*.log"
+
+  # Keep a real copy; dcli refuses to overwrite local edits
+  - source: config/starship.toml
+    target: ~/.config/starship.toml
+    mode: copy
+
+  # Refuse to touch an existing real path instead of backing it up
+  - source: config/kitty
+    target: ~/.config/kitty
+    on_conflict: abort
+```
+
+**Hybrid mode** — use both. The same target may not be provided by both
+`dotfiles_sync` and an explicit entry; that is a hard error.
 
 ```yaml
 dotfiles_sync: true
@@ -1547,13 +1573,24 @@ dotfiles:
     target: ~/.zshrc
 ```
 
-dcli detects conflicts when multiple modules target the same path, backs up existing files before creating symlinks, and can prune dotfiles from disabled modules:
+dcli tracks ownership in state, detects conflicts when multiple modules target
+the same path, backs up existing files before creating symlinks, and can prune
+dotfiles from disabled modules:
 
 ```bash
+dcli dotfiles status          # read-only drift report
+dcli dotfiles diff            # expected vs live
+dcli dotfiles apply --dry-run # preview the plan
+dcli dotfiles apply           # link, heal, or back up as needed
+dcli dotfiles doctor          # check state and repair links
 dcli sync
-dcli sync --force-dotfiles
-dcli sync --prune
+dcli sync --dry-run           # includes the dotfile plan
+dcli sync --force-dotfiles    # replace foreign links
+dcli sync --prune             # remove links owned by disabled modules
 ```
+
+Backups live under `state/hosts/<host>/dotfiles-backups/`. They are never
+deleted by prune; restore one explicitly with `dcli dotfiles restore`.
 
 A dotfiles-only module needs no packages:
 
@@ -1562,6 +1599,9 @@ A dotfiles-only module needs no packages:
 description: Personal dotfiles
 dotfiles_sync: true
 ```
+
+See [docs/DOTFILES.md](docs/DOTFILES.md) for ownership rules, conflict
+policies, the full command surface, and troubleshooting.
 
 ### Lua configuration
 
@@ -2059,7 +2099,7 @@ dcli sync --prune               # Remove packages no longer declared
 dcli sync --force               # Skip confirmation prompts
 dcli sync --no-backup           # Skip automatic config backup
 dcli sync --no-hooks            # Skip post-install hooks
-dcli sync --force-dotfiles      # Recreate dotfile symlinks
+dcli sync --force-dotfiles      # Replace foreign dotfile links
 dcli sync --auto-commit         # Commit changes after success
 
 dcli module list

@@ -533,6 +533,12 @@ pub struct NixModuleRaw {
 pub struct NixDotfileEntry {
     pub source: String,
     pub target: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub ignore: Vec<String>,
+    #[serde(default)]
+    pub on_conflict: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1104,6 +1110,9 @@ impl NixModuleRaw {
                 .map(|d| DotfileEntry {
                     source: d.source,
                     target: d.target,
+                    mode: d.mode,
+                    ignore: d.ignore,
+                    on_conflict: d.on_conflict,
                 })
                 .collect(),
             author: self.author,

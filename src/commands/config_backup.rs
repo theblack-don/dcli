@@ -497,7 +497,12 @@ pub fn restore_config(paths: &ConfigPaths, backup_name: Option<String>, json: bo
     }
 
     let restored_config = load_config(paths)?;
-    crate::dotfiles::sync_dotfiles(paths, &restored_config, true, json)?;
+    // Show the restored state first, then apply with the default conflict
+    // policy. Forcing here would silently replace foreign links.
+    if !json {
+        crate::commands::dotfiles::print_status_summary(paths, &restored_config, false)?;
+    }
+    crate::dotfiles::sync_dotfiles(paths, &restored_config, false, json)?;
 
     if !json {
         println!("{}", "✓ Dotfiles re-symlinked".green());

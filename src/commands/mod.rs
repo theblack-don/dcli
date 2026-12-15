@@ -1,6 +1,7 @@
 pub mod backup;
 pub mod build;
 pub mod config_backup;
+pub mod dotfiles;
 pub mod edit;
 pub mod find;
 pub mod forget;

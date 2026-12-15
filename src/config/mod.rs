@@ -1819,6 +1819,18 @@ pub struct DotfileEntry {
 
     /// Target path (supports ~ expansion)
     pub target: String,
+
+    /// Sync mode: "link" (default), "tree", or "copy"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+
+    /// Glob patterns to ignore in tree mode
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<String>,
+
+    /// Conflict policy: "backup" (default) or "abort"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_conflict: Option<String>,
 }
 
 /// State file tracking installed packages
@@ -2941,6 +2953,16 @@ pub fn validate_module(module: &ModuleStructure, module_name: &str) -> ModuleVal
                     .push("Module has no description".to_string());
             }
 
+            let (dotfile_errors, dotfile_warnings) =
+                crate::dotfiles::manifest::validate_entries_for_module(
+                    &dir.root,
+                    &dir.manifest.dotfiles,
+                    dir.manifest.dotfiles_sync == Some(true),
+                );
+            result.errors.extend(dotfile_errors);
+            result.warnings.extend(dotfile_warnings);
+            warn_unknown_dotfile_keys(dir, &mut result);
+
             // Validate package files exist and are non-empty
             if dir.package_lists.is_empty() {
                 result
@@ -3198,6 +3220,43 @@ pub fn validate_module(module: &ModuleStructure, module_name: &str) -> ModuleVal
     }
 
     result
+}
+
+/// Warn about keys serde silently ignores in YAML dotfile entries.
+fn warn_unknown_dotfile_keys(dir: &DirectoryModule, result: &mut ModuleValidationResult) {
+    let path = dir.root.join("module.yaml");
+    if !path.exists() {
+        return;
+    }
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&content) else {
+        return;
+    };
+    let Some(mapping) = value.as_mapping() else {
+        return;
+    };
+    let Some(dotfiles) = mapping.get("dotfiles").and_then(|value| value.as_sequence()) else {
+        return;
+    };
+
+    for (index, entry) in dotfiles.iter().enumerate() {
+        let Some(entry) = entry.as_mapping() else {
+            continue;
+        };
+        for key in entry.keys() {
+            let Some(key) = key.as_str() else {
+                continue;
+            };
+            if !matches!(key, "source" | "target" | "mode" | "ignore" | "on_conflict") {
+                result.warnings.push(format!(
+                    "dotfiles[{}] has unknown key '{}' (ignored)",
+                    index, key
+                ));
+            }
+        }
+    }
 }
 
 /// Load state file

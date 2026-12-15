@@ -1222,6 +1222,10 @@ pub fn run(
                     }
 
                     println!();
+                    println!("{}", "=== Dotfile Plan ===".blue());
+                    crate::dotfiles::print_dotfiles_plan(paths, &config, force_dotfiles, false)?;
+
+                    println!();
                     println!("{}", "Dry run - no changes made".blue());
                 }
                 return Ok(());
@@ -1569,9 +1573,11 @@ pub fn run(
             }
 
             println!();
+            println!("{}", "=== Dotfile Plan ===".blue());
+            crate::dotfiles::print_dotfiles_plan(paths, &config, force_dotfiles, false)?;
+
+            println!();
             println!("{}", "Dry run - no changes made".blue());
-            // Still run dotfiles sync in dry-run to show what would happen
-            // (dotfiles sync doesn't have dry-run support yet, so skip for now)
             return Ok(());
         }
     }

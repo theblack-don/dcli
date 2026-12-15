@@ -82,6 +82,12 @@ enum Commands {
     /// Show current configuration and sync status
     Status,
 
+    /// Manage dotfiles (status, diff, apply, unlink, restore)
+    Dotfiles {
+        #[command(subcommand)]
+        action: commands::dotfiles::DotfilesAction,
+    },
+
     /// Sync packages to match configuration
     Sync {
         /// Preview changes without applying
@@ -104,7 +110,7 @@ enum Commands {
         #[arg(long)]
         no_hooks: bool,
 
-        /// Force re-sync dotfiles even if already synced
+        /// Replace foreign dotfile links and local copy edits
         #[arg(long)]
         force_dotfiles: bool,
 
@@ -561,6 +567,19 @@ fn main() -> Result<()> {
         }
         Commands::Status => {
             commands::status::run(&paths, cli.json)?;
+        }
+        Commands::Dotfiles { action } => {
+            match commands::dotfiles::run(&paths, action, cli.json) {
+                Ok(code) => {
+                    if code != 0 {
+                        std::process::exit(code);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Error: {:#}", err);
+                    std::process::exit(2);
+                }
+            }
         }
         Commands::Module { action } => match action {
             ModuleAction::List => {

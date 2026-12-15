@@ -1,608 +1,903 @@
 use anyhow::{Context, Result};
 use colored::*;
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::fs as unix_fs;
 use std::path::{Path, PathBuf};
 
-use crate::config::{load_module, Config, ConfigPaths};
+use crate::config::{Config, ConfigPaths};
 
-/// State file tracking which dotfiles have been backed up
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct DotfilesState {
-    /// List of backed up dotfile paths
-    #[serde(default)]
-    pub backed_up: Vec<BackedUpDotfile>,
+pub mod backup;
+pub mod manifest;
+pub mod plan;
+pub mod state;
+
+pub use manifest::{
+    home_dir, load_manifest, DotfileMode, Manifest, ManifestPaths, OnConflict, ResolvedDotfile,
+};
+pub use plan::{ActionKind, ApplyReport, Plan, PlanOptions, PlannedAction};
+pub use state::{BackupRecord, DotfilesState, ManagedDotfile, StateLock};
+
+#[derive(Debug, Clone, Copy)]
+pub struct ApplyOptions {
+    pub force: bool,
+    pub no_backup: bool,
+    pub adopt_links: bool,
+    pub dry_run: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BackedUpDotfile {
-    /// The target path that was backed up (e.g., ~/.config/hypr)
-    pub target: String,
-
-    /// The backup path
-    pub backup: String,
-
-    /// Module that owns this dotfile
-    pub module: String,
-
-    /// Timestamp of backup
-    pub backed_up_at: String,
+impl Default for ApplyOptions {
+    fn default() -> Self {
+        Self {
+            force: false,
+            no_backup: false,
+            adopt_links: false,
+            dry_run: false,
+        }
+    }
 }
 
-/// Runtime structure for a resolved dotfile (source and target paths)
-#[derive(Debug, Clone)]
-struct ResolvedDotfile {
-    /// Absolute path to source file/directory in the module
-    source: PathBuf,
-
-    /// Absolute path to target location in filesystem
-    target: PathBuf,
-
-    /// Name of the module that owns this dotfile
-    module_name: String,
+/// Collect the manifest, load state, and build a read-only plan.
+pub fn plan_dotfiles(
+    paths: &ConfigPaths,
+    config: &Config,
+    options: &PlanOptions,
+) -> Result<(Manifest, DotfilesState, Plan)> {
+    let manifest = load_manifest(paths, config)?;
+    let state = state::load_state(paths)?;
+    let home = manifest::canonical_home()?;
+    let modules_dir = paths.modules_dir();
+    let planned = plan::build_plan(&manifest, &state, &modules_dir, &home, options);
+    Ok((manifest, state, planned))
 }
 
-/// Tracks a conflict where multiple modules want to sync to the same target
-#[derive(Debug)]
-struct DotfileConflict {
-    /// The target path that has conflicts
-    target: PathBuf,
+/// Apply dotfiles through a locked, per-action state-saving executor.
+pub fn apply_dotfiles(
+    paths: &ConfigPaths,
+    config: &Config,
+    options: &ApplyOptions,
+    json: bool,
+) -> Result<ApplyReport> {
+    let manifest = load_manifest(paths, config)?;
 
-    /// List of (module_name, source_path) tuples that conflict
-    modules: Vec<(String, PathBuf)>,
+    if !manifest.is_valid() {
+        let mut report = ApplyReport::default();
+        report.errors = manifest.errors.clone();
+        report.warnings = manifest.warnings.clone();
+        if !json {
+            for warning in &report.warnings {
+                eprintln!("  {} {}", "⚠".yellow(), warning);
+            }
+            print_manifest_errors(&report.errors);
+        }
+        return Ok(report);
+    }
+
+    let home = manifest::canonical_home()?;
+    let modules_dir = paths.modules_dir();
+
+    let _lock = if options.dry_run {
+        None
+    } else {
+        Some(StateLock::acquire(paths)?)
+    };
+    let mut state = state::load_state(paths)?;
+
+    if !options.dry_run {
+        let adopted = plan::adopt_matching_links(
+            &manifest,
+            &mut state,
+            &modules_dir,
+            options.adopt_links,
+        );
+        if adopted > 0 {
+            state::save_state(paths, &state)?;
+            if !json {
+                println!(
+                    "  {} adopted {} existing symlink{}",
+                    "✓".green(),
+                    adopted,
+                    if adopted == 1 { "" } else { "s" }
+                );
+            }
+        }
+    }
+
+    let plan_options = PlanOptions {
+        force: options.force,
+        no_backup: options.no_backup,
+    };
+    let planned = plan::build_plan(&manifest, &state, &modules_dir, &home, &plan_options);
+
+    if options.dry_run {
+        print_plan(&manifest, &planned, json);
+        let mut report = ApplyReport::from_plan(&planned);
+        report.warnings.extend(manifest.warnings);
+        return Ok(report);
+    }
+
+    let mut report = plan::execute_plan(paths, &mut state, &planned, json)?;
+    report.warnings.extend(manifest.warnings);
+    // Persist migrations even when the plan contained only skips.
+    state::save_state(paths, &state)?;
+
+    if !json {
+        print_apply_summary(&report);
+    }
+
+    Ok(report)
 }
 
-/// Statistics for sync operation
-#[derive(Debug, Default)]
-struct SyncStats {
-    created: usize,
-    updated: usize,
-    skipped: usize,
-    backups: usize,
-}
-
-/// Sync dotfiles from all enabled modules using three-phase approach
-pub fn sync_dotfiles(paths: &ConfigPaths, config: &Config, force: bool, json: bool) -> Result<()> {
+/// Sync entry point used by `dcli sync` and config restore.
+pub fn sync_dotfiles(
+    paths: &ConfigPaths,
+    config: &Config,
+    force: bool,
+    json: bool,
+) -> Result<()> {
     if !json {
         println!();
         println!("{}", "Syncing dotfiles...".blue());
     }
 
-    // Phase 1: Collect all dotfiles from all enabled modules
-    let all_dotfiles = collect_all_dotfiles(paths, config)?;
+    let options = ApplyOptions {
+        force,
+        ..ApplyOptions::default()
+    };
+    let report = apply_dotfiles(paths, config, &options, json)?;
 
-    // Phase 2: Detect conflicts (errors if found)
-    detect_conflicts(&all_dotfiles)?;
-
-    // Phase 3: Perform sync (existing backup/symlink logic)
-    perform_sync(paths, &all_dotfiles, force, json)?;
-
-    Ok(())
-}
-
-/// Perform the actual sync operation for all dotfiles
-fn perform_sync(
-    paths: &ConfigPaths,
-    dotfiles: &[ResolvedDotfile],
-    force: bool,
-    json: bool,
-) -> Result<()> {
-    let home_dir = std::env::var("HOME").context("HOME environment variable not set")?;
-    let config_dir = PathBuf::from(&home_dir).join(".config");
-
-    // Ensure .config directory exists
-    if !config_dir.exists() {
-        fs::create_dir_all(&config_dir).context("Failed to create .config directory")?;
+    if !report.errors.is_empty() {
+        anyhow::bail!(
+            "Dotfile manifest has {} error(s); nothing was changed",
+            report.errors.len()
+        );
     }
-
-    // Load dotfiles state
-    let mut state = load_dotfiles_state(paths)?;
-    let mut stats = SyncStats::default();
-
-    // Process each dotfile
-    for df in dotfiles {
-        sync_single_dotfile(df, &mut state, &mut stats, force, json, paths)?;
-    }
-
-    // Save updated state
-    save_dotfiles_state(paths, &state)?;
-
-    // Print summary
-    if !json {
-        print_sync_summary(&stats);
-    }
-
-    Ok(())
-}
-
-/// Sync a single dotfile (create symlink with backup if needed)
-fn sync_single_dotfile(
-    df: &ResolvedDotfile,
-    state: &mut DotfilesState,
-    stats: &mut SyncStats,
-    force: bool,
-    json: bool,
-    paths: &ConfigPaths,
-) -> Result<()> {
-    let source = &df.source;
-    let target = &df.target;
-    let module_name = &df.module_name;
-
-    // Ensure parent directory exists
-    if let Some(parent) = target.parent() {
-        if !parent.exists() {
-            fs::create_dir_all(parent)
-                .context(format!("Failed to create parent directory: {:?}", parent))?;
-        }
-    }
-
-    // Get display name for output
-    let display_name = target
-        .file_name()
-        .unwrap_or(target.as_os_str())
-        .to_str()
-        .unwrap_or("?");
-
-    // Check if already backed up
-    let already_backed_up = state
-        .backed_up
-        .iter()
-        .any(|b| b.target == target.to_string_lossy().to_string() && b.module == *module_name);
-
-    // Handle existing target (including broken symlinks)
-    // Note: target.exists() returns false for broken symlinks, so we check is_symlink() first
-    if target.is_symlink() || target.exists() {
-        // Check if it's already a symlink pointing to our source
-        if target.is_symlink() {
-            if let Ok(link_target) = fs::read_link(target) {
-                if link_target == *source && !force {
-                    // Already correctly linked, skip (unless force is enabled)
-                    stats.skipped += 1;
-                    return Ok(());
-                }
-            }
-
-            // Symlink exists but points elsewhere (or force is enabled), remove it
-            fs::remove_file(target)
-                .context(format!("Failed to remove old symlink: {:?}", target))?;
-        } else {
-            // Real file/directory exists
-            if !already_backed_up {
-                // Create backup
-                let backup_path = create_backup_path(target);
-
-                if !json {
-                    println!(
-                        "  {} Backing up existing {}: {} -> {}",
-                        "↑".yellow(),
-                        if target.is_dir() { "directory" } else { "file" },
-                        display_name,
-                        backup_path.file_name().unwrap().to_str().unwrap()
-                    );
-                }
-
-                fs::rename(target, &backup_path).context(format!(
-                    "Failed to backup {:?} to {:?}",
-                    target, backup_path
-                ))?;
-
-                // Record backup in state
-                state.backed_up.push(BackedUpDotfile {
-                    target: target.to_string_lossy().to_string(),
-                    backup: backup_path.to_string_lossy().to_string(),
-                    module: module_name.clone(),
-                    backed_up_at: chrono::Utc::now().to_rfc3339(),
-                });
-
-                stats.backups += 1;
-            } else {
-                // Already backed up before, just remove
-                if target.is_dir() {
-                    fs::remove_dir_all(target)
-                        .context(format!("Failed to remove directory: {:?}", target))?;
-                } else {
-                    fs::remove_file(target)
-                        .context(format!("Failed to remove file: {:?}", target))?;
-                }
-            }
-        }
-    }
-
-    // Create symlink
-    unix_fs::symlink(source, target).context(format!(
-        "Failed to create symlink: {:?} -> {:?}",
-        target, source
-    ))?;
-
-    if !json {
-        println!(
-            "  {} {} -> {}",
-            "→".green(),
-            display_name,
-            source
-                .strip_prefix(&paths.config_dir)
-                .unwrap_or(source)
-                .display()
+    if !report.conflicts.is_empty() {
+        anyhow::bail!(
+            "{} dotfile conflict(s) need attention; run 'dcli dotfiles status'",
+            report.conflicts.len()
         );
     }
 
-    if already_backed_up {
-        stats.updated += 1;
-    } else {
-        stats.created += 1;
-    }
-
     Ok(())
 }
 
-/// Print summary of sync operation
-fn print_sync_summary(stats: &SyncStats) {
-    let total_processed = stats.created + stats.updated + stats.skipped + stats.backups;
-
-    if total_processed > 0 {
-        println!();
-
-        // Show actions taken (changes made)
-        let mut actions_shown = false;
-
-        if stats.created > 0 {
-            println!(
-                "  {} {} symlink{} created",
-                "✓".green(),
-                stats.created,
-                if stats.created == 1 { "" } else { "s" }
-            );
-            actions_shown = true;
+/// Print the plan without applying it (used by `sync --dry-run`).
+pub fn print_dotfiles_plan(
+    paths: &ConfigPaths,
+    config: &Config,
+    force: bool,
+    json: bool,
+) -> Result<()> {
+    let options = PlanOptions {
+        force,
+        no_backup: false,
+    };
+    let (manifest, _state, planned) = plan_dotfiles(paths, config, &options)?;
+    if !manifest.is_valid() {
+        if json {
+            print_plan(&manifest, &planned, true);
+        } else {
+            print_manifest_errors(&manifest.errors);
         }
+        anyhow::bail!(
+            "Dotfile manifest has {} error(s); nothing was changed",
+            manifest.errors.len()
+        );
+    }
+    print_plan(&manifest, &planned, json);
+    Ok(())
+}
 
-        if stats.updated > 0 {
-            println!(
-                "  {} {} symlink{} updated",
-                "✓".green(),
-                stats.updated,
-                if stats.updated == 1 { "" } else { "s" }
-            );
-            actions_shown = true;
-        }
-
-        if stats.backups > 0 {
-            println!(
-                "  {} {} backup{} created",
-                "✓".green(),
-                stats.backups,
-                if stats.backups == 1 { "" } else { "s" }
-            );
-            actions_shown = true;
-        }
-
-        // Show status information (dimmed to differentiate from actions)
-        if stats.skipped > 0 {
-            println!(
-                "  {} {} dotfile{} already in sync",
-                "✓".dimmed(),
-                stats.skipped,
-                if stats.skipped == 1 { "" } else { "s" }
-            );
-        }
-
-        // Show total summary if any actions were taken OR multiple items exist
-        if actions_shown || total_processed > 1 {
-            let total_symlinks = stats.created + stats.updated + stats.skipped;
-            println!(
-                "  {} {} total dotfile{} managed",
-                "⊙".blue(),
-                total_symlinks,
-                if total_symlinks == 1 { "" } else { "s" }
-            );
-        }
-    } else {
-        // No dotfiles found in any enabled module
-        println!("  {} No dotfiles configured", "ℹ".blue());
+fn print_manifest_errors(errors: &[String]) {
+    eprintln!("{}", "Dotfile configuration errors:".red().bold());
+    for error in errors {
+        eprintln!("  {} {}", "✗".red(), error);
     }
 }
 
-/// Remove dotfile symlinks for modules that are no longer enabled
-pub fn prune_dotfiles(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()> {
-    let _home_dir = std::env::var("HOME").context("HOME environment variable not set")?;
+fn print_plan(manifest: &Manifest, plan: &Plan, json: bool) {
+    if json {
+        let actions: Vec<serde_json::Value> = plan
+            .actions
+            .iter()
+            .map(|action| {
+                serde_json::json!({
+                    "action": action.kind.as_str(),
+                    "target": action.target.to_string_lossy(),
+                    "source": action.source.to_string_lossy(),
+                    "module": &action.module,
+                    "mode": action.mode.as_str(),
+                    "reason": &action.reason,
+                    "manual": &action.manual,
+                })
+            })
+            .collect();
+        let warnings: Vec<String> = plan
+            .warnings
+            .iter()
+            .chain(manifest.warnings.iter())
+            .cloned()
+            .collect();
+        let output = serde_json::json!({
+            "actions": actions,
+            "warnings": warnings,
+            "errors": &manifest.errors,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&output).unwrap_or_else(|_| "{}".to_string())
+        );
+        return;
+    }
 
-    // Load dotfiles state
-    let mut state = load_dotfiles_state(paths)?;
-
-    // Get set of currently enabled modules
-    let enabled_modules: HashSet<&str> =
-        config.enabled_modules.iter().map(|s| s.as_str()).collect();
-
-    let mut pruned_count = 0;
-    let mut kept_backups: Vec<BackedUpDotfile> = Vec::new();
-
-    // Check each backed up dotfile
-    for backed_up in &state.backed_up {
-        if !enabled_modules.contains(backed_up.module.as_str()) {
-            // Module no longer enabled, remove symlink if it exists
-            let target = PathBuf::from(&backed_up.target);
-
-            if target.exists() && target.is_symlink() {
-                fs::remove_file(&target)
-                    .context(format!("Failed to remove symlink: {:?}", target))?;
-
-                if !json {
-                    println!(
-                        "  {} Removed symlink: {}",
-                        "✗".yellow(),
-                        target.file_name().unwrap().to_str().unwrap()
-                    );
-                }
-
-                pruned_count += 1;
-            }
-
-            // Don't keep this backup record
-        } else {
-            kept_backups.push(backed_up.clone());
+    for action in plan
+        .actions
+        .iter()
+        .filter(|action| action.kind != ActionKind::Skip)
+    {
+        println!("  {} {}", plan_symbol(action.kind), action.target.display());
+        println!("      {} {}", "→".dimmed(), action.source.display());
+        println!("      {}", action.reason.as_str().dimmed());
+        if let Some(manual) = &action.manual {
+            println!("      {} {}", "manual:".yellow(), manual);
         }
     }
 
-    // Update state
-    state.backed_up = kept_backups;
-    save_dotfiles_state(paths, &state)?;
+    if plan.actions.is_empty() {
+        println!("  {} No dotfiles configured", "ℹ".blue());
+        return;
+    }
 
-    if !json && pruned_count > 0 {
+    let changes = plan
+        .actions
+        .iter()
+        .filter(|action| action.kind.is_change())
+        .count();
+    let conflicts = plan.conflicts().len();
+    println!();
+    println!(
+        "  {} {} change(s), {} conflict(s)",
+        "⊙".blue(),
+        changes,
+        conflicts
+    );
+    for warning in plan.warnings.iter().chain(manifest.warnings.iter()) {
+        println!("  {} {}", "⚠".yellow(), warning);
+    }
+}
+
+fn plan_symbol(kind: ActionKind) -> colored::ColoredString {
+    match kind {
+        ActionKind::Create => "create".green(),
+        ActionKind::ReplaceLink => "replace".yellow(),
+        ActionKind::Skip => "in sync".dimmed(),
+        ActionKind::BackupThenLink => "backup + link".yellow(),
+        ActionKind::HealParent => "heal parent".yellow(),
+        ActionKind::Conflict => "conflict".red(),
+    }
+}
+
+fn print_apply_summary(report: &ApplyReport) {
+    if report.created > 0 {
+        println!(
+            "  {} {} symlink{} created",
+            "✓".green(),
+            report.created,
+            if report.created == 1 { "" } else { "s" }
+        );
+    }
+    if report.updated > 0 {
+        println!(
+            "  {} {} symlink{} updated",
+            "✓".green(),
+            report.updated,
+            if report.updated == 1 { "" } else { "s" }
+        );
+    }
+    if report.backups > 0 {
+        println!(
+            "  {} {} backup{} created",
+            "✓".green(),
+            report.backups,
+            if report.backups == 1 { "" } else { "s" }
+        );
+    }
+    if report.healed > 0 {
+        println!("  {} {} parent repaired", "✓".green(), report.healed);
+    }
+    if report.skipped > 0 {
+        println!(
+            "  {} {} dotfile{} already in sync",
+            "✓".dimmed(),
+            report.skipped,
+            if report.skipped == 1 { "" } else { "s" }
+        );
+    }
+    if !report.conflicts.is_empty() {
+        println!(
+            "  {} {} conflict{} need attention",
+            "!".yellow(),
+            report.conflicts.len(),
+            if report.conflicts.len() == 1 { "" } else { "s" }
+        );
+    }
+    for warning in &report.warnings {
+        println!("  {} {}", "⚠".yellow(), warning);
+    }
+}
+
+/// Remove owned links for modules that are no longer enabled.
+pub fn prune_dotfiles(paths: &ConfigPaths, config: &Config, json: bool) -> Result<()> {
+    let _lock = StateLock::acquire(paths)?;
+    let mut state = state::load_state(paths)?;
+    let enabled: HashSet<&str> = config.enabled_modules.iter().map(|name| name.as_str()).collect();
+    let modules_dir = paths.modules_dir();
+    let modules_dir = fs::canonicalize(&modules_dir).unwrap_or(modules_dir);
+
+    let mut removed = Vec::new();
+    let mut kept = Vec::new();
+    let managed = state.managed.clone();
+    for entry in managed {
+        if enabled.contains(entry.module.as_str()) {
+            kept.push(entry);
+            continue;
+        }
+
+        let target = PathBuf::from(&entry.target);
+        if plan::remove_owned_target(&target, &entry, &modules_dir)? {
+            if !json {
+                println!(
+                    "  {} Removed symlink: {}",
+                    "✗".yellow(),
+                    target.display()
+                );
+            }
+            removed.push(entry.target.clone());
+        } else {
+            if !json {
+                println!(
+                    "  {} Leaving {}: it is no longer a dotfile-owned link",
+                    "!".yellow(),
+                    target.display()
+                );
+            }
+            kept.push(entry);
+        }
+    }
+
+    state.managed = kept;
+    state::save_state(paths, &state)?;
+
+    let retained_backups = state.backups.len();
+    if !json && !removed.is_empty() {
         println!(
             "  {} {} dotfile symlink{} pruned",
             "✓".green(),
-            pruned_count,
-            if pruned_count == 1 { "" } else { "s" }
+            removed.len(),
+            if removed.len() == 1 { "" } else { "s" }
+        );
+    }
+    if !json && retained_backups > 0 {
+        println!(
+            "  {} {} backup{} retained; use 'dcli dotfiles restore --list' to restore",
+            "ℹ".blue(),
+            retained_backups,
+            if retained_backups == 1 { "" } else { "s" }
         );
     }
 
     Ok(())
 }
 
-/// Expand tilde (~) in paths to home directory
-fn expand_tilde(path: &str, home_dir: &str) -> Result<PathBuf> {
-    if path.starts_with("~/") {
-        Ok(PathBuf::from(home_dir).join(&path[2..]))
-    } else if path == "~" {
-        Ok(PathBuf::from(home_dir))
-    } else {
-        Ok(PathBuf::from(path))
-    }
+#[derive(Debug)]
+pub struct AdoptOutcome {
+    pub target: PathBuf,
+    pub source: PathBuf,
+    pub mode: DotfileMode,
+    pub hash: Option<String>,
 }
 
-/// Collect dotfiles in automatic mode (legacy behavior - scan dotfiles/ directory)
-fn collect_automatic_dotfiles(
-    module_root: &Path,
-    module_name: &str,
-) -> Result<Vec<ResolvedDotfile>> {
-    let mut dotfiles = Vec::new();
-    let dotfiles_dir = module_root.join("dotfiles");
-
-    if !dotfiles_dir.exists() {
-        return Ok(dotfiles);
+/// Adopt a live target into dcli management. For copy mode the live content
+/// becomes the source of truth.
+pub fn adopt_dotfile(paths: &ConfigPaths, config: &Config, raw_target: &str) -> Result<AdoptOutcome> {
+    let manifest = load_manifest(paths, config)?;
+    if !manifest.is_valid() {
+        print_manifest_errors(&manifest.errors);
+        anyhow::bail!("Dotfile manifest has {} error(s)", manifest.errors.len());
     }
 
-    let home_dir = std::env::var("HOME").context("HOME not set")?;
-    let config_dir = PathBuf::from(&home_dir).join(".config");
+    let home = manifest::canonical_home()?;
+    let target = normalize_cli_path(raw_target, &home)?;
+    let entry = manifest
+        .entries
+        .iter()
+        .find(|entry| entry.target == target)
+        .with_context(|| {
+            format!(
+                "No dotfile entry targets {}; add it to a module first",
+                target.display()
+            )
+        })?;
 
-    for entry in fs::read_dir(&dotfiles_dir).context(format!(
-        "Failed to read dotfiles directory: {:?}",
-        dotfiles_dir
-    ))? {
-        let entry = entry?;
-        let path = entry.path();
+    let _lock = StateLock::acquire(paths)?;
+    let mut state = state::load_state(paths)?;
+    let modules_dir = paths.modules_dir();
+    let modules_dir = fs::canonicalize(&modules_dir).unwrap_or(modules_dir);
 
-        // Support both files and directories in automatic mode
-        let name = match path.file_name().and_then(|n| n.to_str()) {
-            Some(name) => name.to_string(),
-            None => continue,
-        };
-
-        dotfiles.push(ResolvedDotfile {
-            source: path,
-            target: config_dir.join(&name),
-            module_name: module_name.to_string(),
+    let is_owned_link = fs::symlink_metadata(&entry.target)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+        && manifest::symlink_destination_real(&entry.target)
+            .as_deref()
+            .map(|destination| manifest::is_within(destination, &modules_dir))
+            .unwrap_or(false);
+    if is_owned_link {
+        state.upsert_managed(ManagedDotfile {
+            target: entry.target.to_string_lossy().to_string(),
+            source: entry.source.to_string_lossy().to_string(),
+            mode: entry.mode.as_str().to_string(),
+            module: entry.module.clone(),
+            linked_at: chrono::Utc::now().to_rfc3339(),
+            hash: None,
+        });
+        state::save_state(paths, &state)?;
+        return Ok(AdoptOutcome {
+            target: entry.target.clone(),
+            source: entry.source.clone(),
+            mode: entry.mode,
+            hash: None,
         });
     }
 
-    Ok(dotfiles)
+    if entry.mode != DotfileMode::Copy {
+        anyhow::bail!(
+            "{} is not a copy-mode entry; use 'dcli dotfiles apply --adopt-links' for existing symlinks or set mode: copy",
+            entry.target.display()
+        );
+    }
+
+    let live_meta = fs::metadata(&entry.target)
+        .with_context(|| format!("Target does not exist: {}", entry.target.display()))?;
+    if !live_meta.is_file() {
+        anyhow::bail!(
+            "Copy-mode adoption requires a regular file target: {}",
+            entry.target.display()
+        );
+    }
+
+    copy_file_atomic(&entry.target, &entry.source)?;
+    let hash = state::content_hash(&entry.source)?;
+    state.upsert_managed(ManagedDotfile {
+        target: entry.target.to_string_lossy().to_string(),
+        source: entry.source.to_string_lossy().to_string(),
+        mode: entry.mode.as_str().to_string(),
+        module: entry.module.clone(),
+        linked_at: chrono::Utc::now().to_rfc3339(),
+        hash: Some(hash.clone()),
+    });
+    state::save_state(paths, &state)?;
+
+    Ok(AdoptOutcome {
+        target: entry.target.clone(),
+        source: entry.source.clone(),
+        mode: entry.mode,
+        hash: Some(hash),
+    })
 }
 
-/// Collect dotfiles from explicit dotfiles.yaml configuration
-fn collect_explicit_dotfiles(
-    module_root: &Path,
-    module_name: &str,
-    entries: &[crate::config::DotfileEntry],
-) -> Result<Vec<ResolvedDotfile>> {
-    let mut dotfiles = Vec::new();
-    let home_dir = std::env::var("HOME").context("HOME not set")?;
+fn copy_file_atomic(source: &Path, target: &Path) -> Result<()> {
+    let parent = target
+        .parent()
+        .with_context(|| format!("Target has no parent: {}", target.display()))?;
+    fs::create_dir_all(parent)
+        .with_context(|| format!("Failed to create directory: {}", parent.display()))?;
+    let temp = parent.join(format!(
+        ".dcli-tmp.{}",
+        std::process::id()
+    ));
+    fs::copy(source, &temp).with_context(|| {
+        format!(
+            "Failed to copy {} to {}",
+            source.display(),
+            temp.display()
+        )
+    })?;
+    fs::rename(&temp, target).with_context(|| {
+        format!(
+            "Failed to replace {} from {}",
+            target.display(),
+            source.display()
+        )
+    })
+}
 
-    for entry in entries {
-        // Direct access to source and target fields
-        let source_rel = PathBuf::from(&entry.source);
-        let target = expand_tilde(&entry.target, &home_dir)?;
-        let source_abs = module_root.join(&source_rel);
+fn normalize_cli_path(raw: &str, home: &Path) -> Result<PathBuf> {
+    let expanded = manifest::expand_tilde(raw, home)?;
+    let absolute = if expanded.is_absolute() {
+        expanded
+    } else {
+        std::env::current_dir()?.join(expanded)
+    };
+    Ok(manifest::resolve_ancestors(
+        &manifest::normalize_lexical(&absolute),
+    ))
+}
 
-        // Validate source exists
-        if !source_abs.exists() {
+#[derive(Debug, Default)]
+pub struct UnlinkReport {
+    pub removed: Vec<String>,
+    pub skipped: Vec<String>,
+    pub restored: Vec<String>,
+}
+
+pub fn unlink_dotfiles(
+    paths: &ConfigPaths,
+    targets: &[String],
+    restore_backup: bool,
+) -> Result<UnlinkReport> {
+    let _lock = StateLock::acquire(paths)?;
+    let mut state = state::load_state(paths)?;
+    let home = manifest::canonical_home()?;
+    let modules_dir = paths.modules_dir();
+    let modules_dir = fs::canonicalize(&modules_dir).unwrap_or(modules_dir);
+
+    let selected: Option<HashSet<PathBuf>> = if targets.is_empty() {
+        None
+    } else {
+        let mut set = HashSet::new();
+        for target in targets {
+            set.insert(normalize_cli_path(target, &home)?);
+        }
+        Some(set)
+    };
+
+    let mut report = UnlinkReport::default();
+    for managed in state.managed.clone() {
+        let target = PathBuf::from(&managed.target);
+        if let Some(selected) = &selected {
+            if !selected.contains(&target) {
+                continue;
+            }
+        }
+
+        if !plan::remove_owned_target(&target, &managed, &modules_dir)? {
+            report.skipped.push(managed.target.clone());
+            continue;
+        }
+
+        let _ = state.remove_managed(&target);
+        state::save_state(paths, &state)?;
+        report.removed.push(managed.target.clone());
+
+        if restore_backup {
+            if let Some(record) = latest_backup(&state, &managed.target) {
+                if backup::path_exists(&target) {
+                    backup::remove_path(&target)?;
+                }
+                backup::restore_record(&paths.state_dir, &record)?;
+                state.remove_backup(&record.target, &record.path);
+                state::save_state(paths, &state)?;
+                report.restored.push(record.target.clone());
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+fn latest_backup(state: &DotfilesState, target: &str) -> Option<BackupRecord> {
+    state
+        .backups
+        .iter()
+        .rev()
+        .find(|record| record.target == target)
+        .cloned()
+}
+
+pub fn list_backups(paths: &ConfigPaths) -> Result<Vec<(String, BackupRecord)>> {
+    let state = state::load_state(paths)?;
+    Ok(state
+        .backups
+        .into_iter()
+        .map(|record| (backup::backup_id(&paths.state_dir, &record), record))
+        .collect())
+}
+
+#[derive(Debug, Default)]
+pub struct RestoreReport {
+    pub restored: Vec<String>,
+}
+
+pub fn restore_backup(paths: &ConfigPaths, id: &str, force: bool) -> Result<RestoreReport> {
+    let _lock = StateLock::acquire(paths)?;
+    let mut state = state::load_state(paths)?;
+    let modules_dir = paths.modules_dir();
+    let modules_dir = fs::canonicalize(&modules_dir).unwrap_or(modules_dir);
+    let home = manifest::canonical_home()?;
+
+    let normalized = normalize_cli_path(id, &home).ok();
+    let by_id: Vec<BackupRecord> = state
+        .backups
+        .iter()
+        .filter(|record| backup::backup_id(&paths.state_dir, record) == id)
+        .cloned()
+        .collect();
+    let mut matches: Vec<BackupRecord> = if by_id.is_empty() {
+        state
+            .backups
+            .iter()
+            .filter(|record| {
+                record.target == id
+                    || record.path == id
+                    || normalized
+                        .as_ref()
+                        .map(|path| path.as_path() == Path::new(&record.target))
+                        .unwrap_or(false)
+            })
+            .cloned()
+            .collect()
+    } else {
+        by_id
+    };
+
+    if matches.is_empty() {
+        anyhow::bail!("No dotfile backup matches '{}'", id);
+    }
+    if matches.len() > 1 {
+        if id == "legacy" {
             anyhow::bail!(
-                "Dotfile source does not exist: {:?} (from module {})",
-                source_abs,
-                module_name
+                "'legacy' matches {} sibling backups; pass a target path instead",
+                matches.len()
             );
         }
-
-        dotfiles.push(ResolvedDotfile {
-            source: source_abs,
-            target,
-            module_name: module_name.to_string(),
-        });
+        anyhow::bail!(
+            "'{}' matches {} backups; pass a backup id from 'dcli dotfiles restore --list'",
+            id,
+            matches.len()
+        );
     }
+    matches.sort_by(|a, b| a.created_at.cmp(&b.created_at));
 
-    Ok(dotfiles)
-}
-
-/// Collect all dotfiles from all enabled modules
-fn collect_all_dotfiles(paths: &ConfigPaths, config: &Config) -> Result<Vec<ResolvedDotfile>> {
-    use crate::config::ModuleStructure;
-    use std::collections::HashSet;
-
-    let mut all_dotfiles = Vec::new();
-    let modules_dir = paths.modules_dir();
-
-    for module_name in &config.enabled_modules {
-        // Load the module
-        let module_file = modules_dir.join(format!("{}.yaml", module_name));
-        let module_dir = modules_dir.join(module_name);
-
-        let module_path = if module_dir.exists()
-            && (module_dir.join("module.yaml").exists()
-                || module_dir.join("module.lua").exists()
-                || module_dir.join("module.nix").exists())
-        {
-            module_dir
-        } else if module_file.exists() {
-            // Legacy modules don't have dotfiles
-            continue;
-        } else {
-            continue;
-        };
-
-        let module = match load_module(&module_path) {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-
-        // Only directory modules can have dotfiles
-        if !module.is_directory() {
-            continue;
+    let mut report = RestoreReport::default();
+    for record in matches {
+        let target = PathBuf::from(&record.target);
+        if backup::path_exists(&target) {
+            let managed = state.managed_for(&target);
+            if !force && !plan::target_matches_managed(&target, managed, &modules_dir) {
+                anyhow::bail!(
+                    "{} changed since it was backed up; re-run with --force to replace it",
+                    target.display()
+                );
+            }
+            backup::remove_path(&target)?;
         }
 
-        let module_root = module.root_dir();
+        backup::restore_record(&paths.state_dir, &record)?;
+        let _ = state.remove_managed(&target);
+        state.remove_backup(&record.target, &record.path);
+        state::save_state(paths, &state)?;
+        report.restored.push(record.target.clone());
+    }
 
-        // Process dotfiles configuration from module.yaml
-        if let ModuleStructure::Directory(dir_module) = &module {
-            // Collect automatic dotfiles if enabled
-            let automatic_dotfiles = if dir_module.manifest.dotfiles_sync == Some(true) {
-                collect_automatic_dotfiles(&module_root, module_name)?
-            } else {
-                Vec::new()
-            };
+    Ok(report)
+}
 
-            // Collect explicit dotfiles if defined
-            let explicit_dotfiles = if !dir_module.manifest.dotfiles.is_empty() {
-                collect_explicit_dotfiles(&module_root, module_name, &dir_module.manifest.dotfiles)?
-            } else {
-                Vec::new()
-            };
+#[derive(Debug, Default)]
+pub struct DoctorReport {
+    pub issues: Vec<String>,
+    pub warnings: Vec<String>,
+    pub fixed: Vec<String>,
+    pub imported: usize,
+}
 
-            // HYBRID MODE: Explicit takes precedence over automatic
-            // Build set of explicit targets for O(1) lookup
-            let explicit_targets: HashSet<PathBuf> = explicit_dotfiles
-                .iter()
-                .map(|df| df.target.clone())
-                .collect();
+pub fn doctor_dotfiles(
+    paths: &ConfigPaths,
+    config: &Config,
+    fix: bool,
+    import_legacy_backups: bool,
+) -> Result<DoctorReport> {
+    let _lock = if fix || import_legacy_backups {
+        Some(StateLock::acquire(paths)?)
+    } else {
+        None
+    };
+    let mut state = state::load_state(paths)?;
+    let mut report = DoctorReport::default();
 
-            // Add explicit dotfiles first
-            all_dotfiles.extend(explicit_dotfiles);
+    let manifest = load_manifest(paths, config)?;
+    for error in &manifest.errors {
+        report.issues.push(format!("manifest: {}", error));
+    }
+    for warning in &manifest.warnings {
+        report.warnings.push(warning.clone());
+    }
 
-            // Add automatic dotfiles only if target not already in explicit
-            for auto_df in automatic_dotfiles {
-                if !explicit_targets.contains(&auto_df.target) {
-                    all_dotfiles.push(auto_df);
+    if state.version < state::STATE_VERSION {
+        report
+            .issues
+            .push(format!("state version {} will be migrated", state.version));
+    }
+
+    for managed in state.managed.clone() {
+        let target = PathBuf::from(&managed.target);
+        let source = PathBuf::from(&managed.source);
+        let issue = match fs::symlink_metadata(&target) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Some(format!("{} is missing", target.display()))
+            }
+            Err(err) => Some(format!("cannot inspect {}: {}", target.display(), err)),
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let matches = fs::canonicalize(&target)
+                    .ok()
+                    .as_deref()
+                    .map(|real| real == source.as_path())
+                    .unwrap_or(false);
+                if matches {
+                    None
+                } else {
+                    Some(format!(
+                        "{} points somewhere other than {}",
+                        target.display(),
+                        source.display()
+                    ))
                 }
             }
-        }
-    }
-
-    Ok(all_dotfiles)
-}
-
-/// Detect conflicts where multiple modules want to sync to the same target
-fn detect_conflicts(dotfiles: &[ResolvedDotfile]) -> Result<()> {
-    use std::collections::HashMap;
-
-    let mut target_map: HashMap<PathBuf, Vec<(String, PathBuf)>> = HashMap::new();
-
-    // Build map of target → [(module, source), ...]
-    for df in dotfiles {
-        target_map
-            .entry(df.target.clone())
-            .or_insert_with(Vec::new)
-            .push((df.module_name.clone(), df.source.clone()));
-    }
-
-    // Find conflicts (target with multiple sources)
-    let conflicts: Vec<DotfileConflict> = target_map
-        .into_iter()
-        .filter(|(_, sources)| sources.len() > 1)
-        .map(|(target, modules)| DotfileConflict { target, modules })
-        .collect();
-
-    if !conflicts.is_empty() {
-        // Format error message with colored output
-        eprintln!("{}", "Dotfile conflicts detected:".red().bold());
-        eprintln!();
-
-        for conflict in &conflicts {
-            eprintln!(
-                "  {}: {}",
-                "Target".bold(),
-                conflict.target.display().to_string().red()
-            );
-            eprintln!("  {}:", "Conflicting modules".bold());
-            for (module, source) in &conflict.modules {
-                eprintln!("    - {} (source: {})", module.yellow(), source.display());
+            Ok(meta) if meta.is_dir() => Some(format!(
+                "{} is a real directory, not a managed link",
+                target.display()
+            )),
+            Ok(_) => {
+                if managed.mode == "copy" {
+                    let live = state::content_hash(&target).ok();
+                    if managed.hash.as_ref() == live.as_ref() {
+                        None
+                    } else {
+                        Some(format!("{} has local changes", target.display()))
+                    }
+                } else {
+                    Some(format!("{} is a real file, not a managed link", target.display()))
+                }
             }
-            eprintln!();
+        };
+
+        let Some(issue) = issue else {
+            continue;
+        };
+        report.issues.push(issue.clone());
+
+        if !fix {
+            continue;
         }
 
-        eprintln!(
-            "{}: Update dotfiles.yaml in conflicting modules to use different target paths.",
-            "Resolution".green().bold()
-        );
+        if !source.exists() {
+            report
+                .issues
+                .push(format!("cannot repair {}: source {} is missing", target.display(), source.display()));
+            continue;
+        }
 
-        anyhow::bail!("Dotfile conflicts must be resolved before syncing");
+        let blocked = fs::symlink_metadata(&target)
+            .map(|meta| !meta.file_type().is_symlink())
+            .unwrap_or(false);
+        if blocked {
+            report.issues.push(format!(
+                "cannot repair {} automatically: move the existing path aside first",
+                target.display()
+            ));
+            continue;
+        }
+
+        let repair = match managed.mode.as_str() {
+            "copy" => plan::write_copy_atomic(&source, &target),
+            _ => plan::atomic_symlink(&source, &target),
+        };
+        if let Err(err) = repair {
+            report.issues.push(format!(
+                "cannot repair {}: {:#}",
+                target.display(),
+                err
+            ));
+            continue;
+        }
+        if let Some(entry) = state.managed.iter_mut().find(|entry| entry.target == managed.target) {
+            entry.linked_at = chrono::Utc::now().to_rfc3339();
+            if managed.mode == "copy" {
+                entry.hash = Some(state::content_hash(&source)?);
+            }
+        }
+        state::save_state(paths, &state)?;
+        report.issues.retain(|item| item != &issue);
+        report.fixed.push(issue);
     }
 
-    Ok(())
-}
-
-/// Create a backup path with timestamp
-fn create_backup_path(original: &Path) -> PathBuf {
-    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
-    let parent = original.parent().unwrap_or(Path::new("."));
-    let name = original.file_name().unwrap().to_str().unwrap();
-    parent.join(format!("{}.backup.{}", name, timestamp))
-}
-
-/// Load dotfiles state from file
-fn load_dotfiles_state(paths: &ConfigPaths) -> Result<DotfilesState> {
-    let state_file = paths.state_dir.join("dotfiles-state.yaml");
-
-    if !state_file.exists() {
-        return Ok(DotfilesState::default());
+    for record in state.backups.clone() {
+        if !backup::path_exists(Path::new(&record.path)) {
+            let issue = format!("backup payload missing: {}", record.path);
+            report.issues.push(issue.clone());
+            if fix {
+                state.remove_backup(&record.target, &record.path);
+                state::save_state(paths, &state)?;
+                report.issues.retain(|item| item != &issue);
+                report.fixed.push(format!("dropped stale backup record {}", record.path));
+            }
+        }
     }
 
-    let content = fs::read_to_string(&state_file).context("Failed to read dotfiles state file")?;
+    if import_legacy_backups {
+        report.imported = import_legacy_records(&mut state)?;
+        if report.imported > 0 {
+            state::save_state(paths, &state)?;
+        }
+    }
 
-    let state: DotfilesState =
-        serde_yaml::from_str(&content).context("Failed to parse dotfiles state file")?;
+    // Always persist migrations and state repairs when --fix was requested.
+    if fix {
+        state::save_state(paths, &state)?;
+    }
 
-    Ok(state)
+    Ok(report)
 }
 
-/// Save dotfiles state to file
-fn save_dotfiles_state(paths: &ConfigPaths, state: &DotfilesState) -> Result<()> {
-    // Ensure state directory exists
-    fs::create_dir_all(&paths.state_dir).context("Failed to create state directory")?;
+fn import_legacy_records(state: &mut DotfilesState) -> Result<usize> {
+    let mut imported = 0;
 
-    let state_file = paths.state_dir.join("dotfiles-state.yaml");
+    for legacy in state.backed_up.clone() {
+        let stored = PathBuf::from(&legacy.backup);
+        if !backup::path_exists(&stored) {
+            continue;
+        }
+        let exists = state
+            .backups
+            .iter()
+            .any(|record| record.target == legacy.target && record.path == legacy.backup);
+        if exists {
+            continue;
+        }
+        let record =
+            backup::import_legacy_backup(Path::new(&legacy.target), &stored, &legacy.module, "v1-import")?;
+        state.record_backup(record);
+        imported += 1;
+    }
 
-    let yaml = serde_yaml::to_string(state).context("Failed to serialize dotfiles state")?;
+    let targets: HashSet<String> = state
+        .backed_up
+        .iter()
+        .map(|legacy| legacy.target.clone())
+        .chain(state.managed.iter().map(|managed| managed.target.clone()))
+        .collect();
+    for target in targets {
+        let path = PathBuf::from(&target);
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        let prefix = format!("{}.backup.", name.to_string_lossy());
+        let Ok(read_dir) = fs::read_dir(parent) else {
+            continue;
+        };
+        for entry in read_dir.filter_map(|entry| entry.ok()) {
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if !file_name.starts_with(prefix.as_str()) {
+                continue;
+            }
+            let stored = entry.path();
+            let exists = state
+                .backups
+                .iter()
+                .any(|record| record.target == target && Path::new(&record.path) == stored.as_path());
+            if exists {
+                continue;
+            }
+            let module = state
+                .managed
+                .iter()
+                .find(|managed| managed.target == target)
+                .map(|managed| managed.module.clone())
+                .unwrap_or_default();
+            let record = backup::import_legacy_backup(&path, &stored, &module, "sibling-scan")?;
+            state.record_backup(record);
+            imported += 1;
+        }
+    }
 
-    fs::write(&state_file, yaml).context("Failed to write dotfiles state file")?;
-
-    Ok(())
+    Ok(imported)
 }

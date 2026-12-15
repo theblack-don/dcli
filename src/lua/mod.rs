@@ -1255,7 +1255,16 @@ fn extract_dotfiles(table: &Table) -> Result<Vec<DotfileEntry>> {
                 let target: String = t
                     .get("target")
                     .map_err(|_| anyhow!("Dotfile entry must have 'target' field"))?;
-                dotfiles.push(DotfileEntry { source, target });
+                let mode: Option<String> = t.get("mode").ok();
+                let ignore: Vec<String> = t.get("ignore").unwrap_or_default();
+                let on_conflict: Option<String> = t.get("on_conflict").ok();
+                dotfiles.push(DotfileEntry {
+                    source,
+                    target,
+                    mode,
+                    ignore,
+                    on_conflict,
+                });
             }
             _ => anyhow::bail!("Dotfile entry must be a table with 'source' and 'target' fields"),
         }
